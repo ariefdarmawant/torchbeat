@@ -203,6 +203,8 @@ export class DescentSession {
   /** The live game and the replay disagree: the floor is never counted and the attempt ends. */
   private unconfirmed(why: string): DescentCard {
     console.error(`torchbeat: descent floor ${this.run.floor} not counted: ${why}`);
+    if (!this.run.ended) this.run.unconfirmed();
+    this.lastDare = null; // nothing was cleared here to dare
     this.store.noteEnd(this.run); // the attempt is over: its floors so far are final
     return this.show('over', {
       stamp: 'NOT COUNTED',

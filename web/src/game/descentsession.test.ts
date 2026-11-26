@@ -220,6 +220,19 @@ describe('DescentSession: one attempt as the shell plays it', () => {
     expect(t.run.cleared).toBe(0);
   });
 
+  it('a run the replay does not confirm is ended on the run itself, and leaves no dare of an earlier floor (M6)', async () => {
+    const { s } = await session();
+    s.cleared(s.play().room.id, wD1);
+    expect(s.lastDare).toMatchObject({ floor: 1 });
+    expect(s.advance()).toBe('next');
+    // Floor 2: the game said clear, the replay does not.
+    expect(s.cleared(s.play().room.id, '0')).toMatchObject({ stamp: 'NOT COUNTED' });
+    expect(s.run.ended).toBe('dead');
+    expect(s.run.reason).toBe('unconfirmed');
+    expect(s.run.cleared).toBe(1);
+    expect(s.lastDare).toBeNull();
+  });
+
   it('records each clear locally and races it as the floor ghost next attempt', async () => {
     const { sim, store, s } = await session();
     s.cleared(s.play().room.id, wD1);

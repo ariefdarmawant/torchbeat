@@ -118,10 +118,11 @@ export class DescentRun {
   ended: '' | 'dead' | 'cleared' = '';
   /**
    * Why a 'dead' attempt ended: a death in the sim, out of time (maxBeats
-   * without a clear), or forfeit (the player left a floor mid-run). The realm
-   * knows only 'dead'; the other two are the client's.
+   * without a clear), forfeit (the player left a floor mid-run), or
+   * unconfirmed (the live game and the replay disagreed on a floor). The realm
+   * knows only 'dead'; the others are the client's.
    */
-  reason: '' | 'dead' | 'time' | 'forfeit' = '';
+  reason: '' | 'dead' | 'time' | 'forfeit' | 'unconfirmed' = '';
 
   constructor(
     /** The UTC day it started; it plays that day's floors even past midnight. */
@@ -167,7 +168,13 @@ export class DescentRun {
     this.hp = 0;
   }
 
-  private end(reason: 'dead' | 'time' | 'forfeit'): void {
+  /** The live game and the replay disagreed on the live floor: it is not counted and the attempt ends. */
+  unconfirmed(): void {
+    if (this.ended) throw new Error(`descent: the attempt has ended (${this.ended})`);
+    this.end('unconfirmed');
+  }
+
+  private end(reason: 'dead' | 'time' | 'forfeit' | 'unconfirmed'): void {
     this.ended = 'dead';
     this.reason = reason;
   }
