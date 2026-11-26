@@ -166,7 +166,7 @@ func Validate(m *Map) string {
 		return "exit"
 	}
 	if chests > 1 {
-		return "glyph"
+		return "chest"
 	}
 	if m.NMons == 0 && hazards == 0 {
 		return "dull"

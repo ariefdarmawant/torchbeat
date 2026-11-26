@@ -67,6 +67,7 @@ func TestParseRejects(t *testing.T) {
 		{"unknown glyph", "#######\n#@..x.#\n#..s..#\n#.....#\n#.....#\n#....E#\n#######", "0", "EXIT", "glyph"},
 		{"non-ascii", "#######\n#@..\xc3.#\n#..s..#\n#.....#\n#.....#\n#....E#\n#######", "0", "EXIT", "glyph"},
 		{"bad objective", room7, "0", "WIN", "objective"},
+		{"two chests", "#######\n#@C.CE#\n#..s..#\n#.....#\n#.....#\n#.....#\n#######", "0", "EXIT", "chest"},
 		{"dull", "#######\n#@....#\n#.....#\n#.....#\n#.....#\n#....E#\n#######", "", "EXIT", "dull"},
 	}
 	for _, c := range cases {
