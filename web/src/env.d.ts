@@ -5,4 +5,5 @@ interface ImportMetaEnv {
   readonly VITE_TB_NETWORK?: string;
   readonly VITE_TB_RPC?: string;
   readonly VITE_TB_HUB?: string;
+  readonly VITE_TB_TAVERN?: string;
 }

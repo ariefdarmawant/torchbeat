@@ -1,15 +1,23 @@
 // The signed-in side, loaded as its own chunk (dynamic import) because the
 // signing libraries are ~116 kB gzip: one player's account, its signer
-// (session key, Adena per save, or the local dev key) and its SubmitQueue.
+// (session key, Adena per save, or the local dev key), its SubmitQueue for hub
+// clears, and its DescentSubmitter for the Daily Descent.
+//
+// The descent and Tavern posts are signed only by a key held in the page (the
+// play key, or the dev key): a descent is ~21 calls, so it never asks Adena
+// per call. A play key made before the descent and the Tavern existed lacks
+// their paths; needsRenew says so and the player signs once more.
 
 import { AdenaHubSigner, adenaConnect, ensureNetwork, getAdena, type AdenaApi } from './adena';
 import type { ChainConfig } from './config';
 import { QUEUE_EVENTS, SubmitQueue, hubChain, queueKey, type Clear, type HubSigner, type QueueItem, type SignMode } from './queue';
 import { Rpc } from './rpc';
-import { SessionStore, createSessionWithAdena, sessionSigner, signOut as endSession, type SignOutResult } from './session';
+import { DescentReader } from './descent';
+import { DescentSubmitter, descentChain, descentKey, type LocalAttempt, type SubmitState } from './descentq';
+import { KeyHubSigner, SessionStore, createSessionWithAdena, sessionCovers, sessionSigner, signOut as endSession, type SignOutResult } from './session';
 
 export { QUEUE_EVENTS };
-export type { QueueItem, SignMode };
+export type { QueueItem, SignMode, SubmitState };
 
 type Store = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
@@ -32,6 +40,7 @@ export interface AccountDeps {
 
 export class Account {
   private queue: SubmitQueue | null = null;
+  private descent: DescentSubmitter | null = null;
   private signer: HubSigner | null = null;
   private readonly sessions: SessionStore;
   private readonly adena: () => AdenaApi | null;
@@ -98,7 +107,65 @@ export class Account {
     } else {
       this.queue.setSigner(signer);
     }
+    const pkg = this.d.cfg.descentPath;
+    if (pkg && !this.descent) {
+      this.descent = new DescentSubmitter({
+        owner: this.master,
+        pkg,
+        chain: descentChain(this.d.rpc, new DescentReader(this.d.rpc, this.d.cfg)),
+        signer: this.silent(),
+        storage: this.d.storage,
+        storageKey: descentKey(this.d.cfg, this.master),
+        events: this.d.events,
+      });
+    } else {
+      this.descent?.setSigner(this.silent());
+    }
     if (signer) this.remember(signer.mode);
+  }
+
+  /** The signer for calls that must not open a popup: a key in the page whose play key (if any) covers this build's realms. */
+  private silent(): HubSigner | null {
+    const s = this.signer;
+    if (!(s instanceof KeyHubSigner)) return null;
+    if (s.mode === 'session' && !sessionCovers(this.d.cfg, s.allowPaths)) return null;
+    return s;
+  }
+
+  /**
+   * Signed in, but the descent and chat cannot be signed without popups: a
+   * play key from before them, or Adena per save. "Sign once more" makes a
+   * play key that covers them.
+   */
+  get needsRenew(): boolean {
+    return !!this.signer && !this.silent();
+  }
+
+  /** Who signs Tavern posts: the play key or the dev key, else null. */
+  chatSigner(): HubSigner | null {
+    return this.silent();
+  }
+
+  /**
+   * Hands the local descent attempt to the submitter after each floor cleared
+   * (it sends it only if it beats the chain best). Null when the build has no
+   * descent.
+   */
+  submitDescent(run: LocalAttempt): Promise<SubmitState> | null {
+    return this.descent?.submitAttempt(run) ?? null;
+  }
+
+  /** Resumes an unfinished descent submission (after sign-in, a reload, coming back online). */
+  resumeDescent(): Promise<SubmitState> | null {
+    if (!this.descent) return null;
+    return this.descent.resume().catch((e: unknown) => {
+      console.warn('torchbeat: descent submission stopped', e);
+      return this.descent!.state();
+    });
+  }
+
+  descentState(): SubmitState | null {
+    return this.descent?.state() ?? null;
   }
 
   private remember(mode: SignMode): void {
@@ -134,6 +201,7 @@ export class Account {
     const signer = await createSessionWithAdena(this.adena(), this.d.rpc, this.d.cfg, this.master, this.sessions);
     this.attach(signer);
     void this.drain();
+    void this.resumeDescent();
   }
 
   /** No play key: each Commit and Reveal opens an Adena approval. */
@@ -168,6 +236,7 @@ export class Account {
    */
   async signOut(): Promise<SignOutResult> {
     this.signer = null;
+    this.descent?.setSigner(null);
     try {
       this.d.storage.removeItem(rememberKey(this.d.cfg));
     } catch {

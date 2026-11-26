@@ -352,12 +352,32 @@ export interface FloorGhost {
   relic: number;
   hp: number;
   beats: number;
-  /** Where it came from. Only 'local' (this browser's best) for now; the chain's FloorBest can join later. */
-  source: 'local';
+  /** Where it came from: this browser's best, or the chain's best of the day (FloorBest). */
+  source: 'local' | 'chain';
+  /** The chain best's player. */
+  owner?: string;
 }
 
-/** The ghost to race on floor n of day: this browser's best clear of it, or null. */
-export function floorGhost(store: DescentStore, day: number, n: number): FloorGhost | null {
+/** The chain's best clear of a floor, as chain/descent.ts reads it. */
+export interface ChainFloorRun {
+  owner: string;
+  beats: number;
+  damage: number;
+  log: string;
+  relic: number;
+  hp: number;
+}
+
+/**
+ * The ghost to race on floor n of day: the chain's best of it when there is
+ * one (prefetched; this is synchronous), unless this browser's best is
+ * strictly better (fewer beats, then less damage: a run not submitted yet);
+ * else this browser's best, or null.
+ */
+export function floorGhost(store: DescentStore, day: number, n: number, chain: ChainFloorRun | null = null): FloorGhost | null {
   const b = store.floorBest(day, n);
-  return b ? { log: b.log, relic: b.relic, hp: b.hp, beats: b.beats, source: 'local' } : null;
+  const localWins = b && (!chain || b.beats < chain.beats || (b.beats === chain.beats && b.damage < chain.damage));
+  if (b && localWins) return { log: b.log, relic: b.relic, hp: b.hp, beats: b.beats, source: 'local' };
+  if (chain) return { log: chain.log, relic: chain.relic, hp: chain.hp, beats: chain.beats, source: 'chain', owner: chain.owner };
+  return null;
 }

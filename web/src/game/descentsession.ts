@@ -8,7 +8,7 @@
 // or a run the replay did not confirm). Only the live floor's room can clear
 // or die, and only once: a floor replayed under a menu counts for nothing.
 
-import { DescentRun, floorGhost, floorRoom, maxHp, type DescentRules, type DescentStore, type FloorGhost } from './descent';
+import { DescentRun, floorGhost, floorRoom, maxHp, type ChainFloorRun, type DescentRules, type DescentStore, type FloorGhost } from './descent';
 import { RELICS } from './progress';
 import type { Room } from './rooms';
 import { descentFloor, replay, type DescentFloor, type SimApi } from './simbridge';
@@ -65,6 +65,8 @@ export class DescentSession {
     day: number,
     /** Draws a floor; the shell passes its per-page cache. */
     private readonly draw: (day: number, n: number) => DescentFloor = (d, n) => descentFloor(sim, d, n),
+    /** The chain's best of a floor, as the shell last prefetched it (null: none known). */
+    private readonly chainBest: (day: number, n: number) => ChainFloorRun | null = () => null,
   ) {
     this.run = new DescentRun(day, store.nextAttempt(day), rules);
     this.floor = draw(day, 1);
@@ -75,7 +77,8 @@ export class DescentSession {
   play(): FloorPlay {
     if (this.phase !== 'floor') throw new Error(`descent: no floor to play (${this.phase})`);
     const { run } = this;
-    return { n: run.floor, floor: this.floor, room: this.room(), hp: run.hp, relic: run.relic, ghost: floorGhost(this.store, run.day, run.floor) };
+    const ghost = floorGhost(this.store, run.day, run.floor, this.chainBest(run.day, run.floor));
+    return { n: run.floor, floor: this.floor, room: this.room(), hp: run.hp, relic: run.relic, ghost };
   }
 
   /**

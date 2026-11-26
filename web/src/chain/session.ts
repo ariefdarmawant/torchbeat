@@ -3,15 +3,23 @@
 //
 // Sign-in creates a session once through Adena: a fresh secp256k1 key made in
 // the browser is registered on the player's account with /auth.m_create_session,
-// allowed only `vm/exec:<hub>`, capped at 50 GNOT of spend (gas fees and storage
-// deposits count), expiring after 7 days. Every Commit and Reveal after that is
-// signed here with no popup: a MsgCall whose caller is the player's address,
+// allowed only `vm/exec:` the hub, the descent and the Tavern (those the build
+// has), capped at 50 GNOT of spend (gas fees and storage deposits count),
+// expiring after 7 days. Every call after that is signed here with no popup: a MsgCall whose caller is the player's address,
 // signed over the normal sign doc with the SESSION account's own number and
 // sequence, with signature.session_addr naming the session (outside the signed
 // bytes). The realm sees the player as the caller.
 //
 // The allow path covers every hub function, the admin's SetHidden and
 // TransferAdmin included, so no session is ever made for the hub admin.
+//
+// A session cannot be amended: one made before the descent and the Tavern
+// existed lacks their paths (sessionCovers), and the player signs once more.
+//
+// The hub queue, the descent submitter and Tavern posts share one session
+// account, so its sequence is tracked here: calls are signed one at a time, and
+// a call signed before the chain shows the previous one takes the next
+// sequence.
 
 import './polyfills';
 import { MsgCall, MsgCreateSession, decodeTxMessages, secp256k1PubKeyToAny } from '@gnolang/gno-js-client';
@@ -19,18 +27,28 @@ import { ResponseDeliverTx, Tx, Wallet, type Any, type Provider, type TxFee } fr
 import { adenaContract, type AdenaApi } from './adena';
 import { requireHub, type ChainConfig } from './config';
 import type { HubCall, HubSigner, Signed } from './queue';
-import { NetError, SessionError, TxError, base64ToBytes, bytesToBase64, chainError, type AccountInfo, type Rpc } from './rpc';
+import { NetError, SequenceError, SessionError, TxError, base64ToBytes, bytesToBase64, chainError, type AccountInfo, type Rpc } from './rpc';
 
 export const SESSION_SPEND_LIMIT = '50000000ugnot';
 export const SESSION_TTL_S = 7 * 24 * 60 * 60;
 /** 0: the spend limit is a lifetime cap (the session lives 7 days anyway). */
 export const SESSION_SPEND_PERIOD = 0;
 
-/** Used when simulation cannot price a call. */
+/**
+ * The gas limit a call is simulated under, and its fee when simulation cannot
+ * price it. Above the measured costs: a hub Reveal is up to ~98M, a descent
+ * Reveal up to ~74M (its full-board worst case), Start, Commit and Cancel ~2.5M.
+ */
 const FIXED_FEES: Record<HubCall['func'], { gas: number; ugnot: number }> = {
   Commit: { gas: 10_000_000, ugnot: 10_000 },
   Reveal: { gas: 150_000_000, ugnot: 150_000 },
+  Start: { gas: 20_000_000, ugnot: 20_000 },
+  Cancel: { gas: 10_000_000, ugnot: 10_000 },
+  Post: { gas: 20_000_000, ugnot: 20_000 },
 };
+
+/** A sequence this page used is assumed pending this long; after that the chain's own number wins. */
+const SEQ_MEMORY_MS = 120_000;
 const GAS_MARGIN = 1.3;
 
 // ----- sign doc -----
@@ -65,7 +83,7 @@ async function walletFor(privateKey: Uint8Array, chainId: string): Promise<Walle
 }
 
 function callMsg(caller: string, cfg: ChainConfig, call: HubCall): Any {
-  const msg = { caller, send: '', max_deposit: '', pkg_path: requireHub(cfg), func: call.func, args: call.args };
+  const msg = { caller, send: '', max_deposit: '', pkg_path: call.pkg ?? requireHub(cfg), func: call.func, args: call.args };
   return { type_url: '/vm.m_call', value: MsgCall.encode(msg).finish() };
 }
 
@@ -136,18 +154,30 @@ export interface KeySignerOptions {
   /** Sign as a session of `master` (else privateKey is master's own key). */
   session: boolean;
   now?: () => number;
+  /** The session's allowed paths as the chain holds them (session mode). */
+  allowPaths?: string[];
 }
 
-/** Signs hub calls with a key held in the page: the session key, or (tests, tools) the player's own. */
+/** The chain refused a signature: the account's sequence moved under us (another tab, a tx we did not see). */
+const WRONG_SEQUENCE = /verify correct account, sequence/;
+
+/** Signs realm calls with a key held in the page: the session key, or (tests, tools) the player's own. */
 export class KeyHubSigner implements HubSigner {
   readonly mode: 'session' | 'direct';
   readonly master: string;
+  /** Session mode: the realms the chain lets this key call (vm/exec:<path>). Empty in direct mode. */
+  readonly allowPaths: string[];
   private readonly wallet: Promise<Wallet>;
   private readonly now: () => number;
+  /** Calls are signed and broadcast one at a time. */
+  private turn: Promise<unknown> = Promise.resolve();
+  /** The last sequence this page broadcast with, and when (ms). */
+  private used: { seq: bigint; at: number } | null = null;
 
   constructor(private readonly o: KeySignerOptions) {
     this.mode = o.session ? 'session' : 'direct';
     this.master = o.master;
+    this.allowPaths = o.allowPaths ?? [];
     this.wallet = walletFor(o.privateKey, o.cfg.chainId);
     this.now = o.now ?? (() => Date.now() / 1000);
   }
@@ -170,11 +200,30 @@ export class KeyHubSigner implements HubSigner {
     return { acct: s, sessionAddr };
   }
 
-  async send(call: HubCall, onSigned?: (s: Signed) => void): Promise<{ hash: string }> {
+  send(call: HubCall, onSigned?: (s: Signed) => void): Promise<{ hash: string }> {
+    const run = this.turn.then(() => this.sendNow(call, onSigned));
+    this.turn = run.catch(() => undefined);
+    return run;
+  }
+
+  /**
+   * The sequence to sign with: the chain's, or one past the last this page
+   * broadcast if the chain does not show that one yet (reads trail the
+   * mempool). A remembered sequence older than SEQ_MEMORY_MS is dropped.
+   */
+  private sequence(acct: AccountInfo): AccountInfo {
+    const used = this.used;
+    if (!used || Date.now() - used.at > SEQ_MEMORY_MS || BigInt(acct.sequence) > used.seq) return acct;
+    return { ...acct, sequence: String(used.seq + 1n) };
+  }
+
+  private async sendNow(call: HubCall, onSigned?: (s: Signed) => void): Promise<{ hash: string }> {
     const { rpc, cfg, master } = this.o;
-    requireHub(cfg);
+    if (!call.pkg) requireHub(cfg);
     const w = await this.wallet;
-    const { acct, sessionAddr } = await this.account();
+    const read = await this.account();
+    const acct = this.sequence(read.acct);
+    const { sessionAddr } = read;
     const msgs = [callMsg(master, cfg, call)];
 
     const sim = await simulate(rpc, await signWith(w, txOf(msgs, fixedFee(call.func)), acct, sessionAddr));
@@ -185,7 +234,17 @@ export class KeyHubSigner implements HubSigner {
     const raw = bytesToBase64(bytes);
     const hash = bytesToBase64(await sha256(bytes));
     onSigned?.({ hash, raw });
-    await rpc.broadcastSync(raw);
+    try {
+      await rpc.broadcastSync(raw);
+    } catch (e) {
+      if (e instanceof TxError && !e.vm && WRONG_SEQUENCE.test(e.log)) {
+        // Not this call's fault and gone after a block: retryable, from the chain's number.
+        this.used = null;
+        throw new SequenceError(`sequence ${acct.sequence} refused: ${e.code}`);
+      }
+      throw e;
+    }
+    this.used = { seq: BigInt(acct.sequence), at: Date.now() };
     return { hash };
   }
 }
@@ -229,10 +288,24 @@ export interface SessionTerms {
   spendPeriod: number;
 }
 
+/** The allowed paths a session for this build needs: the hub, the descent and the Tavern (those set). */
+export function sessionPaths(cfg: ChainConfig): string[] {
+  return [requireHub(cfg), cfg.descentPath, cfg.tavernPath].filter((p): p is string => !!p).map((p) => `vm/exec:${p}`);
+}
+
+/**
+ * Whether a session with these allowed paths can make every call this build
+ * signs. A session cannot be amended, so one made before the descent and the
+ * Tavern (hub only) is false here: the player signs once more for a new one.
+ */
+export function sessionCovers(cfg: ChainConfig, allowPaths: readonly string[]): boolean {
+  return sessionPaths(cfg).every((p) => allowPaths.includes(p));
+}
+
 export function sessionTerms(cfg: ChainConfig, nowS = Math.floor(Date.now() / 1000)): SessionTerms {
   return {
     expiresAt: nowS + SESSION_TTL_S,
-    allowPaths: [`vm/exec:${requireHub(cfg)}`],
+    allowPaths: sessionPaths(cfg),
     spendLimit: SESSION_SPEND_LIMIT,
     spendPeriod: SESSION_SPEND_PERIOD,
   };
@@ -380,7 +453,7 @@ export async function createSessionWithAdena(
     throw new NetError('session not visible on chain yet');
   }
   store.put({ ...rec, status: 'active' });
-  return new KeyHubSigner({ rpc, cfg, master, privateKey: key.privateKey, session: true });
+  return new KeyHubSigner({ rpc, cfg, master, privateKey: key.privateKey, session: true, allowPaths: terms.allowPaths });
 }
 
 /** Below this much allowance left, a session cannot pay for a clear (about 1.03 GNOT on gnodev). */
@@ -413,7 +486,7 @@ export async function sessionSigner(rpc: Rpc, cfg: ChainConfig, master: string, 
     return null;
   }
   if (rec.status === 'pending') store.put({ ...rec, status: 'active' });
-  return new KeyHubSigner({ rpc, cfg, master, privateKey: bytesOfHex(rec.privateKey), session: true });
+  return new KeyHubSigner({ rpc, cfg, master, privateKey: bytesOfHex(rec.privateKey), session: true, allowPaths: onChain.allowPaths });
 }
 
 /** MsgRevokeSession as Adena's DoContract takes it (session_key as in createSessionMessage). */

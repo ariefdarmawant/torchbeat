@@ -10,6 +10,15 @@ export class NetError extends Error {
 }
 
 /**
+ * The node refused a signature because the account's sequence had moved on
+ * (another tab or a tx this page did not see). Nothing was broadcast; retry
+ * after a block.
+ */
+export class SequenceError extends NetError {
+  override name = 'SequenceError';
+}
+
+/**
  * The chain refused or failed a tx or query. `code` is the realm's panic value
  * when the VM panicked (vm = true: "expired", "run:dead", ...), else the error
  * type, e.g. "std.InsufficientFundsError".

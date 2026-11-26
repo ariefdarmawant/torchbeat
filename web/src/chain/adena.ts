@@ -136,7 +136,7 @@ export class AdenaHubSigner implements HubSigner {
   ) {}
 
   async send(call: HubCall): Promise<{ hash: string }> {
-    const value = { caller: this.master, send: '', max_deposit: '', pkg_path: requireHub(this.cfg), func: call.func, args: call.args };
+    const value = { caller: this.master, send: '', max_deposit: '', pkg_path: call.pkg ?? requireHub(this.cfg), func: call.func, args: call.args };
     return adenaContract(this.adena, [{ type: '/vm.m_call', value }], 'torchbeat').then((hash) => ({ hash }));
   }
 }

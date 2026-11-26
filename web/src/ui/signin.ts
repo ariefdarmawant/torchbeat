@@ -3,6 +3,7 @@
 
 import { shortAddr } from '../chain/hub';
 import type { SignOutResult } from '../chain/session';
+import { RENEW_LINE } from './descentnote';
 
 export type SigninStep = 'install' | 'connect' | 'network' | 'checking' | 'fund' | 'session' | 'done';
 
@@ -64,6 +65,8 @@ export interface SigninView {
   error: string | null;
   /** Guest clears that can be claimed now, and why others cannot. */
   claim: { count: number; skipped: string[]; offline: boolean; loading: boolean };
+  /** Signed in, but the play key cannot sign the descent and chat (made before them, or Adena per save). */
+  renew: boolean;
 }
 
 export type SigninAction = 'connect' | 'network' | 'recheck' | 'copy' | 'session' | 'wallet' | 'dev' | 'claim' | 'signout' | 'close';
@@ -142,6 +145,7 @@ export function renderSignin(root: HTMLElement, v: SigninView): void {
       step.append(h('p', {}, 'Signed in as ', h('strong', { textContent: v.name ?? shortAddr(v.address ?? '') })));
       if (v.address) step.append(h('p', { className: 'quiet mono', textContent: v.address }));
       if (v.mode) step.append(h('p', { className: 'mode', textContent: MODE_LINE[v.mode] }));
+      if (v.renew) step.append(act('session', RENEW_LINE, true, busy));
       const c = v.claim;
       if (c.offline) step.append(h('p', { className: 'quiet', textContent: 'Claims need gno.land. Offline for now.' }));
       else if (c.loading) step.append(h('p', { className: 'quiet', textContent: 'Loading your record...' }));

@@ -3,7 +3,7 @@ import { MsgCall, PUB_KEY_SECP256K1_TYPE_URL } from '@gnolang/gno-js-client';
 import { PubKeySecp256k1, ResponseDeliverTx, Tx, Wallet, type Provider } from '@gnolang/tm2-js-client';
 import { WalletError, type AdenaApi } from './adena';
 import { chainConfig, requireHub } from './config';
-import { NetError, Rpc, base64ToBytes, bytesToBase64 } from './rpc';
+import { NetError, Rpc, TxError, base64ToBytes, bytesToBase64 } from './rpc';
 import {
   AdminSessionError,
   KeyHubSigner,
@@ -13,6 +13,7 @@ import {
   createSessionAny,
   createSessionWithAdena,
   newSessionKey,
+  sessionCovers,
   sessionSigner,
   sessionTerms,
   signDocMessages,
@@ -43,10 +44,13 @@ interface Session {
   spend_limit?: string;
   spend_used?: string;
   spend_period?: number;
+  allow_paths?: string[];
 }
 
 /** A node stub: answers session lookups from `sessions`, simulates at `gasUsed`, records broadcasts. */
-function fakeNode(opts: { sessions?: Session[]; gasUsed?: bigint; txHeight?: number; admin?: string } = {}) {
+function fakeNode(
+  opts: { sessions?: Session[]; gasUsed?: bigint; txHeight?: number; admin?: string; broadcastError?: (n: number) => { error: unknown; log: string } | null } = {},
+) {
   const broadcasts: string[] = [];
   const calls: string[] = [];
   const ok = (id: number, result: unknown) => new Response(JSON.stringify({ jsonrpc: '2.0', id, result }));
@@ -72,7 +76,7 @@ function fakeNode(opts: { sessions?: Session[]; gasUsed?: bigint; txHeight?: num
               spend_used: s.spend_used ?? '',
               spend_period: String(s.spend_period ?? 0),
             },
-            allow_paths: [`vm/exec:${cfg.hubPath}`],
+            allow_paths: s.allow_paths ?? [`vm/exec:${cfg.hubPath}`],
           }),
         );
       }
@@ -85,7 +89,9 @@ function fakeNode(opts: { sessions?: Session[]; gasUsed?: bigint; txHeight?: num
       throw new Error(`unexpected query ${path}`);
     }
     if (b.method === 'broadcast_tx_sync') {
+      const refused = opts.broadcastError?.(broadcasts.length + 1) ?? null;
       broadcasts.push(b.params.tx);
+      if (refused) return ok(b.id, { ...refused, hash: 'h' });
       return ok(b.id, { error: null, log: '', hash: 'h' });
     }
     if (b.method === 'tx') return ok(b.id, { height: String(opts.txHeight ?? 9), tx_result: { ResponseBase: { Error: null, Log: '' } } });
@@ -208,12 +214,90 @@ describe('KeyHubSigner in session mode', () => {
     expect(await resign('4')).not.toEqual(sig.signature);
   });
 
+  /** The signature a session key gives tx at a sequence (secp256k1 signing is deterministic). */
+  async function sigAt(key: Uint8Array, txB64: string, sequence: string) {
+    const tx = Tx.decode(base64ToBytes(txB64));
+    const w = await Wallet.fromPrivateKey(key);
+    w.connect({ getStatus: async () => ({ node_info: { network: cfg.chainId } }) } as unknown as Provider);
+    const resigned = await w.signTransaction({ ...tx, signatures: [] }, signDocMessages, { accountNumber: '47', sequence });
+    return { mine: tx.signatures[0]!.signature, at: resigned.signatures[0]!.signature };
+  }
+
+  it('calls the realm a call names (the descent, the tavern), else the hub', async () => {
+    const sess = await newSessionKey();
+    const n = fakeNode({ sessions: [{ address: sess.address }] });
+    const signer = new KeyHubSigner({ rpc: n.rpc, cfg, master: MASTER, privateKey: sess.privateKey, session: true });
+    await signer.send({ pkg: cfg.descentPath!, func: 'Start', args: [] });
+    const msg = MsgCall.decode(Tx.decode(base64ToBytes(n.broadcasts[0]!)).messages[0]!.value);
+    expect(msg).toMatchObject({ caller: MASTER, pkg_path: 'gno.land/r/tbdev/torchbeat/descent', func: 'Start', args: [] });
+  });
+
+  it('gives two calls in a row consecutive sequences while the chain still reports the first', async () => {
+    const sess = await newSessionKey();
+    const n = fakeNode({ sessions: [{ address: sess.address, account_number: '47', sequence: '5' }] });
+    const signer = new KeyHubSigner({ rpc: n.rpc, cfg, master: MASTER, privateKey: sess.privateKey, session: true });
+    // A tavern post while a descent commit is on its way: both sign with the one session account.
+    await Promise.all([
+      signer.send({ pkg: cfg.descentPath!, func: 'Commit', args: ['ab'.repeat(32)] }),
+      signer.send({ pkg: 'gno.land/r/tbother/tavern', func: 'Post', args: ['hi'] }),
+    ]);
+    expect(n.broadcasts).toHaveLength(2);
+    const first = await sigAt(sess.privateKey, n.broadcasts[0]!, '5');
+    const second = await sigAt(sess.privateKey, n.broadcasts[1]!, '6');
+    expect(first.mine).toEqual(first.at);
+    expect(second.mine).toEqual(second.at);
+  });
+
+  it('reports a broadcast refused for its sequence as a network error, then signs from the chain again', async () => {
+    const sess = await newSessionKey();
+    const wrongSeq = { error: { '@type': '/std.UnauthorizedError' }, log: 'signature verification failed; verify correct account, sequence, and chain-id' };
+    const n = fakeNode({ sessions: [{ address: sess.address, sequence: '5' }], broadcastError: (i) => (i === 2 ? wrongSeq : null) });
+    const signer = new KeyHubSigner({ rpc: n.rpc, cfg, master: MASTER, privateKey: sess.privateKey, session: true });
+    await signer.send({ func: 'Commit', args: ['r', 'ab'.repeat(32)] }); // seq 5
+    const refused = await signer.send({ func: 'Commit', args: ['r', 'cd'.repeat(32)] }).catch((e: unknown) => e); // seq 6, refused
+    expect(refused).toBeInstanceOf(NetError);
+    expect(refused).not.toBeInstanceOf(TxError);
+    await signer.send({ func: 'Commit', args: ['r', 'ef'.repeat(32)] }); // the chain's 5 again
+    const third = await sigAt(sess.privateKey, n.broadcasts[2]!, '5');
+    expect(third.mine).toEqual(third.at);
+  });
+
   it('reports a missing session as a session error before signing', async () => {
     const sess = await newSessionKey();
     const n = fakeNode();
     const signer = new KeyHubSigner({ rpc: n.rpc, cfg, master: MASTER, privateKey: sess.privateKey, session: true });
     await expect(signer.send({ func: 'Commit', args: ['x', 'y'] })).rejects.toMatchObject({ name: 'SessionError' });
     expect(n.broadcasts).toEqual([]);
+  });
+});
+
+describe('allowed paths', () => {
+  const local = chainConfig({ network: 'local' });
+  const all = ['vm/exec:gno.land/r/tbdev/torchbeat/v1', 'vm/exec:gno.land/r/tbdev/torchbeat/descent', 'vm/exec:gno.land/r/tbother/tavern'];
+
+  it('allows the hub, the descent and the tavern, leaving out what the build has not set', () => {
+    expect(sessionTerms(local).allowPaths).toEqual(all);
+    expect(sessionTerms(cfg).allowPaths).toEqual(all.slice(0, 2)); // Onyx with a hub and no VITE_TB_TAVERN
+  });
+
+  it('covers a build only when every path it needs is allowed', () => {
+    expect(sessionCovers(local, all)).toBe(true);
+    expect(sessionCovers(local, [...all].reverse())).toBe(true);
+    expect(sessionCovers(local, all.slice(0, 2))).toBe(false); // no tavern
+    expect(sessionCovers(local, [all[0]!])).toBe(false); // a play key from before the descent
+    expect(sessionCovers(cfg, all.slice(0, 2))).toBe(true); // this build has no tavern to need
+    expect(sessionCovers(local, [])).toBe(false);
+  });
+
+  it('hands out the allowed paths the chain holds for the stored session', async () => {
+    const key = await newSessionKey();
+    const store = new SessionStore(memStorage(), local.chainId);
+    store.put({ master: MASTER, address: key.address, privateKey: Buffer.from(key.privateKey).toString('hex'), expiresAt: nowS() + 3600, status: 'active' });
+    const old = await sessionSigner(fakeNode({ sessions: [{ address: key.address, allow_paths: [all[0]!] }] }).rpc, local, MASTER, store);
+    expect(old?.allowPaths).toEqual([all[0]]);
+    expect(sessionCovers(local, old!.allowPaths)).toBe(false);
+    const wide = await sessionSigner(fakeNode({ sessions: [{ address: key.address, allow_paths: all }] }).rpc, local, MASTER, store);
+    expect(sessionCovers(local, wide!.allowPaths)).toBe(true);
   });
 });
 
@@ -252,7 +336,7 @@ describe('createSessionWithAdena', () => {
     expect(msg!.type).toBe('/auth.m_create_session');
     const v = msg!.value as Record<string, unknown>;
     expect(v.creator).toBe(MASTER);
-    expect(v.allow_paths).toEqual([`vm/exec:${cfg.hubPath}`]);
+    expect(v.allow_paths).toEqual([`vm/exec:${cfg.hubPath}`, `vm/exec:${cfg.descentPath}`]);
     expect(v.spend_limit).toBe('50000000ugnot');
     expect(v.spend_period).toBe('0');
     expect(Number(v.expires_at) - before).toBeGreaterThanOrEqual(SESSION_TTL_S);

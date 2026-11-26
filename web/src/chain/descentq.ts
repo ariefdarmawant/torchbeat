@@ -1,0 +1,596 @@
+// DescentSubmitter: takes the player's best local Daily Descent attempt to the
+// chain floor by floor, in the background, and picks up where it stopped
+// across failures, renewals and reloads.
+//
+// What is sent: only cleared floors, and only for an attempt whose summary
+// beats the player's chain best of that day by the board's order (more floors,
+// then fewer beats, less damage). A death or an out-of-time floor is never
+// sent. A run of day D is sent only while the chain's day (Today(), block
+// time) is D; a commit made on D may still be revealed after midnight, then
+// it stops and the rest stays on this device.
+//
+// How: Start, then per floor Commit(hash) and, in a later block, Reveal(log,
+// salt). The chain is the source of truth: every step reads Attempt(addr) and
+// decides from it and what this browser saved (the chain attempt number, a
+// salt per floor written before its Commit is signed, the last tx sent):
+// - the chain attempt is this job's and its cleared floors, beats, damage and
+//   the HP and relic carried match the local prefix: go on from the next floor
+//   (reveal a pending commit whose salt is known; cancel one that is not, or
+//   commit over it once expired); a floor the chain counted is never sent
+//   again;
+// - anything else (no attempt, another attempt, a diverged prefix): Start
+//   fresh, at most MAX_STARTS times in one run.
+//
+// Errors: network trouble retries after 1, 2, 4, 8 s and pauses on the fifth;
+// a session error (expired, revoked, out of spend, a path it lacks) pauses as
+// 'needs-session' for the renew flow; "old day" stops as 'old-day'; a refusal
+// that would repeat ("mismatch", "run:*") stops for good. Every refusal the
+// realm can make shows up in the signer's simulation first, so it costs no
+// fee. A run pauses after MAX_IDLE_STEPS steps without a floor landing.
+//
+// One submitter per player and tab; across tabs an exclusive lock per player
+// (Web Locks, else a lease in localStorage): a second tab returns 'busy' at
+// once and never spins.
+
+import { commitHash, randomSalt } from './commit';
+import type { ChainConfig } from './config';
+import type { ChainAttempt, ChainDayBest, DescentReader } from './descent';
+import type { HubCall, HubSigner } from './queue';
+import { NetError, SequenceError, SessionError, TxError, type Rpc, type TxOutcome } from './rpc';
+import type { FloorClear } from '../game/descent';
+
+import { DESCENT_EVENT } from './hold';
+
+export { DESCENT_EVENT };
+
+/** Blocks a commit stays revealable (descent.gno revealWindow). */
+export const REVEAL_WINDOW = 600;
+/** Floors a day (gen.Floors). */
+const FLOORS = 10;
+const BACKOFF_MS = [1000, 2000, 4000, 8000];
+const MAX_ATTEMPTS = 5;
+/** Steps (chain reads, each sending at most one tx) without a floor landing before a run pauses; a floor takes 2 to 4. */
+const MAX_IDLE_STEPS = 12;
+/** Starts in one run: the first, and two more if another device keeps replacing the chain attempt. */
+const MAX_STARTS = 3;
+/** A tx not seen this many blocks after it was sent is taken as dropped. */
+const DROPPED_AFTER = 20;
+const LOG_RE = /^[0-8]{1,160}$/;
+
+/** A local attempt as it stands: its day, this browser's attempt number, and the floors cleared so far. */
+export interface LocalAttempt {
+  day: number;
+  attempt: number;
+  clears: readonly FloorClear[];
+}
+
+/**
+ * submitting: being sent. caught-up: every floor cleared so far is on chain.
+ * done: all ten are. not-better: the chain already holds as good a result (or
+ * a better local attempt is being sent), nothing sent. busy: another tab is
+ * sending. old-day: the chain's day moved on, kept on this device.
+ * needs-session: the play key cannot sign (sign once more, then resume).
+ * paused: network trouble or funds (resume later). stopped: the chain refused
+ * it for good. idle: nothing to send.
+ */
+export type SubmitStatus = 'submitting' | 'caught-up' | 'done' | 'not-better' | 'busy' | 'old-day' | 'needs-session' | 'paused' | 'stopped' | 'idle';
+
+export interface SubmitState {
+  status: SubmitStatus;
+  day: number | null;
+  /** This browser's attempt number. */
+  attempt: number | null;
+  /** Floors the chain has counted for it. */
+  onChain: number;
+  /** Floors cleared locally. */
+  floors: number;
+  reason?: string;
+}
+
+/** What the submitter needs from the chain; descentChain() is the real one. */
+export interface DescentChain {
+  today(): Promise<number>;
+  attempt(owner: string): Promise<ChainAttempt | null>;
+  dayBest(owner: string, day: number): Promise<ChainDayBest | null>;
+  height(): Promise<number>;
+  /** Polls until the tx is in a block; NetError past the deadline. */
+  waitTx(hash: string): Promise<TxOutcome>;
+}
+
+export const BUSY = Symbol('busy');
+/** Runs fn alone across tabs, or returns BUSY at once when another holds it. */
+export type Exclusive = <T>(fn: () => Promise<T>) => Promise<T | typeof BUSY>;
+
+type Store = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+
+export interface DescentSubmitterDeps {
+  owner: string;
+  /** The descent realm. */
+  pkg: string;
+  chain: DescentChain;
+  /** The play key (or the dev key); null until sign-in. */
+  signer: HubSigner | null;
+  storage: Store;
+  /** descentKey(cfg, owner) in the app. */
+  storageKey: string;
+  events?: EventTarget;
+  sleep?: (ms: number) => Promise<void>;
+  newSalt?: () => string;
+  pollMs?: number;
+  /** How long to wait for a new block before pausing (default 5 minutes). */
+  maxWaitMs?: number;
+  /** Defaults to exclusive(`torchbeat-descent:<storageKey>`, storage). */
+  lock?: Exclusive;
+}
+
+/** The job: the one local attempt being sent, and what this browser knows of its chain attempt. */
+interface Job {
+  v: 1;
+  day: number;
+  local: number;
+  clears: FloorClear[];
+  /** The chain attempt this job owns. */
+  n?: number;
+  /** A Start was sent: the chain's attempt number for this day before it. */
+  start?: { before: number };
+  /** Salts by `${n}:${floor}`, each saved before its Commit is signed. */
+  salts: Record<string, string>;
+  /** The last tx sent and the height it was sent at, until it is seen in a block. */
+  tx?: { hash: string; at: number };
+  /** Floors the chain counted, as last read. */
+  onChain: number;
+  status: SubmitStatus;
+  reason?: string;
+}
+
+/** Statuses a resume() does not retry: only a new local result moves them. */
+const FINAL: SubmitStatus[] = ['stopped', 'old-day', 'not-better', 'done'];
+/** Realm refusals that mean "read the chain again after a block": a read was behind, or a tx raced ours. */
+const REREAD = new Set(['pending', 'none', 'early', 'expired', 'no attempt', 'done']);
+
+class Finish {
+  constructor(
+    readonly status: SubmitStatus,
+    readonly reason?: string,
+  ) {}
+}
+
+const sleepMs = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/** Totals of the first k clears. */
+function totals(clears: readonly FloorClear[], k = clears.length): { beats: number; damage: number } {
+  let beats = 0;
+  let damage = 0;
+  for (const c of clears.slice(0, k)) {
+    beats += c.beats;
+    damage += c.damage;
+  }
+  return { beats, damage };
+}
+
+/** Whether a result beats another by the board's order, a tie not counting (the earlier one keeps it). */
+function beats(a: { floors: number; beats: number; damage: number }, b: { floors: number; beats: number; damage: number }): boolean {
+  if (a.floors !== b.floors) return a.floors > b.floors;
+  if (a.beats !== b.beats) return a.beats < b.beats;
+  return a.damage < b.damage;
+}
+
+const summary = (clears: readonly FloorClear[]) => ({ floors: clears.length, ...totals(clears) });
+
+/**
+ * How many floors of `clears` the chain attempt holds, or -1 when it is not
+ * this run's prefix: same cleared floors, beats and damage, and the next
+ * floor starts from the HP and relic the local run had there.
+ */
+function matchedPrefix(clears: readonly FloorClear[], a: ChainAttempt): number {
+  const k = a.floors;
+  if (a.ended === 'dead' || k > clears.length) return -1;
+  const t = totals(clears, k);
+  if (t.beats !== a.beats || t.damage !== a.damage) return -1;
+  if (k < clears.length) {
+    const c = clears[k]!;
+    if (a.ended || c.hp !== a.hp || c.relic !== a.relic) return -1;
+  }
+  return k;
+}
+
+function checkAttempt(run: LocalAttempt): void {
+  if (!Number.isInteger(run.day) || run.day < 0 || !Number.isInteger(run.attempt) || run.attempt < 1) throw new Error('descent: bad attempt');
+  if (run.clears.length > FLOORS) throw new Error('descent: too many floors');
+  run.clears.forEach((c, i) => {
+    if (c.floor !== i + 1 || !LOG_RE.test(c.log) || !Number.isInteger(c.relic) || c.relic < 0 || c.relic > 2) {
+      throw new Error(`descent: floor ${i + 1} is not a cleared floor of this attempt`);
+    }
+  });
+}
+
+export class DescentSubmitter {
+  private signer: HubSigner | null;
+  private readonly sleep: (ms: number) => Promise<void>;
+  private readonly newSalt: () => string;
+  private readonly pollMs: number;
+  private readonly maxWaitMs: number;
+  private readonly lock: Exclusive;
+  private running: Promise<SubmitState> | null = null;
+  /** An attempt was handed over since the current pass began. */
+  private again = false;
+  /** Reveals this submitter saw land: the progress the step guard watches. */
+  private revealed = 0;
+  /** The job as last written, in case storage is unavailable. */
+  private mem: Job | null = null;
+  /** The job (day:local) this run checked the chain's day and best for. */
+  private gated = '';
+
+  constructor(private readonly d: DescentSubmitterDeps) {
+    this.signer = d.signer;
+    this.sleep = d.sleep ?? sleepMs;
+    this.newSalt = d.newSalt ?? randomSalt;
+    this.pollMs = d.pollMs ?? 1000;
+    this.maxWaitMs = d.maxWaitMs ?? 5 * 60_000;
+    this.lock = d.lock ?? exclusive(`torchbeat-descent:${d.storageKey}`, d.storage);
+    this.mem = this.load();
+  }
+
+  setSigner(signer: HubSigner | null): void {
+    this.signer = signer;
+  }
+
+  /** The job's state, or idle. */
+  state(): SubmitState {
+    return this.stateOf(this.load());
+  }
+
+  /**
+   * Hands over the local attempt as it stands (call it after every floor
+   * cleared). It becomes the job if it is the job's attempt with more floors,
+   * or better than the job; then the job is sent. Resolves when this tab's run
+   * stops, with the job's state ('busy' if another tab is sending), or at once
+   * with 'not-better' for an attempt the job already beats.
+   */
+  submitAttempt(run: LocalAttempt): Promise<SubmitState> {
+    try {
+      checkAttempt(run);
+    } catch (e) {
+      return Promise.reject(e);
+    }
+    const job = this.load();
+    const same = job && job.day === run.day && job.local === run.attempt;
+    if (same) {
+      if (run.clears.length > job.clears.length) {
+        job.clears = run.clears.map((c) => ({ ...c }));
+        job.status = 'submitting';
+        delete job.reason;
+        this.save(job);
+      }
+    } else {
+      const worse = !run.clears.length || (job && job.day === run.day && !beats(summary(run.clears), summary(job.clears)));
+      if (worse) return Promise.resolve({ status: 'not-better', day: run.day, attempt: run.attempt, onChain: 0, floors: run.clears.length });
+      // A better attempt, or a later day: it replaces the job. The chain keeps what the old one counted.
+      this.save({ v: 1, day: run.day, local: run.attempt, clears: run.clears.map((c) => ({ ...c })), salts: {}, onChain: 0, status: 'submitting' });
+    }
+    return this.run();
+  }
+
+  /** Sends the job again after a renewal, a reload or coming back online, unless it has finished for good. */
+  resume(): Promise<SubmitState> {
+    const job = this.load();
+    if (!job || FINAL.includes(job.status)) return Promise.resolve(this.stateOf(job));
+    return this.run();
+  }
+
+  /**
+   * One run at a time in this tab; across tabs, the lock. A floor handed over
+   * while a run is under way is picked up by it, or, if the run had already
+   * read the chain, by one more pass when it ends caught up.
+   */
+  private run(): Promise<SubmitState> {
+    this.again = true;
+    this.running ??= this.passes().finally(() => (this.running = null));
+    return this.running;
+  }
+
+  private async passes(): Promise<SubmitState> {
+    for (;;) {
+      this.again = false;
+      const r = await this.lock(() => this.drain());
+      if (r === BUSY) return { ...this.stateOf(this.load()), status: 'busy' };
+      if (!this.again || r.status !== 'caught-up') return r;
+    }
+  }
+
+  // ----- the run -----
+
+  private async drain(): Promise<SubmitState> {
+    this.gated = '';
+    let failures = 0;
+    let starts = 0;
+    let steps = 0;
+    let landed = 0;
+    for (;;) {
+      const job = this.load();
+      if (!job) return this.stateOf(null);
+      if (!this.signer) return this.finish(job, 'needs-session', 'no play key');
+      if (this.revealed > landed) {
+        landed = this.revealed;
+        steps = 0;
+      }
+      if (++steps > MAX_IDLE_STEPS) return this.finish(job, 'paused', 'no progress');
+      if (job.status !== 'submitting') this.update(job, (j) => ((j.status = 'submitting'), delete j.reason));
+      try {
+        await this.settle(job);
+        const out = await this.step(job, () => ++starts <= MAX_STARTS);
+        if (out) return this.finish(job, out.status, out.reason);
+        failures = 0;
+      } catch (e) {
+        if (e instanceof Finish) return this.finish(job, e.status, e.reason);
+        if (e instanceof SessionError) return this.finish(job, 'needs-session', e.message);
+        if (e instanceof NetError) {
+          if (++failures >= MAX_ATTEMPTS) return this.finish(job, 'paused', `network: ${e.message}`);
+          await this.sleep(BACKOFF_MS[failures - 1]!);
+          continue;
+        }
+        if (e instanceof TxError && e.vm) {
+          if (e.code === 'old day') return this.finish(job, 'old-day', e.code);
+          if (!REREAD.has(e.code)) return this.finish(job, 'stopped', e.code);
+          await this.blockAfter(await this.d.chain.height());
+          continue;
+        }
+        // Funds, gas, a wallet refusal: the next try would hit the same wall until the player acts.
+        if (e instanceof TxError) return this.finish(job, 'paused', e.code);
+        return this.finish(job, 'stopped', e instanceof Error ? e.message : String(e));
+      }
+    }
+  }
+
+  /** A tx sent before (this run, or before a reload): wait for it to land, so the chain read after includes it. */
+  private async settle(job: Job): Promise<void> {
+    const tx = job.tx;
+    if (!tx) return;
+    try {
+      await this.d.chain.waitTx(tx.hash); // its outcome is read from the chain below
+    } catch (e) {
+      if (!(e instanceof NetError)) throw e;
+      if ((await this.d.chain.height()) <= tx.at + DROPPED_AFTER) throw e;
+      // Long gone from the mempool: never landed.
+    }
+    this.update(job, (j) => delete j.tx);
+  }
+
+  /** One step: reads the attempt and sends at most one tx. A Finish result ends the run. */
+  private async step(job: Job, mayStart: () => boolean): Promise<Finish | null> {
+    const { chain } = this.d;
+    const a = await chain.attempt(this.d.owner);
+    if (job.start && a && a.day === job.day && a.attempt > job.start.before) {
+      // The Start this job sent landed.
+      this.update(job, (j) => ((j.n = a.attempt), delete j.start, (j.onChain = 0)));
+    }
+    const ours = job.n !== undefined && !!a && a.day === job.day && a.attempt === job.n;
+    const k = ours ? matchedPrefix(job.clears, a!) : -1;
+    if (k >= 0) {
+      if (k !== job.onChain) {
+        this.update(job, (j) => (j.onChain = k));
+        this.emit(job);
+      }
+      if (k === job.clears.length) return new Finish(k >= FLOORS ? 'done' : 'caught-up');
+      await this.floorStep(job, a!, k);
+      return null;
+    }
+
+    // No chain attempt of this run: start one, if the run still deserves it.
+    await this.gate(job, false);
+    if (!mayStart()) return new Finish('stopped', 'the chain attempt keeps being replaced');
+    const before = a && a.day === job.day ? a.attempt : 0;
+    this.update(job, (j) => ((j.start = { before }), delete j.n, (j.onChain = 0)));
+    await this.send(job, { func: 'Start', args: [] });
+    return null;
+  }
+
+  /** Floor k+1 of the job's own chain attempt `a`: reveal its commit, or clear the way and commit. */
+  private async floorStep(job: Job, a: ChainAttempt, k: number): Promise<void> {
+    const f = k + 1;
+    const c = job.clears[k]!;
+    const n = job.n!;
+    const key = `${n}:${f}`;
+    let salt = job.salts[key];
+    if (!salt) {
+      const s = this.newSalt();
+      if (!this.update(job, (j) => (j.salts[key] = s))) return;
+      salt = s;
+    }
+    const hash = await commitHash(this.d.owner, `descent:${job.day}:${f}:${n}`, c.relic, c.log, salt);
+    const p = a.pending;
+    if (p) {
+      const h = await this.d.chain.height();
+      const live = h <= p.height + REVEAL_WINDOW;
+      if (live && p.hash === hash) {
+        await this.blockAfter(p.height); // a reveal must land in a later block than its commit
+        await this.gate(job, true);
+        await this.send(job, { func: 'Reveal', args: [c.log, salt] });
+        return;
+      }
+      if (live) {
+        // A commit this browser cannot reveal: drop it so this floor can be committed.
+        await this.gate(job, false);
+        await this.send(job, { func: 'Cancel', args: [] });
+        return;
+      }
+      // Expired: a new Commit replaces it.
+    }
+    await this.gate(job, false);
+    await this.send(job, { func: 'Commit', args: [hash] });
+  }
+
+  /**
+   * Once per run and job, before its first tx: the chain's day is the run's
+   * (a reveal of a commit already made is allowed past midnight), and the run
+   * beats the player's chain best of that day.
+   */
+  private async gate(job: Job, reveal: boolean): Promise<void> {
+    const id = `${job.day}:${job.local}`;
+    if (this.gated === id) return;
+    if (!reveal && (await this.d.chain.today()) !== job.day) throw new Finish('old-day');
+    const best = await this.d.chain.dayBest(this.d.owner, job.day);
+    if (best && !beats(summary(job.clears), best)) throw new Finish('not-better');
+    if (!reveal) this.gated = id;
+  }
+
+  /** Signs and sends a descent call, recording it before broadcast, and waits for it to land. */
+  private async send(job: Job, call: Omit<HubCall, 'pkg'>): Promise<void> {
+    const signer = this.signer!;
+    const at = await this.d.chain.height();
+    let hash: string;
+    try {
+      ({ hash } = await signer.send({ pkg: this.d.pkg, ...call }, (s) => this.update(job, (j) => (j.tx = { hash: s.hash, at }))));
+    } catch (e) {
+      // Refused before it reached the mempool: nothing to wait for. A plain network error may have reached it.
+      if (!(e instanceof NetError) || e instanceof SequenceError) this.update(job, (j) => delete j.tx);
+      throw e;
+    }
+    this.update(job, (j) => (j.tx = { hash, at }));
+    const out = await this.d.chain.waitTx(hash);
+    this.update(job, (j) => delete j.tx);
+    if (out.error) throw out.error;
+    if (call.func === 'Reveal') this.revealed++;
+  }
+
+  private async blockAfter(height: number): Promise<void> {
+    const since = Date.now();
+    while ((await this.d.chain.height()) <= height) {
+      if (Date.now() - since >= this.maxWaitMs) throw new Finish('paused', 'no new block for 5 minutes');
+      await this.sleep(this.pollMs);
+    }
+  }
+
+  // ----- state -----
+
+  private stateOf(job: Job | null): SubmitState {
+    if (!job) return { status: 'idle', day: null, attempt: null, onChain: 0, floors: 0 };
+    return { status: job.status, day: job.day, attempt: job.local, onChain: job.onChain, floors: job.clears.length, ...(job.reason ? { reason: job.reason } : {}) };
+  }
+
+  private finish(job: Job, status: SubmitStatus, reason?: string): SubmitState {
+    this.update(job, (j) => {
+      j.status = status;
+      if (reason) j.reason = reason;
+      else delete j.reason;
+    });
+    const cur = this.load();
+    const same = cur && cur.day === job.day && cur.local === job.local;
+    const out = same ? this.stateOf(cur) : { ...this.stateOf(job), status, ...(reason ? { reason } : {}) };
+    this.emit(cur ?? job);
+    return out;
+  }
+
+  private emit(job: Job): void {
+    this.d.events?.dispatchEvent(new CustomEvent(DESCENT_EVENT, { detail: this.stateOf(this.load() ?? job) }));
+  }
+
+  private load(): Job | null {
+    try {
+      const raw = this.d.storage.getItem(this.d.storageKey);
+      if (raw) return JSON.parse(raw) as Job;
+    } catch {
+      // unreadable storage: memory below
+    }
+    return this.mem ? structuredClone(this.mem) : null;
+  }
+
+  private save(job: Job): void {
+    this.mem = structuredClone(job);
+    try {
+      this.d.storage.setItem(this.d.storageKey, JSON.stringify(job));
+    } catch (e) {
+      console.warn('torchbeat: descent submission not persisted', e);
+    }
+  }
+
+  /**
+   * Read-modify-write of the stored job, only while it is still `job`'s
+   * attempt (another tab may have handed over a better one). Keeps the longer
+   * list of clears. Updates `job` in place too. False when the job changed.
+   */
+  private update(job: Job, fn: (j: Job) => unknown): boolean {
+    const cur = this.load();
+    if (!cur || cur.day !== job.day || cur.local !== job.local) return false;
+    if (job.clears.length > cur.clears.length) cur.clears = job.clears;
+    fn(cur);
+    this.save(cur);
+    Object.assign(job, structuredClone(cur));
+    for (const k of Object.keys(job) as (keyof Job)[]) if (!(k in cur)) delete job[k];
+    return true;
+  }
+}
+
+// ----- cross-tab exclusion -----
+
+/** The part of navigator.locks exclusive() uses. */
+export interface LockManagerLike {
+  request<T>(name: string, opts: { ifAvailable?: boolean }, cb: (lock: unknown) => Promise<T>): Promise<T>;
+}
+
+/**
+ * Runs fn alone across this browser's tabs: Web Locks with ifAvailable (a
+ * holder that closes releases at once), else a lease in storage that the
+ * holder renews and that expires after ttlMs if its tab dies. With neither,
+ * fn just runs.
+ */
+export function exclusive(
+  name: string,
+  storage: Store | null,
+  o: { locks?: LockManagerLike | null; now?: () => number; sleep?: (ms: number) => Promise<void>; ttlMs?: number } = {},
+): Exclusive {
+  const locks = o.locks !== undefined ? o.locks : ((globalThis.navigator as { locks?: LockManagerLike } | undefined)?.locks ?? null);
+  if (locks) return <T>(fn: () => Promise<T>) => locks.request<T | typeof BUSY>(name, { ifAvailable: true }, (lock) => (lock ? fn() : Promise.resolve(BUSY)));
+  if (!storage) return (fn) => fn();
+  const now = o.now ?? Date.now;
+  const sleep = o.sleep ?? sleepMs;
+  const ttl = o.ttlMs ?? 60_000;
+  const key = `${name}/lease`;
+  const id = randomSalt();
+  const read = (): { id: string; until: number } | null => {
+    try {
+      return JSON.parse(storage.getItem(key) ?? 'null') as { id: string; until: number } | null;
+    } catch {
+      return null;
+    }
+  };
+  const write = () => {
+    try {
+      storage.setItem(key, JSON.stringify({ id, until: now() + ttl }));
+    } catch {
+      // no storage: the lease is this tab's word only
+    }
+  };
+  return async (fn) => {
+    const cur = read();
+    if (cur && cur.id !== id && cur.until > now()) return BUSY;
+    write();
+    await sleep(25); // two tabs writing at once: the later write wins, the other sees it here
+    if (read()?.id !== id) return BUSY;
+    const renew = setInterval(write, ttl / 3);
+    try {
+      return await fn();
+    } finally {
+      clearInterval(renew);
+      if (read()?.id === id) storage.removeItem(key);
+    }
+  };
+}
+
+// ----- the real chain -----
+
+/** localStorage key for one player's descent submission on a network. */
+export function descentKey(cfg: ChainConfig, owner: string): string {
+  return `torchbeat/descentq/v1/${cfg.chainId}/${owner}`;
+}
+
+/** DescentChain over the node: reads through the DescentReader, heights and tx waits over RPC. */
+export function descentChain(rpc: Rpc, reader: DescentReader, opts: { txTimeoutMs?: number; pollMs?: number } = {}): DescentChain {
+  return {
+    today: () => reader.today(),
+    attempt: (owner) => reader.attempt(owner),
+    dayBest: (owner, day) => reader.dayBest(owner, day),
+    height: () => rpc.height(),
+    waitTx: (hash) => rpc.waitTx(hash, { timeoutMs: opts.txTimeoutMs ?? 60_000, pollMs: opts.pollMs ?? 1000 }),
+  };
+}

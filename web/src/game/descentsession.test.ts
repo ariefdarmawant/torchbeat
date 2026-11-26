@@ -42,6 +42,22 @@ describe('DescentSession: one attempt as the shell plays it', () => {
     expect(s.phase).toBe('floor');
   });
 
+  it("races the chain's best of the live floor when the shell has prefetched it", async () => {
+    const sim = await loadNodeSim();
+    const owner = 'g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5';
+    const asked: string[] = [];
+    const chain = (day: number, n: number) => {
+      asked.push(`${day}:${n}`);
+      return n === 2 ? { owner, beats: 21, damage: 0, log: wD2, relic: 0, hp: 2 } : null;
+    };
+    const s = new DescentSession(sim, new DescentStore(memStore(), () => dayD * 86_400_000), descentRules(sim), dayD, undefined, chain);
+    expect(s.play().ghost).toBeNull();
+    s.cleared(s.play().room.id, d1D1);
+    s.advance();
+    expect(s.play().ghost).toEqual({ log: wD2, relic: 0, hp: 2, beats: 21, source: 'chain', owner });
+    expect(new Set(asked)).toEqual(new Set([`${dayD}:1`, `${dayD}:2`])); // asked for the live floor only
+  });
+
   it('Enter before the clear lands (the card delay) does nothing: the clear still counts and its card shows', async () => {
     const { s } = await session();
     const room1 = s.play().room.id;

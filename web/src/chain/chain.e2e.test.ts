@@ -6,7 +6,11 @@
 //      queue's Verify, Commit and Reveal are session-signed;
 //   2. a session that hits its spend limit makes the queue fall back to the
 //      master key and announce the switch;
-//   3. direct mode (the fallback analogue): a second master signs its own calls.
+//   3. direct mode (the fallback analogue): a second master signs its own calls;
+//   4. one session covering the hub, the descent and the Tavern sends a Daily
+//      Descent attempt floor by floor through the real DescentSubmitter (3
+//      floors, then the rest of the 10) and posts to the Tavern, while a
+//      hub-only session is refused by the descent.
 // Every key is generated here and lives only in this process.
 
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -23,6 +27,14 @@ import { QUEUE_EVENTS, SubmitQueue, hubChain, queueKey, type HubSigner, type Que
 import { Rpc } from './rpc';
 import { KeyHubSigner, createSessionAny, dryRunCall, newSessionKey, sendSigned, sessionTerms, type SessionKey } from './session';
 import { commitHash, randomSalt } from './commit';
+import { DescentReader } from './descent';
+import { DescentSubmitter, descentChain, type SubmitState } from './descentq';
+import { sessionCovers, sessionPaths } from './session';
+import { tavernFeed } from './tavern';
+import type { HubCall, Signed } from './queue';
+import { DescentRun, descentRules } from '../game/descent';
+import { descentFloor, replay } from '../game/simbridge';
+import { loadNodeSim } from '../test/nodesim';
 
 const RUN = process.env.TB_E2E === '1';
 const PORT = Number(process.env.TB_E2E_PORT ?? 36757);
@@ -43,6 +55,8 @@ const cfg: ChainConfig = {
   hubPath: 'gno.land/r/tbdev/torchbeat/v1',
   roomPrefix: 'gno.land/r/tbdev/torchbeat/rooms/',
   gnowebUrl: 'http://127.0.0.1:8888',
+  descentPath: 'gno.land/r/tbdev/torchbeat/descent',
+  tavernPath: 'gno.land/r/tbother/tavern',
 };
 const rpc = new Rpc(cfg.rpcUrl);
 const room = (slug: string) => ROOMS.find((r) => r.slug === slug)!;
@@ -101,7 +115,7 @@ describe.skipIf(!RUN)('chain layer on gnodev', () => {
   let devtestKey: Uint8Array;
   let alice: SessionKey; // session mode master
   let bob: SessionKey; // direct mode master
-  const gas: Record<string, number | undefined> = {};
+  const gas: Record<string, unknown> = {};
 
   beforeAll(async () => {
     if (!(await portFree(PORT))) throw new Error(`port ${PORT} in use (set TB_E2E_PORT)`);
@@ -154,7 +168,8 @@ describe.skipIf(!RUN)('chain layer on gnodev', () => {
     gas.createSession = created.gasUsed;
     await nextBlock();
     const before = await rpc.session(alice.address, sess.address);
-    expect(before).toMatchObject({ allowPaths: [`vm/exec:${cfg.hubPath}`], spendLimit: '50000000ugnot', sequence: '0' });
+    // One play key for the hub, the descent and the Tavern.
+    expect(before).toMatchObject({ allowPaths: sessionPaths(cfg), spendLimit: '50000000ugnot', sequence: '0' });
 
     const signer = new KeyHubSigner({ rpc, cfg, master: alice.address, privateKey: sess.privateKey, session: true });
     const { q, seen } = queueFor(signer);
@@ -243,4 +258,97 @@ describe.skipIf(!RUN)('chain layer on gnodev', () => {
     expect(q.items()[0]!.reason).toMatch(/^run:/);
     expect((await rpc.account(bob.address))!.sequence).toBe(seqBefore);
   }, 60_000);
+
+  it('a session covering hub, descent and tavern sends a descent attempt floor by floor and posts to the tavern', async () => {
+    // A play key from before the descent: the descent refuses it (the client offers to sign once more).
+    const old = await newSessionKey();
+    const hubOnly = { ...sessionTerms(cfg), allowPaths: [`vm/exec:${cfg.hubPath}`] };
+    expect((await land(alice.privateKey, [createSessionAny(alice.address, old.publicKey, hubOnly)], 10_000_000n)).error).toBeUndefined();
+    const oldSigner = new KeyHubSigner({ rpc, cfg, master: alice.address, privateKey: old.privateKey, session: true, allowPaths: hubOnly.allowPaths });
+    expect(sessionCovers(cfg, oldSigner.allowPaths)).toBe(false);
+    await expect(oldSigner.send({ pkg: cfg.descentPath!, func: 'Start', args: [] })).rejects.toMatchObject({ name: 'SessionError' });
+
+    // One signature for all three realms.
+    const sess = await newSessionKey();
+    expect((await land(alice.privateKey, [createSessionAny(alice.address, sess.publicKey, sessionTerms(cfg))], 10_000_000n)).error).toBeUndefined();
+    await nextBlock();
+    const onChain = (await rpc.session(alice.address, sess.address))!;
+    expect(onChain.allowPaths).toEqual(sessionPaths(cfg));
+    expect(sessionCovers(cfg, onChain.allowPaths)).toBe(true);
+    const key = new KeyHubSigner({ rpc, cfg, master: alice.address, privateKey: sess.privateKey, session: true, allowPaths: onChain.allowPaths });
+    // Every tx the submitter sends, for gas per call.
+    const sent: { func: string; hash: string }[] = [];
+    const signer: HubSigner = {
+      mode: key.mode,
+      master: key.master,
+      send: async (call: HubCall, onSigned?: (s: Signed) => void) => {
+        const r = await key.send(call, onSigned);
+        sent.push({ func: call.func, hash: r.hash });
+        return r;
+      },
+    };
+
+    // The day's ten floors cleared locally with their witness routes, through the same DescentRun the game uses.
+    const sim = await loadNodeSim();
+    const reader = new DescentReader(rpc, cfg);
+    const day = await reader.today();
+    const run = new DescentRun(day, 1, descentRules(sim));
+    for (let n = 1; n <= 10; n++) {
+      const f = descentFloor(sim, day, n);
+      expect(run.next(f.witness, replay(sim, f, run.relic, f.witness, run.hp), f), `floor ${n}`).toBe(n === 10 ? 'done' : 'next');
+    }
+
+    const submitter = new DescentSubmitter({
+      owner: alice.address,
+      pkg: cfg.descentPath!,
+      chain: descentChain(rpc, reader, { txTimeoutMs: 30_000, pollMs: 250 }),
+      signer,
+      storage: { ...memStorage(), removeItem: () => undefined },
+      storageKey: `torchbeat/descentq/v1/dev/${alice.address}`,
+      pollMs: 250,
+      lock: (fn) => fn(),
+    });
+    const spentBefore = Number.parseInt((await rpc.session(alice.address, sess.address))!.spendUsed) || 0;
+    const h0 = await rpc.height();
+    const t0 = Date.now();
+    const three: SubmitState = await submitter.submitAttempt({ day, attempt: 1, clears: run.clears.slice(0, 3) });
+    expect(three, three.reason).toMatchObject({ status: 'caught-up', onChain: 3 });
+    const attempt3 = (await reader.attempt(alice.address))!;
+    expect(attempt3).toMatchObject({ day, floors: 3, beats: run.clears.slice(0, 3).reduce((t, c) => t + c.beats, 0), pending: null });
+    expect(await reader.dayBest(alice.address, day)).toMatchObject({ floors: 3 });
+
+    // The same attempt, all ten floors: it carries on from floor 4 on the same chain attempt.
+    const all = await submitter.submitAttempt({ day, attempt: 1, clears: run.clears });
+    expect(all, all.reason).toMatchObject({ status: 'done', onChain: 10 });
+    const seconds = (Date.now() - t0) / 1000;
+    const blocks = (await rpc.height()) - h0;
+    expect(await reader.attempt(alice.address)).toMatchObject({ day, attempt: attempt3.attempt, floors: 10, ended: 'cleared', beats: run.beats, damage: run.damage });
+    expect(sent.filter((x) => x.func === 'Start')).toHaveLength(1);
+    expect(sent.filter((x) => x.func === 'Reveal')).toHaveLength(10);
+    // Handing it over again sends nothing: the chain holds it.
+    expect(await submitter.submitAttempt({ day, attempt: 1, clears: run.clears })).toMatchObject({ status: 'done' });
+    expect(sent).toHaveLength(21);
+
+    // The chain's floor best is the ghost and the dare.
+    await reader.prefetchFloorBest(day, 1);
+    expect(reader.cachedFloorBest(day, 1)).toMatchObject({ owner: alice.address, log: run.clears[0]!.log, beats: run.clears[0]!.beats, relic: 0, hp: 3 });
+
+    const used: Record<string, number[]> = {};
+    for (const x of sent) (used[x.func] ??= []).push((await rpc.getTx(x.hash))!.gasUsed!);
+    const spent = Number.parseInt((await rpc.session(alice.address, sess.address))!.spendUsed) - spentBefore;
+    gas.descent = { blocks, seconds, spentUgnot: spent, gas: used };
+
+    // The Tavern: a post, read back by the feed; a second one inside the cooldown is a friendly wait.
+    const posts: string[] = [];
+    const feed = tavernFeed(rpc, cfg, { signer: () => key, onPosts: (b) => posts.push(...b.posts.map((p) => `${p.author}:${p.msg}`)) })!;
+    expect(await feed.post('Ten floors down, who is next?')).toEqual({ ok: true });
+    expect(posts).toContain(`${alice.address}:Ten floors down, who is next?`);
+    expect(await feed.post('Again!')).toMatchObject({ ok: false, reason: 'slow-down' });
+    expect(await feed.poll()).toEqual([]);
+    // How this node lets the feed follow blocks.
+    feed.start();
+    await sleep(3000);
+    gas.tavernFollow = feed.mode;
+    feed.stop();
+  }, 300_000);
 });

@@ -302,6 +302,18 @@ describe('DescentStore and localBest', () => {
     expect(floorGhost(store, dayD, 3)).toBeNull();
   });
 
+  it("races the chain's best of a floor when there is one, and this browser's when it is better", () => {
+    const store = new DescentStore(memStore());
+    recorded(store, dayD, [[10, 1], [12, 0]], 100);
+    const owner = 'g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5';
+    const chain = (beats: number, damage = 0) => ({ owner, beats, damage, height: 7, log: '3'.repeat(beats), relic: 1, hp: 2 });
+    expect(floorGhost(store, dayD, 1, chain(9))).toEqual({ log: '3'.repeat(9), relic: 1, hp: 2, beats: 9, source: 'chain', owner });
+    expect(floorGhost(store, dayD, 1, chain(10, 1))).toMatchObject({ source: 'chain' }); // a tie goes to the chain
+    expect(floorGhost(store, dayD, 1, chain(11))).toMatchObject({ source: 'local', beats: 10 });
+    expect(floorGhost(store, dayD, 1, null)).toMatchObject({ source: 'local' });
+    expect(floorGhost(store, dayD, 3, chain(20))).toMatchObject({ source: 'chain', beats: 20 });
+  });
+
   it('keeps only the last 7 days, counted from today', () => {
     const mem = memStore();
     let now = dayD * 86_400_000;

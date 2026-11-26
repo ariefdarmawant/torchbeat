@@ -20,7 +20,9 @@
 import type { App } from '../main';
 import { chainConfig } from '../chain/config';
 import { NetError, Rpc } from '../chain/rpc';
-import { QUEUE_EVENTS } from '../chain/hold';
+import { DESCENT_EVENT, QUEUE_EVENTS } from '../chain/hold';
+import { DescentReader } from '../chain/descent';
+import type { SubmitState } from '../chain/descentq';
 import type { Account, AccountDeps } from '../chain/account';
 import { HubReader, OFFLINE_WORLD, WorldFeed, roomFromData, roomPageUrl, shortAddr, type LoadedWorld, type PlayerInfo } from '../chain/hub';
 import { ROOMS, type Room } from '../game/rooms';
@@ -48,6 +50,7 @@ import { Notices, Tray, reasonText } from './toasts';
 import { renderSignin, signOutNotice, signinStep, type SigninAction, type SigninView } from './signin';
 import { dareUrl, descentDareUrl, parseDare, parseDescentDare, type Dare, type DescentDare, type DescentDareLimits } from './dare';
 import { SaveDesk, type SaveOutcome } from './saves';
+import { descentNote } from './descentnote';
 
 type Store = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
@@ -135,6 +138,10 @@ export class Shell {
   private readonly floors = new Map<string, DescentFloor>();
   /** The last descent floor cleared, as a dare. */
   private lastFloorDare: DescentDare | null = null;
+  /** Floor bests of the day from the descent realm, for ghosts (null: the build has no descent). */
+  private descentReader: DescentReader | null = null;
+  /** Where the attempt in play stands with the descent submitter. */
+  private descentSubmit: SubmitState | null = null;
   private forge: Forge | null = null;
   private forgeMod: Promise<typeof import('../forge/editor')> | null = null;
   /** A Forge test-play is running: the map key and the clear card lead back to the Forge. */
@@ -160,6 +167,7 @@ export class Shell {
       // defaults
     }
     this.rules = descentRules(sim);
+    if (this.cfg.descentPath) this.descentReader = new DescentReader(this.rpc, this.cfg, this.rules.maxBeats);
     this.world = new WorldScreen(
       atlas,
       {
@@ -246,6 +254,7 @@ export class Shell {
     addEventListener('online', () => {
       this.feed?.retryNow();
       if (this.account && !this.desk.ready) void this.refreshPlayer().then(() => this.account?.drain());
+      void this.account?.resumeDescent();
     });
     addEventListener('hashchange', () => {
       const d = parseDare(location.hash);
@@ -255,6 +264,7 @@ export class Shell {
       else if (location.hash.startsWith('#/dare/descent')) this.badDescentDare();
     });
     for (const type of Object.values(QUEUE_EVENTS)) addEventListener(type, (e) => this.onQueueEvent(type, (e as CustomEvent).detail ?? {}));
+    addEventListener(DESCENT_EVENT, (e) => this.onDescentState((e as CustomEvent<SubmitState>).detail));
     addEventListener('torchbeat:clear', (e) => this.onClear((e as CustomEvent).detail));
   }
 
@@ -733,7 +743,17 @@ export class Shell {
     this.closeSignin();
     if (this.world.isOpen) this.world.close();
     // An attempt keeps the day it started; a new one after midnight plays the new day.
-    this.descent = new DescentSession(this.sim, this.descents, this.rules, todayUTC(), (d, n) => this.floorOf(d, n));
+    const day = todayUTC();
+    void this.descentReader?.prefetchFloorBest(day, 1);
+    this.descent = new DescentSession(
+      this.sim,
+      this.descents,
+      this.rules,
+      day,
+      (d, n) => this.floorOf(d, n),
+      (d, n) => this.descentReader?.cachedFloorBest(d, n) ?? null,
+    );
+    this.descentSubmit = null;
     this.playFloor();
   }
 
@@ -741,9 +761,8 @@ export class Shell {
   private playFloor(): void {
     const s = this.descent!;
     const p = s.play();
-    const race = p.ghost
-      ? { path: GhostPath.fromLog(this.sim, p.floor, p.ghost.relic, p.ghost.log, p.ghost.hp), header: `Your best on floor ${p.n}: ${p.ghost.beats} beats` }
-      : null;
+    const header = p.ghost?.source === 'chain' ? `Best today on floor ${p.n}: ${p.ghost.beats} beats` : `Your best on floor ${p.n}: ${p.ghost?.beats} beats`;
+    const race = p.ghost ? { path: GhostPath.fromLog(this.sim, p.floor, p.ghost.relic, p.ghost.log, p.ghost.hp), header } : null;
     this.plainCard();
     this.app.play(p.room, p.relic, race, { hp: p.hp, maxBeats: this.rules.maxBeats });
     if (this.app.started) this.app.setMenu(false);
@@ -766,7 +785,46 @@ export class Shell {
     const card = s.cleared(this.app.room.id, log);
     if (!card) return; // not the live floor: nothing counts, nothing shows
     this.lastFloorDare = s.lastDare;
+    // The next floor's chain best, for its ghost, while the card is up.
+    if (s.phase === 'card') void this.descentReader?.prefetchFloorBest(s.run.day, s.run.floor);
+    this.sendDescent(s);
     this.descentCard(card);
+  }
+
+  /** Hands the attempt to the descent submitter (it sends it only if it beats the chain best of the day). */
+  private sendDescent(s: DescentSession): void {
+    const a = this.account;
+    if (!a?.canSign || this.needsSignin) return;
+    const { day, attempt, clears } = s.run;
+    const p = a.submitDescent({ day, attempt, clears });
+    if (!p) return;
+    const prev = this.descentSubmit;
+    this.descentSubmit = { status: 'submitting', day, attempt, onChain: prev?.attempt === attempt ? prev.onChain : 0, floors: clears.length };
+    p.then(
+      (st) => this.onDescentState({ ...st, day, attempt, ...(st.attempt === attempt ? {} : { onChain: 0, floors: clears.length }) }),
+      (e: unknown) => console.warn('torchbeat: descent not sent', e),
+    );
+  }
+
+  /** The submitter moved: if it is about the attempt in play, its card line follows. */
+  private onDescentState(st: SubmitState): void {
+    const run = this.descent?.run;
+    if (!run || st.day !== run.day || st.attempt !== run.attempt) return;
+    this.descentSubmit = st;
+    if ($('#clear').dataset.mode === 'descent') this.renderDescentNote();
+  }
+
+  /** The descent card's gno.land line: a button to sign once more when the play key cannot send it. */
+  private renderDescentNote(): void {
+    const a = this.account;
+    const signedIn = !!a?.canSign && !this.needsSignin;
+    const n = descentNote(this.descentSubmit, { signedIn, renew: signedIn && !!a?.needsRenew });
+    const note = $('#clear .save-note');
+    if (note.querySelector('.dare-url')) return;
+    if (!n.action) return void (note.textContent = n.text);
+    const b = Object.assign(document.createElement('button'), { type: 'button', className: 'link gold', textContent: n.text });
+    b.dataset.act = n.action;
+    note.replaceChildren(b);
   }
 
   /** A death or out of time on the live descent floor ends the attempt: true when it did (the app then skips its rewind). */
@@ -816,7 +874,8 @@ export class Shell {
     const dare = el.querySelector<HTMLButtonElement>('[data-act="dare"]')!;
     dare.hidden = !c.dare;
     dare.textContent = 'Copy dare link';
-    el.querySelector('.save-note')!.textContent = 'Played locally. Not saved to gno.land.';
+    el.querySelector('.save-note')!.replaceChildren();
+    this.renderDescentNote();
     el.hidden = false;
     document.body.dataset.descentCard = c.stamp;
   }
@@ -1021,6 +1080,7 @@ export class Shell {
     this.renderTray();
     await this.refreshPlayer();
     void this.account.drain();
+    void this.account.resumeDescent();
   }
 
   private updateChips(): void {
@@ -1119,6 +1179,7 @@ export class Shell {
         offline: this.loaded.source === 'offline',
         loading: signed && plan === null && this.loaded.source !== 'offline',
       },
+      renew: signed && !!a?.needsRenew,
     };
     renderSignin($('#signin'), view);
   }
@@ -1188,6 +1249,8 @@ export class Shell {
       await this.refreshPlayer();
       this.renderTray();
       void this.account.drain();
+      void this.account.resumeDescent();
+      if ($('#clear').dataset.mode === 'descent') this.renderDescentNote();
     } else {
       await this.refreshFacts();
     }

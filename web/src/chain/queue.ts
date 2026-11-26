@@ -41,8 +41,15 @@ export { QUEUE_EVENTS };
 /** session: the scoped session key; wallet: an Adena popup per call; direct: a raw key (tests, tools). */
 export type SignMode = 'session' | 'wallet' | 'direct';
 
+/**
+ * One realm call a signer makes for the player: the hub's Commit and Reveal,
+ * or, with `pkg`, the descent's Start, Commit, Reveal and Cancel and the
+ * Tavern's Post.
+ */
 export interface HubCall {
-  func: 'Commit' | 'Reveal';
+  /** The realm to call; the hub when absent. */
+  pkg?: string;
+  func: 'Commit' | 'Reveal' | 'Start' | 'Cancel' | 'Post';
   args: string[];
 }
 
@@ -57,7 +64,7 @@ export interface HubSigner {
   /** The player whose calls this signer makes (the caller the realm sees). */
   readonly master: string;
   /**
-   * Signs and broadcasts a hub call, resolving with the tx hash once the node
+   * Signs and broadcasts a realm call, resolving with the tx hash once the node
    * accepts it. A signer that holds the key calls onSigned before broadcasting.
    * Throws TxError, SessionError, NetError or WalletError.
    */
