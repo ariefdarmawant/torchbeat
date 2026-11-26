@@ -450,24 +450,28 @@ export class Shell {
     if (changed) this.syncBoard();
   }
 
-  /** Why this device's best of `day` is not on chain: the submitter's line for that run, else the signed-out line. */
-  private boardNote(day: number): string | null {
+  /**
+   * Why this device's best of `day` is not on chain (the submitter's line for
+   * that run, else the signed-out line), and whether it is being sent now.
+   */
+  private boardNote(day: number): { note: string | null; sending: boolean } {
     const a = this.account;
     const signedIn = !!a?.canSign && !this.needsSignin;
     const renew = signedIn && !!a?.needsRenew;
     const run = this.descents.bestRun(day);
     const st = this.boardSubmit;
     const s = st && run && st.day === day && st.id === run.id ? st : null;
-    if (signedIn && !renew && !s) return null;
-    return descentNote(s, { signedIn, renew }).text;
+    const sending = signedIn && !renew && (s?.status === 'submitting' || s?.status === 'busy');
+    if (signedIn && !renew && !s) return { note: null, sending };
+    return { note: descentNote(s, { signedIn, renew }).text, sending };
   }
 
   private syncBoard(): void {
     if (!this.board) return;
     const me = this.account?.master ?? null;
     const read = this.boardRead;
-    // Another account since the last read: read its row and best now.
-    if (read && read.me !== me) this.boardRefresh?.landed();
+    // Another account since the last read was asked for: read its row and best, once per change.
+    this.boardRefresh?.account(me);
     const day = read?.day ?? todayUTC();
     const local = this.descents.best(day);
     this.board.update({
@@ -477,7 +481,7 @@ export class Shell {
       me,
       mine: read && read.me === me ? read.mine : null,
       local: local && { floors: local.floors, beats: local.beats, damage: local.damage },
-      note: this.boardNote(day),
+      ...this.boardNote(day),
       name: (a) => (a === me && this.accountName ? this.accountName : (this.boardNames.get(a) ?? shortAddr(a))),
     });
   }

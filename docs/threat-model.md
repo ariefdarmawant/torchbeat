@@ -308,14 +308,17 @@ These are readings of a live testnet, which governance can change.
 ## Not verified
 
 - **Onyx.** Nothing has been deployed to Onyx yet. Everything here was run on
-  gnodev v1.8.0-rc.1 and gno's integration test chain. The enable step of `gen`
-  and the descent realm under the inert policy has not been measured at all. The approver's enable
-  step was measured there under the inert policy: sim 10.1M, commit 4.5M, hub
-  34.4M, each room 22.3M, tavern 25.0M gas, all under the roughly 100M
-  cap the design notes give; a calibration against three real Onyx enables put
-  Onyx about 0.4M higher. The hub and tavern figures predate their last
-  changes (`Admin()`, the hidden-room `Commit` check, one tavern post per
-  author), which moved their gnodev addpkg by +0.6M and -1.2M.
+  gnodev v1.8.0-rc.1 and gno's integration test chain. The approver's enable
+  step was measured on that chain under the inert policy on 2026-11-27, on the
+  build `tools/deploy.sh` uploads: sim 10.3M, commit 4.5M, gen 19.5M, hub
+  34.5M, a room 22.3M, descent 26.8M, tavern 26.3M gas. A calibration against
+  three real Onyx enables put Onyx about 0.4M higher. On Onyx the approver sent
+  its recent enables with 1.2x the simulated gas and a fee by gas price (2
+  ugnot per 1000 gas wanted), with no flat-fee cap in effect, and the largest
+  recent one used 61.7M gas (1,370 enable transactions read on 2026-11-27). Its
+  source defaults to a flat 100,000 ugnot fee, which would cap gas wanted at
+  50M to 100M depending on the gas price; every package above fits under
+  either. That is an observation of today's approver, not a promise.
 - **Adena.** The sign-in and Forge publish flows were built against Adena's
   source API and tested with a local signer, not with the Adena extension and a
   real wallet. Sign-out's revoke message copies the shape of the session-create

@@ -31,7 +31,9 @@ the chain on the room's gno.land page.
 - Gno: a Go 1.17 subset, deterministic. Gas is about 1-2k per statement, so the engine is written to a gas budget.
   Storage locks 100 ugnot per byte; an avl node costs around 2 KB the first time.
 - Onyx (`onyx-1`, v1.8.0-rc.1): ~3.5 s blocks; RPC and indexer CORS-open; `code_submission_policy=inert`, so a new
-  package is typechecked and enabled by the gpao oracle (enable capped near 100M gas, `init` runs inside it); `maketx
+  package is typechecked and enabled by the gpao oracle (`init` runs inside it; observed on Onyx on 2026-11-27: each
+  enable is sent with 1.2x its simulated gas as gas wanted and a fee by gas price, with no flat-fee cap in effect, the
+  largest recent one 61.7M gas; the gpao source's default flat fee would cap it at 50M to 100M); `maketx
   run` is restricted; native session accounts exist; namespace enforcement is on.
 - Community rooms are untrusted; nothing from a room is executed while a player plays.
 

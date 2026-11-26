@@ -26,6 +26,7 @@ function facts(over: Partial<BoardFacts> = {}): BoardFacts {
     mine: null,
     local: null,
     note: null,
+    sending: false,
     name: (a) => (a === ME ? '@nym-torch123' : a),
     ...over,
   };
@@ -68,6 +69,12 @@ describe('boardLines', () => {
     const hurt = rows(16, { at: 14 });
     expect(boardLines(facts({ rows: hurt, me: ME, local: { floors: 3, beats: 114, damage: 1 } })).at(-1)!.kind).toBe('local');
     expect(boardLines(facts({ rows: hurt, me: ME, local: { floors: 3, beats: 114, damage: 2 } })).at(-1)!.kind).toBe('me');
+  });
+
+  it('while the run is being sent, the local line says it is not on chain yet instead of not submitted', () => {
+    const line = boardLines(facts({ me: ME, local: { floors: 2, beats: 50, damage: 0 }, sending: true })).at(-1)!;
+    expect(line).toMatchObject({ kind: 'local', tag: 'not on chain yet' });
+    expect(boardLines(facts({ me: ME, local: { floors: 2, beats: 50, damage: 0 }, sending: false })).at(-1)!.tag).toBe('not submitted');
   });
 
   it('signed out, or with no chain row, any local best with a floor cleared is not submitted', () => {
@@ -227,5 +234,47 @@ describe('BoardRefresh', () => {
     r.stop();
     await vi.advanceTimersByTimeAsync(5 * BOARD_REFRESH_MS);
     expect(n).toBe(2);
+  });
+
+  it('an account change reads once; failing reads then keep the 30 s pace, never a hot loop', async () => {
+    let n = 0;
+    let me: string | null = null;
+    const r: BoardRefresh = new BoardRefresh(async () => {
+      n++;
+      // The shell redraws inside every read (syncBoard), naming the current account each time.
+      r.account(me);
+      throw new Error('offline');
+    });
+    r.account(me);
+    r.setVisible(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(n).toBe(1);
+    // Sign-in: one read for the new account at once.
+    me = 'g1new';
+    r.account(me);
+    r.account(me);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(n).toBe(2);
+    // Every redraw names the same account again: nothing more until the 30 s read.
+    for (let i = 0; i < 100; i++) r.account('g1new');
+    await vi.advanceTimersByTimeAsync(BOARD_REFRESH_MS - 1001);
+    expect(n).toBe(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(n).toBe(3);
+    await vi.advanceTimersByTimeAsync(BOARD_REFRESH_MS);
+    expect(n).toBe(4);
+  });
+
+  it('an account change while hidden waits for the panel to show, then reads once', async () => {
+    let n = 0;
+    const r = new BoardRefresh(async () => void n++);
+    r.account(null);
+    r.account('g1new');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(n).toBe(0);
+    r.setVisible(true);
+    r.account('g1new');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(n).toBe(1);
   });
 });

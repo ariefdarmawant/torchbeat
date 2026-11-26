@@ -1,7 +1,8 @@
 // Today's descent board, under the Tavern: the top 10 of Board(day) from the
 // descent realm, the player's own row when it ranks lower, and this device's
-// best of the day marked "not submitted" while it beats what the chain holds
-// for the player (with the submitter's reason, when it has one).
+// best of the day marked while it beats what the chain holds for the player:
+// "not on chain yet" while it is being sent, else "not submitted" (with the
+// submitter's reason, when it has one).
 //
 // The chain decides the order (board.gno: more floors, then fewer beats, less
 // damage, earlier commit); this panel only draws it. Names are the shell's
@@ -9,8 +10,9 @@
 // and everything is written with textContent.
 //
 // BoardRefresh decides when to read: when the panel comes into view, at once
-// after one of the player's reveals lands, and at most every 30 s otherwise,
-// never while it is out of view and never two reads at once.
+// after one of the player's reveals lands or the account changes (once per
+// change), and at most every 30 s otherwise, never while it is out of view and
+// never two reads at once.
 
 import type { ChainBoardRow } from '../chain/descent';
 import { BOARD_ROWS } from '../chain/descent';
@@ -48,6 +50,8 @@ export interface BoardFacts {
   local: BoardScore | null;
   /** Why this device's best is not on chain (the submitter's line), if known. */
   note: string | null;
+  /** This device's best is being sent now (by this tab or another). */
+  sending: boolean;
   /** The display name for an address (`@name`, else a short address). */
   name(addr: string): string;
 }
@@ -83,7 +87,7 @@ export function boardLines(f: BoardFacts): BoardLine[] {
     lines.push({ rank: rows.length >= BOARD_ROWS ? `${BOARD_ROWS}+` : '', who: f.name(f.me), kind: 'me', ...score(f.mine) });
   }
   if (f.local && f.local.floors > 0 && (!chainBest || better(f.local, chainBest))) {
-    lines.push({ rank: '', who: 'This device', tag: 'not submitted', kind: 'local', ...score(f.local) });
+    lines.push({ rank: '', who: 'This device', tag: f.sending ? 'not on chain yet' : 'not submitted', kind: 'local', ...score(f.local) });
   }
   return lines;
 }
@@ -176,8 +180,21 @@ export class BoardRefresh {
   private reading = false;
   private again = false;
   private stopped = false;
+  /** The account reads are for now, and the one the last read started for (undefined: none started). */
+  private current: string | null = null;
+  private asked: string | null | undefined = undefined;
 
   constructor(private readonly read: () => Promise<void>) {}
+
+  /**
+   * The signed-in account (null: none). A change reads once for the new
+   * account (at once if in view, else on coming into view); naming the same
+   * account again does nothing, so a failing read never re-triggers itself.
+   */
+  account(me: string | null): void {
+    this.current = me;
+    if (this.asked !== undefined && me !== this.asked) this.landed();
+  }
 
   /** The panel came into view (reads now) or left it (stops reading). */
   setVisible(v: boolean): void {
@@ -205,6 +222,7 @@ export class BoardRefresh {
       return;
     }
     this.reading = true;
+    this.asked = this.current;
     this.read()
       .catch(() => {
         // the read reports its own failure (the panel shows offline); the next one still comes

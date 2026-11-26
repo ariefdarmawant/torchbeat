@@ -152,9 +152,11 @@ key sends it in the background with no popup: `Start`, then for each floor a
 `Commit` and, in a later block, a `Reveal` with the floor's inputs. The realm
 draws the floor again from the attempt's day, replays the inputs from the
 hearts and relic the attempt carries, and counts the floor only if that replay
-clears it. While a run is not on chain (signed out, a play key made before the
-descent existed, a better run already there), the board under the Tavern shows
-this device's best as "not submitted" with the reason. The board reads the
+clears it. While this device's best beats your row on the board but is not on
+chain, the board under the Tavern shows it as "not on chain yet" while it is
+being sent, and "not submitted" with the reason when it is not being sent
+(signed out, a play key made before the descent existed, sending paused or
+refused). The board reads the
 chain when it comes into view, after each of your floors lands, and otherwise
 at most every 30 seconds.
 
@@ -165,9 +167,11 @@ three relic states, starting from 1 heart: each one clears with zero damage
 (`cd wasm && go run ./cmd/descent -prove -from 2026-11-26 -to 2030-12-31`). So
 an attempt that reaches a floor with 1 heart left can still clear it.
 
-**What it costs.** Gas is what a transaction used; the fee is gas / 1000 ugnot
-at Onyx's price. Storage locks 100 ugnot per byte and is returned when that
-storage is freed. Measured on gno v1.8.0-rc.1:
+**What it costs.** The gas below is what a transaction used. The fee is set by
+the gas a transaction asks for, gas wanted / 1000 ugnot at Onyx's price, and is
+charged in full whatever it uses, as in [Deploy your own](#deploy-your-own).
+Storage locks 100 ugnot per byte and is returned when that storage is freed.
+Measured on gno v1.8.0-rc.1:
 
 | What | Gas | Source |
 |---|---:|---|
@@ -399,28 +403,35 @@ mostly storage deposits. The 50 GNOT session covers about 48 clears.
 and the storage come from `tools/deploy.test.sh --gnodev` (under a 40-character
 address namespace). The inert columns come from gno's integration test chain at
 v1.8.0-rc.1 with `code_submission_policy` set to `inert`, as on Onyx: there,
-addpkg only parks the package, and the approver's enable runs the rest. A
-calibration against three real Onyx enables put Onyx about 0.4M above the
-local enable figures.
+addpkg only parks the package, and the approver's enable runs the rest. They
+were measured on 2026-11-27 on the same test-free build (`tools/deploy.sh
+--dry-run`), one addpkg and one enable per package, each read from the
+broadcast transaction's `GAS USED`. A calibration against three real Onyx
+enables put Onyx about 0.4M above the local enable figures.
 
 | Package | addpkg, gnodev | addpkg, inert | enable, inert | Stored |
 |---|---:|---:|---:|---:|
-| sim | 54,757,144 | 47,689,976 | 10,137,653 | 26,625 bytes |
+| sim | 54,757,144 | 48,325,922 | 10,251,279 | 26,625 bytes |
 | commit | 6,064,764 | 4,359,663 | 4,472,047 | 5,086 bytes |
-| gen | 125,798,624 | not measured | not measured | 43,577 bytes |
-| hub | 108,294,337 | 77,434,187 | 34,394,729 | 101,735 bytes |
-| each room | 26.0M to 26.4M | 6.2M to 6.6M | 22.3M | 12,320 to 12,628 bytes |
-| descent | 69,236,789 | not measured | not measured | 65,315 bytes |
-| tavern | 33,311,531 | 6,077,671 | 24,959,144 | 40,291 bytes |
+| gen | 125,798,624 | 111,451,866 | 19,500,246 | 43,577 bytes |
+| hub | 108,294,337 | 77,982,020 | 34,475,425 | 101,735 bytes |
+| each room | 26.0M to 26.4M | 6,177,600 (cellar) | 22,283,024 (cellar) | 12,320 to 12,628 bytes |
+| descent | 69,236,789 | 45,204,073 | 26,827,089 | 65,315 bytes |
+| tavern | 33,311,531 | 9,549,834 | 26,347,998 | 40,291 bytes |
 
-The gnodev column is from `tools/deploy.test.sh --gnodev` on 2026-11-27. The
-inert columns are older: they were measured before the engine gained
-`RunFrom` for the descent, before the tavern became the chat (a ring of 50
-posts and a cooldown), and before the hub's `Admin()` and hidden-room `Commit`
-check. Since then the engine's gnodev addpkg moved by +0.7M and the tavern's by
-+6.0M. gen and descent have no inert figures yet: their enable step under the
-inert policy is not measured, so whether it stays under the roughly 100M cap
-the design notes give for Onyx's approver is not known for them. `Publish`,
+The gnodev column is from `tools/deploy.test.sh --gnodev` on 2026-11-27. For
+the other five rooms only the gnodev figures are new; an earlier inert run put
+their addpkg at 6.2M to 6.6M and their enable at 22.3M.
+
+How Onyx's approver pays for an enable, as observed on 2026-11-27 from 1,370
+real enable transactions: it simulates the enable and sends it with 1.2x the
+simulated gas as gas wanted, and pays a fee by gas price, 2 ugnot per 1000 gas
+wanted. No flat-fee cap was in effect: the fee grows with the gas, and the
+largest recent enable used 61.7M gas. The only hard ceiling seen is the
+block's `MaxGas` of 3B. The approver's source (gno's `contribs/gpao`) defaults
+to a flat 100,000 ugnot fee instead, which would cap gas wanted at 100M at 1
+ugnot per 1000 gas, or 50M at 2 per 1000; the largest enable above (the hub,
+34.5M used, 41.4M wanted) fits under either. `Publish`,
 cellar to bridge, used 18,014,766 to 30,657,392 gas and stored 18,747 to
 22,754 bytes.
 
