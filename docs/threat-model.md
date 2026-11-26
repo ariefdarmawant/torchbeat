@@ -321,10 +321,18 @@ These are readings of a live testnet, which governance can change.
   either. That is an observation of today's approver, not a promise.
 - **Adena.** The sign-in and Forge publish flows were built against Adena's
   source API and tested with a local signer, not with the Adena extension and a
-  real wallet. Sign-out's revoke message copies the shape of the session-create
-  one and was not checked against Adena's source: a revoke signed by the
-  player's own key works on gnodev (`npm run e2e:chain`), but whether Adena
-  accepts `/auth.m_revoke_session` is unknown. If it does not, sign-out still
-  forgets the key and says it stays valid until it expires.
+  real wallet. The revoke message copies the shape of the session-create one
+  and was not checked against Adena's source: a revoke signed by the player's
+  own key works on gnodev (`npm run e2e:chain`), but whether Adena accepts
+  `/auth.m_revoke_session` is unknown. Two flows send it. Renewing a play key
+  bundles the revoke of each older key the chain still holds with the create,
+  in one approval. If Adena or the chain refuses that bundle for any reason
+  other than a network error, the player's own "no", or a locked, busy or
+  disconnected wallet, the client asks once more with the create alone, keeps
+  the older keys listed in the browser without their private keys, and names
+  them again at the next renewal or sign-out; until then they count toward the
+  16 sessions an account may hold. Sign-out sends the revokes alone; if they
+  are refused, it still forgets the key and says it stays valid until it
+  expires.
 - **Audio.** The sound and music files pass loudness checks; nobody has
   listened to them in the game yet.

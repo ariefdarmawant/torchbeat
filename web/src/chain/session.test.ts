@@ -433,6 +433,117 @@ describe('createSessionWithAdena', () => {
     expect(store.get(MASTER)).toEqual(oldRec);
   });
 
+  describe('when Adena refuses a renewal that bundles revokes (F1)', () => {
+    const OK = { code: 0, status: 'success', type: 'TRANSACTION_SUCCESS', message: '', data: { hash: 'ab'.repeat(32) } };
+    /** Adena answering each DoContract in turn with the next reply. */
+    function scriptedAdena(...replies: Record<string, unknown>[]) {
+      const requests: Parameters<AdenaApi['DoContract']>[0][] = [];
+      const adena = {
+        DoContract: async (p: Parameters<AdenaApi['DoContract']>[0]) => (requests.push(p), replies[Math.min(requests.length, replies.length) - 1]!),
+      } as unknown as AdenaApi;
+      return { adena, requests };
+    }
+    async function renewing() {
+      const old = await newSessionKey();
+      const store = new SessionStore(memStorage(), cfg.chainId);
+      const oldRec = { master: MASTER, address: old.address, privateKey: Buffer.from(old.privateKey).toString('hex'), expiresAt: nowS() + 3600, status: 'active' as const };
+      store.put(oldRec);
+      const { rpc } = fakeNode();
+      const live = new Set([old.address]);
+      rpc.session = async (_m, a) =>
+        live.has(a) || (a === store.get(MASTER)?.address && store.get(MASTER)?.status !== 'dead' && created.has(a))
+          ? { address: a, master: MASTER, accountNumber: '1', sequence: '0', hasPubKey: true, expiresAt: nowS() + 60, spendLimit: SESSION_SPEND_LIMIT, spendUsed: '', spendPeriod: 0, allowPaths: [] }
+          : null;
+      // A key is on chain once a successful DoContract created it.
+      const created = new Set<string>();
+      return { old, oldRec, store, rpc, live, created };
+    }
+    const types = (r: Parameters<AdenaApi['DoContract']>[0]) => r.messages.map((m) => m.type);
+
+    it.each([
+      ['an unknown message type', { code: 9000, status: 'failure', type: 'UNSUPPORTED_TYPE', message: 'unsupported message', data: {} }],
+      ['a CheckTx refusal', { code: 4001, status: 'failure', type: 'TRANSACTION_FAILED', message: 'failed', data: { hash: 'cd'.repeat(32), error: 'UnauthorizedError: unauthorized', log: 'unknown msg' } }],
+    ])('retries once with the create alone after %s, and keeps the old key for a later revoke', async (_what, refusal) => {
+      const { old, store, rpc, live, created } = await renewing();
+      const { adena, requests } = scriptedAdena(refusal, OK, OK);
+      const doContract = adena.DoContract.bind(adena);
+      adena.DoContract = async (p) => {
+        const r = await doContract(p);
+        if (r.status === 'success') created.add(store.get(MASTER)!.address);
+        return r;
+      };
+      const signer = await createSessionWithAdena(adena, rpc, cfg, MASTER, store, { pollMs: 1, timeoutMs: 1000 });
+      expect(requests.map(types)).toEqual([
+        ['/auth.m_revoke_session', '/auth.m_create_session'],
+        ['/auth.m_create_session'],
+      ]);
+      const rec = store.get(MASTER)!;
+      expect(rec).toMatchObject({ status: 'active', address: await signer.address() });
+      // The old key is still on chain: kept as a dead record (no private key) to revoke later.
+      expect(rec.unrevoked).toEqual([expect.objectContaining({ address: old.address, privateKey: '', status: 'dead' })]);
+
+      // The next renewal names it again.
+      live.add(rec.address);
+      await createSessionWithAdena(adena, rpc, cfg, MASTER, store, { pollMs: 1, timeoutMs: 1000 });
+      expect(types(requests[2]!)).toEqual(['/auth.m_revoke_session', '/auth.m_revoke_session', '/auth.m_create_session']);
+      const named = requests[2]!.messages.slice(0, 2).map((m) => PubKeySecp256k1.decode(base64ToBytes((m.value as { session_key: { value: string } }).session_key.value)).key);
+      expect(named).toContainEqual(old.publicKey);
+      expect(store.get(MASTER)!.unrevoked).toBeUndefined(); // revoked with it
+    });
+
+    it('does not retry when the player rejected the popup, and keeps the old key', async () => {
+      const { oldRec, store, rpc } = await renewing();
+      const { adena, requests } = scriptedAdena({ code: 4000, status: 'failure', type: 'TRANSACTION_REJECTED', message: 'rejected', data: {} }, OK);
+      await expect(createSessionWithAdena(adena, rpc, cfg, MASTER, store)).rejects.toMatchObject({ kind: 'cancelled' });
+      expect(requests).toHaveLength(1);
+      expect(store.get(MASTER)).toEqual(oldRec);
+    });
+
+    it.each([
+      ['locked', { code: 2000, status: 'failure', type: 'WALLET_LOCKED', message: 'locked', data: {} }],
+      ['busy', { code: 1001, status: 'failure', type: 'UNRESOLVED_TRANSACTION_EXISTS', message: 'busy', data: {} }],
+    ])('does not retry when the wallet is %s (the create alone would fail the same way)', async (_kind, refusal) => {
+      const { oldRec, store, rpc } = await renewing();
+      const { adena, requests } = scriptedAdena(refusal, OK);
+      await expect(createSessionWithAdena(adena, rpc, cfg, MASTER, store)).rejects.toBeInstanceOf(WalletError);
+      expect(requests).toHaveLength(1);
+      expect(store.get(MASTER)).toEqual(oldRec);
+    });
+
+    it('does not retry on a network error', async () => {
+      const { store, rpc } = await renewing();
+      const { adena, requests } = scriptedAdena({ code: 0, status: 'failure', type: 'NETWORK_TIMEOUT', message: 'timeout', data: {} }, OK);
+      await expect(createSessionWithAdena(adena, rpc, cfg, MASTER, store)).rejects.toBeInstanceOf(NetError);
+      expect(requests).toHaveLength(1);
+    });
+
+    it('keeps the old key when the player rejects the create-only retry', async () => {
+      const { oldRec, store, rpc } = await renewing();
+      const { adena, requests } = scriptedAdena(
+        { code: 9000, status: 'failure', type: 'UNSUPPORTED_TYPE', message: 'unsupported', data: {} },
+        { code: 4000, status: 'failure', type: 'TRANSACTION_REJECTED', message: 'rejected', data: {} },
+      );
+      await expect(createSessionWithAdena(adena, rpc, cfg, MASTER, store)).rejects.toMatchObject({ kind: 'cancelled' });
+      expect(requests).toHaveLength(2);
+      expect(store.get(MASTER)).toEqual(oldRec);
+    });
+
+    it('sign-out revokes the kept old keys with the current one', async () => {
+      const { old, store, rpc, created } = await renewing();
+      const { adena, requests } = scriptedAdena({ code: 9000, status: 'failure', type: 'UNSUPPORTED_TYPE', message: 'unsupported', data: {} }, OK, OK);
+      const doContract = adena.DoContract.bind(adena);
+      adena.DoContract = async (p) => {
+        const r = await doContract(p);
+        if (r.status === 'success') created.add(store.get(MASTER)!.address);
+        return r;
+      };
+      await createSessionWithAdena(adena, rpc, cfg, MASTER, store, { pollMs: 1, timeoutMs: 1000 });
+      expect(await signOut(adena, rpc, store, MASTER, null, { pollMs: 1, timeoutMs: 1000 })).toBe('revoked');
+      expect(types(requests[2]!)).toEqual(['/auth.m_revoke_session', '/auth.m_revoke_session']);
+      expect(requests[2]!.messages.map((m) => PubKeySecp256k1.decode(base64ToBytes((m.value as { session_key: { value: string } }).session_key.value)).key)).toContainEqual(old.publicKey);
+    });
+  });
+
   it('refuses to make a play key for the hub admin, before any key is made or Adena is asked', async () => {
     const { adena, requests } = fakeAdena({ code: 0, status: 'success', type: 'TRANSACTION_SUCCESS', message: '', data: { hash: 'ab'.repeat(32) } });
     const mem = memStorage();

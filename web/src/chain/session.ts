@@ -24,7 +24,7 @@
 import './polyfills';
 import { MsgCall, MsgCreateSession, decodeTxMessages, secp256k1PubKeyToAny } from '@gnolang/gno-js-client';
 import { ResponseDeliverTx, Tx, Wallet, type Any, type Provider, type TxFee } from '@gnolang/tm2-js-client';
-import { adenaContract, type AdenaApi, type AdenaMessage } from './adena';
+import { WalletError, adenaContract, type AdenaApi, type AdenaMessage } from './adena';
 import { requireHub, type ChainConfig } from './config';
 import type { HubCall, HubSigner, Signed } from './queue';
 import { NetError, SequenceError, SessionError, TxError, base64ToBytes, bytesToBase64, chainError, type AccountInfo, type Rpc } from './rpc';
@@ -368,6 +368,12 @@ export interface StoredSession {
    * revokes them next time.
    */
   replaces?: StoredSession[];
+  /**
+   * Older keys the chain still holds that no tx revoked: Adena refused a
+   * renewal bundling their revokes, so the key was made alone. Kept as dead
+   * records and named again at the next renewal or sign-out.
+   */
+  unrevoked?: StoredSession[];
 }
 
 const hexOf = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
@@ -417,6 +423,7 @@ async function deadRecord(rec: StoredSession): Promise<StoredSession> {
     expiresAt: rec.expiresAt,
     status: 'dead',
     ...(rec.replaces?.length ? { replaces: rec.replaces } : {}),
+    ...(rec.unrevoked?.length ? { unrevoked: rec.unrevoked } : {}),
   };
 }
 
@@ -456,13 +463,28 @@ export function hubAdmin(rpc: Pick<Rpc, 'qevalString'>, cfg: ChainConfig): Promi
 }
 
 /**
+ * Whether a refused renewal is worth retrying without its revokes: Adena or the
+ * chain turned down the messages themselves. Not a network error (the tx may
+ * still land), not the player's own "no", and not a locked, busy or
+ * disconnected wallet, which would refuse the create alone the same way.
+ */
+function refusedMessages(e: unknown): boolean {
+  if (e instanceof NetError) return false;
+  if (e instanceof WalletError) return e.kind === 'failed';
+  return e instanceof TxError || e instanceof SessionError;
+}
+
+/**
  * Creates a session through one Adena approval and stores its key.
  * Refused for the hub admin (AdminSessionError), and when the admin cannot be
  * read, before any key is made.
  * The key is stored (pending) before the request, so an approval that lands
  * after a reload is not lost. A play key it replaces (one made before the
  * descent, or about to expire) is revoked in the same tx, if the chain still
- * has it; if the request is refused, that key is kept.
+ * has it; if the request is refused, that key is kept. If Adena or the chain
+ * refuses the bundle for its messages (refusedMessages), the key is made alone
+ * in a second approval and the old keys stay listed (unrevoked) for a later
+ * revoke, so renewal works whatever Adena supports.
  */
 export async function createSessionWithAdena(
   adena: AdenaApi | null,
@@ -476,33 +498,37 @@ export async function createSessionWithAdena(
   const key = await newSessionKey();
   const terms = sessionTerms(cfg);
   const prev = store.get(master);
-  const messages: AdenaMessage[] = [];
-  // The stored key and any a lost renewal left to revoke. Revoking a key the chain no longer has would
-  // fail the whole tx, so each is named only while the chain holds it (expired ones stay until revoked).
+  const revokes: AdenaMessage[] = [];
+  // The stored key and any a lost renewal or a refused revoke left behind. Revoking a key the chain no longer
+  // has would fail the whole tx, so each is named only while the chain holds it (expired ones stay until revoked).
   // Revoke first: an account at the 16-session cap can still renew.
-  const candidates = prev ? [prev, ...(prev.replaces ?? [])] : [];
+  const candidates = prev ? [prev, ...(prev.replaces ?? []), ...(prev.unrevoked ?? [])] : [];
   const named: StoredSession[] = [];
   for (const r of candidates) {
     if (named.some((x) => x.address === r.address)) continue;
     if (!(await rpc.session(master, r.address).catch(() => null))) continue;
-    messages.push(revokeSessionMessage(master, await publicKeyOf(r)));
-    const { replaces: _, ...flat } = r;
+    revokes.push(revokeSessionMessage(master, await publicKeyOf(r)));
+    const { replaces: _, unrevoked: _u, ...flat } = r;
     named.push(flat);
   }
-  messages.push(createSessionMessage(master, key.publicKey, terms));
-  const rec: StoredSession = {
-    master,
-    address: key.address,
-    privateKey: hexOf(key.privateKey),
-    expiresAt: terms.expiresAt,
-    status: 'pending',
-    ...(named.length ? { replaces: named } : {}),
-  };
-  store.put(rec);
-  try {
+  const create = createSessionMessage(master, key.publicKey, terms);
+  const pending: StoredSession = { master, address: key.address, privateKey: hexOf(key.privateKey), expiresAt: terms.expiresAt, status: 'pending' };
+  let sent = pending;
+  const send = async (rec: StoredSession, messages: AdenaMessage[]) => {
+    store.put((sent = rec));
     const hash = await adenaContract(adena, messages, 'torchbeat session');
     const out = await rpc.waitTx(hash, { timeoutMs: opts.timeoutMs ?? 60_000, pollMs: opts.pollMs ?? 1000 });
     if (out.error) throw out.error;
+  };
+  try {
+    try {
+      await send(named.length ? { ...pending, replaces: named } : pending, [...revokes, create]);
+    } catch (e) {
+      if (!revokes.length || !refusedMessages(e)) throw e;
+      // The old keys still work and stay on chain: kept without their private keys, named again next time.
+      const unrevoked = await Promise.all(named.map(deadRecord));
+      await send({ ...pending, unrevoked }, [create]);
+    }
   } catch (e) {
     if (!(e instanceof NetError)) {
       // Refused: the new key is useless; the one it would have replaced still works.
@@ -514,7 +540,7 @@ export async function createSessionWithAdena(
   if (!(await awaitSession(rpc, master, key.address, opts.timeoutMs ?? 15_000, opts.pollMs ?? 1000))) {
     throw new NetError('session not visible on chain yet');
   }
-  const { replaces: _done, ...active } = rec; // seen on chain: its predecessors went with it
+  const { replaces: _done, ...active } = sent; // seen on chain: the keys its tx revoked went with it
   store.put({ ...active, status: 'active' });
   return new KeyHubSigner({ rpc, cfg, master, privateKey: key.privateKey, session: true, allowPaths: terms.allowPaths });
 }
@@ -572,8 +598,9 @@ export type SignOutResult = 'revoked' | 'forgotten' | 'none';
 
 /**
  * Sign-out: stops the queue signing with the play key, asks Adena to revoke it
- * on chain (/auth.m_revoke_session, signed by the player: one approval), and
- * forgets it in this browser whatever Adena answers.
+ * on chain (/auth.m_revoke_session, signed by the player: one approval), with
+ * any older key a renewal could not revoke, and forgets them in this browser
+ * whatever Adena answers.
  */
 export async function signOut(
   adena: AdenaApi | null,
@@ -586,14 +613,21 @@ export async function signOut(
   queue?.setSigner(null);
   const rec = store.get(master);
   if (!rec) return 'none';
-  if (rec.status === 'dead' && !(await rpc.session(master, rec.address).catch(() => null))) {
+  // A dead key, and any older key a renewal could not revoke, still counts toward the 16-session cap
+  // until revoked: same path, by its public key, named only while the chain holds it.
+  const keys: StoredSession[] = [];
+  for (const r of [rec, ...(rec.unrevoked ?? [])]) {
+    if (r === rec && rec.status !== 'dead') keys.push(r);
+    else if (await rpc.session(master, r.address).catch(() => null)) keys.push(r);
+  }
+  if (!keys.length) {
     store.remove(master); // gone from the chain already: nothing to revoke
     return 'none';
   }
   try {
     if (!adena) return 'forgotten';
-    // A dead key still counts toward the 16-session cap until revoked: same path, by its public key.
-    const hash = await adenaContract(adena, [revokeSessionMessage(master, await publicKeyOf(rec))], 'torchbeat sign-out');
+    const messages = await Promise.all(keys.map(async (r) => revokeSessionMessage(master, await publicKeyOf(r))));
+    const hash = await adenaContract(adena, messages, 'torchbeat sign-out');
     const out = await rpc.waitTx(hash, { timeoutMs: opts.timeoutMs ?? 60_000, pollMs: opts.pollMs ?? 1000 });
     return out.error ? 'forgotten' : 'revoked';
   } catch {
