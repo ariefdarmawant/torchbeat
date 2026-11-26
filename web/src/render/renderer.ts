@@ -11,6 +11,7 @@ import { aimLine, actsNext, FACING, placeTorches, spikeState, tileHash, wallSpri
 import { EV, KIND, T, type Mon, type Snapshot } from '../game/simbridge';
 import type { Room } from '../game/rooms';
 import type { BeatResult } from '../game/run';
+import type { GhostPath } from '../game/ghost';
 
 const TILE = 16;
 const PAD = 8;
@@ -81,6 +82,8 @@ export class Renderer {
 
   heroFlip = false;
   skin: Skin = 'ember';
+  /** A race: the ghost's path, the beat it is on, and when that beat started. */
+  private ghost: { path: GhostPath; t: number; t0: number; flip: boolean } | null = null;
   private stepParity = 0;
   hurtAt = -1e9;
 
@@ -112,6 +115,23 @@ export class Renderer {
     this.fx.clear();
     this.heroFlip = false;
     this.hurtAt = -1e9;
+    if (this.ghost) this.ghost = { ...this.ghost, t: 0, t0: -1e9, flip: false };
+  }
+
+  /** Starts (or with null, ends) drawing a ghost hero for a race. */
+  setGhost(path: GhostPath | null): void {
+    this.ghost = path ? { path, t: 0, t0: -1e9, flip: false } : null;
+  }
+
+  /** The ghost moves to beat t (in step with the player's beat count). */
+  ghostBeat(t: number, now: number): void {
+    const g = this.ghost;
+    if (!g || t === g.t) return;
+    const a = g.path.at(g.t);
+    const b = g.path.at(t);
+    if (b.x !== a.x) g.flip = b.x < a.x;
+    g.t = t;
+    g.t0 = now;
   }
 
   /** Holding into a wall bumps once: later bumps of the same hold draw no nudge. */
@@ -240,6 +260,7 @@ export class Renderer {
     }
     this.drawTelegraphs(now, dt);
     for (const a of monsAbove) a();
+    this.drawGhost(now, dt);
     this.drawProjectiles(now, snap);
     this.fx.draw(ctx, this.atlas, now, true, snap);
     ctx.restore();
@@ -465,6 +486,72 @@ export class Renderer {
     atlas.draw(ctx, frame, cx, cy, { flipX: this.heroFlip, sx, sy, alpha, white, anchor: cur.dead && cur.ev & EV.Fall ? 'center' : 'feet' });
     // The torch flame sits at (13, 2) of the frame, mirrored when facing left.
     return [x + (this.heroFlip ? 3 : 13), y + 3];
+  }
+
+  /**
+   * The ghost hero, above the dark so it reads anywhere: a pale silhouette
+   * with the skin faintly showing through. It fades out once its run is over.
+   */
+  private drawGhost(now: number, heroDt: number): void {
+    const g = this.ghost;
+    if (!g) return;
+    const { path } = g;
+    const over = g.t >= path.beats;
+    const dt = now - g.t0;
+    const fade = over ? 1 - clamp01((dt - 120) / 500) : 1;
+    if (fade <= 0) return;
+    const prev = path.at(g.t - 1);
+    const cur = path.at(g.t);
+    const dash = !!(cur.ev & EV.Dash);
+    const e = easeOut(clamp01(dt / (dash ? DASH_MS : STEP_MS)));
+    const x = Math.round(lerp(prev.x, cur.x, e) * TILE);
+    const bob = Math.round(Math.sin(now / 260) * 1);
+    const y = Math.round(lerp(prev.y, cur.y, e) * TILE) - 1 + bob;
+    const moving = (prev.x !== cur.x || prev.y !== cur.y) && dt < STEP_MS + 40;
+    const frame = `hero_${this.skin}_${dash && moving ? 'dash' : moving ? 'step0' : `idle${Math.floor(now / 640) % 2}`}`;
+    // On the hero's own tile the ghost fades away so the hero stays clean (the split line says "level").
+    const he = easeOut(clamp01(heroDt / STEP_MS));
+    const hx = lerp(this.prev.hx, this.cur.hx, he) * TILE;
+    const hy = lerp(this.prev.hy, this.cur.hy, he) * TILE;
+    const sep = clamp01((Math.hypot(hx - x, hy - y) / TILE - 0.3) / 0.6);
+    const alpha = fade * 0.75 * sep * sep * (3 - 2 * sep);
+    if (alpha <= 0.01) return;
+    const sprite = this.ghostSprite(frame);
+    const ctx = this.ctx;
+    ctx.save();
+    if (g.flip) {
+      ctx.translate(x + sprite.width, y);
+      ctx.scale(-1, 1);
+    } else {
+      ctx.translate(x, y);
+    }
+    ctx.globalAlpha = alpha;
+    ctx.drawImage(sprite, 0, 0);
+    // A soft additive pass: it glows a little in the dark.
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha = alpha * 0.35;
+    ctx.drawImage(sprite, 0, 0);
+    ctx.restore();
+  }
+
+  private ghostSprites = new Map<string, HTMLCanvasElement>();
+
+  /** A hero frame washed in pale moonlight blue, keeping a little of its own shading. */
+  private ghostSprite(frame: string): HTMLCanvasElement {
+    let c = this.ghostSprites.get(frame);
+    if (c) return c;
+    const f = this.atlas.frame(frame);
+    c = document.createElement('canvas');
+    c.width = f.w;
+    c.height = f.h;
+    const g = c.getContext('2d')!;
+    g.drawImage(this.atlas.img, f.x, f.y, f.w, f.h, 0, 0, f.w, f.h);
+    g.globalCompositeOperation = 'source-atop';
+    g.globalAlpha = 0.8;
+    g.fillStyle = '#c4dcff';
+    g.fillRect(0, 0, f.w, f.h);
+    this.ghostSprites.set(frame, c);
+    return c;
   }
 
   /**

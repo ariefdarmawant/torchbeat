@@ -1,7 +1,8 @@
 // Torchbeat client: boots the sim, art and audio, then runs the play loop.
 // Flow: the page opens on Cellar Door behind a title card; the first key starts
 // the audio and the run. R restarts, death rewinds the last two seconds then
-// restarts, a clear shows the CLEAR stamp, stars and "Next room".
+// restarts, a clear shows the CLEAR stamp, stars and "Next room". M opens the
+// world map (src/ui/shell.ts owns the map, races, dares, sign-in and saves).
 
 import '@fontsource/pixelify-sans/latin-400.css';
 import './style.css';
@@ -14,7 +15,11 @@ import { EV, T, loadSim, type SimApi, type Snapshot } from './game/simbridge';
 import { Atlas } from './render/atlas';
 import { Renderer } from './render/renderer';
 import { spikeState } from './render/scene';
-import { AudioEngine } from './audio/audio';
+import { AudioEngine, type Sfx } from './audio/audio';
+import { Split, raceVerdict, type GhostPath } from './game/ghost';
+import type { Room } from './game/rooms';
+import type { SkinId } from './game/progress';
+import { Shell } from './ui/shell';
 
 const BASE = import.meta.env.BASE_URL;
 const DEATH_HOLD_MS = 380;
@@ -24,7 +29,19 @@ const CLEAR_DELAY_MS = 200;
 /** Fallback beat before the audio manifest is known: a 16th note at 94 BPM. */
 const DEFAULT_BEAT_MS = 60000 / 94 / 4;
 
-type Mode = 'title' | 'play' | 'dying' | 'rewind' | 'clear';
+type Mode = 'title' | 'play' | 'dying' | 'rewind' | 'clear' | 'menu';
+
+/** A race: the ghost run to draw and the line shown above the board. */
+export interface RaceSetup {
+  path: GhostPath;
+  header: string;
+}
+
+/** What the shell (map, saves, races) hooks into. */
+export interface AppHooks {
+  map(): void;
+  next(): void;
+}
 
 const KEYS: Record<string, Hold | 'dash'> = {
   KeyZ: 'wait',
@@ -44,10 +61,12 @@ const KEYS: Record<string, Hold | 'dash'> = {
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector<T>(sel)!;
 
-class App {
+export class App {
   private mode: Mode = 'title';
-  private roomIdx = 0;
   private run: Run;
+  private race: RaceSetup | null = null;
+  private split: Split | null = null;
+  hooks: AppHooks = { map: () => undefined, next: () => undefined };
   private readonly input = new InputBuffer();
   private readonly clock: Clock;
   private locked = false;
@@ -73,8 +92,7 @@ class App {
     this.clock = new Clock(audio?.beatMs ?? DEFAULT_BEAT_MS, perfTime);
     // ?room=<slug> opens another launch room (handy for testing a room).
     const slug = new URLSearchParams(location.search).get('room');
-    this.roomIdx = Math.max(0, ROOMS.findIndex((r) => r.slug === slug));
-    this.run = new Run(sim, ROOMS[this.roomIdx]!, 0);
+    this.run = new Run(sim, ROOMS[Math.max(0, ROOMS.findIndex((r) => r.slug === slug))]!, 0);
     renderer.setRoom(this.run.room, this.run.snap);
     this.layoutDom();
     this.setState('title');
@@ -96,8 +114,9 @@ class App {
     $('#clear').addEventListener('click', (e) =>
       g(() => {
         const act = (e.target as HTMLElement).closest('button')?.dataset.act;
-        if (act === 'next') this.nextRoom();
+        if (act === 'next') this.hooks.next();
         else if (act === 'retry') this.restart();
+        else if (act === 'map') this.hooks.map();
       }),
     );
     this.loop.start();
@@ -118,6 +137,8 @@ class App {
   // ----- input -----
 
   private onKeyDown(e: KeyboardEvent): void {
+    // The map or a panel has the keyboard.
+    if (this.mode === 'menu' || document.body.dataset.modal) return;
     const key = KEYS[e.code];
     if (key !== undefined || e.code === 'Enter') e.preventDefault();
     if (e.repeat) return;
@@ -131,11 +152,15 @@ class App {
       case 'KeyR':
         this.restart();
         return;
-      case 'KeyM':
+      case 'KeyN':
         this.audio?.toggleMute();
         return;
+      case 'KeyM':
+        e.preventDefault();
+        this.hooks.map();
+        return;
       case 'Enter':
-        if (this.mode === 'clear') this.nextRoom();
+        if (this.mode === 'clear') this.hooks.next();
         return;
     }
     if (key === undefined) return;
@@ -169,19 +194,84 @@ class App {
     this.renderer.reset(this.run.snap);
     this.last = null;
     this.facing = E;
+    this.split?.reset();
+    this.showSplit();
     this.mode = 'play';
     $('#clear').hidden = true;
     this.setState('play');
   }
 
-  private nextRoom(): void {
-    this.audio?.blip(880, 0.07);
-    this.roomIdx = (this.roomIdx + 1) % ROOMS.length;
+  get room(): Room {
+    return this.run.room;
+  }
+
+  get relic(): number {
+    return this.run.relic;
+  }
+
+  /** The race in progress, if any (kept when the same room is reloaded with another relic). */
+  get currentRace(): RaceSetup | null {
+    return this.race;
+  }
+
+  get started(): boolean {
+    return this.mode !== 'title';
+  }
+
+  /** Loads a room with a relic, optionally racing a ghost. Behind the title card it waits for the first key. */
+  play(room: Room, relic: number, race: RaceSetup | null): void {
+    const fresh = new Run(this.sim, room, relic);
     this.run.free();
-    this.run = new Run(this.sim, ROOMS[this.roomIdx]!, 0);
-    this.renderer.setRoom(this.run.room, this.run.snap);
+    this.run = fresh;
+    this.race = race;
+    this.split = race ? new Split(race.path) : null;
+    this.renderer.setRoom(room, this.run.snap);
+    this.renderer.setGhost(race?.path ?? null);
+    $('#race').hidden = !race;
+    $('#race .head').textContent = race?.header ?? '';
     this.layoutDom();
+    if (this.mode === 'title') {
+      this.renderer.reset(this.run.snap);
+      this.showSplit();
+      return;
+    }
     this.restart();
+  }
+
+  /** The map (or a panel) takes over: no beats step, the run waits armed. */
+  setMenu(open: boolean): void {
+    if (open) {
+      if (this.mode === 'title') this.start();
+      this.run.restart();
+      this.renderer.reset(this.run.snap);
+      this.input.releaseAll();
+      $('#clear').hidden = true;
+      this.mode = 'menu';
+      this.setState('menu');
+    } else if (this.mode === 'menu') {
+      this.restart();
+    }
+  }
+
+  setSkin(skin: SkinId): void {
+    this.renderer.skin = skin;
+  }
+
+  sfx(name: Sfx): void {
+    this.audio?.play(name);
+  }
+
+  blip(freq: number, dur = 0.05): void {
+    this.audio?.blip(freq, dur);
+  }
+
+  /** The live split against the ghost, above the board. */
+  private showSplit(): void {
+    const el = $('#race .split');
+    const d = this.split?.current ?? null;
+    el.dataset.tone = d === null || d === 0 ? 'even' : d > 0 ? 'behind' : 'ahead';
+    const n = (k: number) => `${k} ${k === 1 ? 'beat' : 'beats'}`;
+    el.textContent = d === null ? 'Ghost ready' : d === 0 ? 'Level with the ghost' : d > 0 ? `Ghost ahead by ${n(d)}` : `Ghost behind by ${n(-d)}`;
   }
 
   private onVisibility(): void {
@@ -271,6 +361,12 @@ class App {
     if (a > 0) this.facing = (((a - 1) & 3) + 1) as Dir;
     const bumpQuiet = !!(res.snap.ev & EV.Bump) && !bumpAudible(undone ?? this.last, res);
     this.renderer.beat(res, now, bumpQuiet);
+    if (this.race) {
+      const t = this.run.log.length;
+      this.renderer.ghostBeat(t, now);
+      this.split!.update(t, res.snap.hx, res.snap.hy);
+      this.showSplit();
+    }
     this.sounds(res, undone, bumpQuiet);
     this.stepAt = now;
     if (res.snap.dashCd === 0 && res.prev.dashCd > 0) this.dashReadyAt = now;
@@ -340,6 +436,14 @@ class App {
         return d;
       }),
     );
+    const verdict = el.querySelector<HTMLElement>('.race-result')!;
+    verdict.hidden = !this.race;
+    if (this.race) {
+      const v = raceVerdict(beats, this.race.path.beats);
+      const n = `${v.by} ${v.by === 1 ? 'beat' : 'beats'}`;
+      verdict.dataset.outcome = v.outcome;
+      verdict.textContent = v.outcome === 'won' ? `You beat the ghost by ${n}.` : v.outcome === 'lost' ? `The ghost wins by ${n}.` : 'Dead heat with the ghost.';
+    }
     const split = beats - par;
     const stats = el.querySelector<HTMLElement>('.stats')!;
     const splitText = split === 0 ? 'on par' : split < 0 ? `${-split} under par` : `${split} over par`;
@@ -363,7 +467,7 @@ class App {
     );
   }
 
-  private spriteEl(name: string): HTMLElement {
+  spriteEl(name: string): HTMLElement {
     const f = this.renderer.atlasFrame(name);
     const d = document.createElement('div');
     d.className = 'sprite';
@@ -481,6 +585,8 @@ class App {
     stage.style.width = `${css.width}px`;
     stage.style.height = `${css.height}px`;
     document.documentElement.style.setProperty('--px', `${s / dpr}px`);
+    // The race line sits just above the HUD strip.
+    $('#race').style.top = `${Math.max(8, css.top - ((20 + 12) * s) / dpr)}px`;
   }
 
   private setState(s: string): void {
@@ -501,10 +607,14 @@ async function boot(): Promise<void> {
     ]);
     const canvas = $<HTMLCanvasElement>('#screen');
     const app = new App(sim, new Renderer(canvas, atlas), audio);
+    const shell = new Shell(app, sim, atlas);
+    // The map, saves and dares start after the first frame is up.
+    requestAnimationFrame(() => setTimeout(() => void shell.start(), 0));
     // ?debug exposes the app for console inspection.
     if (new URLSearchParams(location.search).has('debug')) {
       app.trace = [];
-      (window as unknown as { tb: App }).tb = app;
+      (window as unknown as { tb: App; tbShell: Shell }).tb = app;
+      (window as unknown as { tbShell: Shell }).tbShell = shell;
     }
   } catch (e) {
     console.error('Torchbeat could not start', e);

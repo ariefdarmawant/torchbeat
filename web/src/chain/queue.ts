@@ -28,6 +28,7 @@
 // UI events (DOM CustomEvents on `events`): see QUEUE_EVENTS.
 
 import { WalletError } from './adena';
+import { HOLDS_COMMIT, QUEUE_EVENTS, holdsCommit } from './hold';
 import { commitHash, randomSalt } from './commit';
 import type { ChainConfig } from './config';
 import { NetError, SessionError, TxError, type Rpc, type TxOutcome } from './rpc';
@@ -35,14 +36,7 @@ import { dryRunCall } from './session';
 
 export type { TxOutcome };
 
-export const QUEUE_EVENTS = {
-  queued: 'torchbeat:queued',
-  committed: 'torchbeat:committed',
-  verified: 'torchbeat:verified',
-  failed: 'torchbeat:failed',
-  needsSignin: 'torchbeat:needs-signin',
-  modeChanged: 'torchbeat:mode-changed',
-} as const;
+export { QUEUE_EVENTS };
 
 /** session: the scoped session key; wallet: an Adena popup per call; direct: a raw key (tests, tools). */
 export type SignMode = 'session' | 'wallet' | 'direct';
@@ -170,14 +164,6 @@ const BACKOFF_MS = [1000, 2000, 4000, 8000];
 const MAX_ATTEMPTS = 5;
 const KEEP_VERIFIED = 50;
 const ACTIVE: ItemState[] = ['queued', 'committing', 'committed', 'revealing'];
-/** Parked in these states, the item's commit may still be the player's pending one. */
-const HOLDS_COMMIT: ItemState[] = ['committed', 'revealing'];
-
-/** A parked item whose Commit may be the player's pending one: committing anything else would replace it. */
-function holdsCommit(i: QueueItem): boolean {
-  if (i.state !== 'parked') return false;
-  return HOLDS_COMMIT.includes(i.parkedFrom ?? 'queued') || (i.parkedFrom === 'committing' && !!i.commitSent);
-}
 const OWNER_RE = /^g1[02-9ac-hj-np-z]{38}$/;
 // Any realm on the chain's domain: community rooms live in their authors' namespaces.
 const ROOM_RE = /^gno\.land\/r\/[a-z0-9_]+(\/[a-z0-9_]+)+$/;

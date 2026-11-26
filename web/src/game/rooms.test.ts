@@ -32,6 +32,7 @@ describe('embedded launch rooms', () => {
       expect(room.chest).toBe(Number(gnoConst(src, 'chest')));
       expect(room.proof).toBe(gnoConst(src, 'proof'));
       expect(room.par).toBe(room.proof.length);
+      expect([room.x, room.y]).toEqual([Number(gnoConst(src, 'cellX')), Number(gnoConst(src, 'cellY'))]);
     });
   }
 

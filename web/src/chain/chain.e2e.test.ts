@@ -42,6 +42,7 @@ const cfg: ChainConfig = {
   rpcUrl: `http://127.0.0.1:${PORT}`,
   hubPath: 'gno.land/r/tbdev/torchbeat/v1',
   roomPrefix: 'gno.land/r/tbdev/torchbeat/rooms/',
+  gnowebUrl: 'http://127.0.0.1:8888',
 };
 const rpc = new Rpc(cfg.rpcUrl);
 const room = (slug: string) => ROOMS.find((r) => r.slug === slug)!;

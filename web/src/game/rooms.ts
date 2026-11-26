@@ -16,9 +16,12 @@ export interface Room {
   props: string;
   /** Relic in the chest: 0 none, 1 Featherboots, 2 Ironheart. */
   chest: number;
-  /** The author's clearing log; par is its length. */
+  /** The author's clearing log; par is its length. Empty for a room read from the chain. */
   proof: string;
   par: number;
+  /** The room's cell on the world map; the hub sits at (0, 0). */
+  x: number;
+  y: number;
 }
 
 type RoomSource = Omit<Room, 'par' | 'objective'> & { objective: Objective };
@@ -26,6 +29,8 @@ type RoomSource = Omit<Room, 'par' | 'objective'> & { objective: Objective };
 const SOURCES: RoomSource[] = [
   {
     slug: 'cellar',
+    x: 1,
+    y: 0,
     id: 'gno.land/r/tbdev/torchbeat/rooms/cellar',
     name: 'Cellar Door',
     objective: 'EXIT',
@@ -44,6 +49,8 @@ const SOURCES: RoomSource[] = [
   },
   {
     slug: 'leap',
+    x: 1,
+    y: 1,
     id: 'gno.land/r/tbdev/torchbeat/rooms/leap',
     name: 'The Leap',
     objective: 'EXIT',
@@ -65,6 +72,8 @@ const SOURCES: RoomSource[] = [
   },
   {
     slug: 'waltz',
+    x: 0,
+    y: 1,
     id: 'gno.land/r/tbdev/torchbeat/rooms/waltz',
     name: 'Spike Waltz',
     objective: 'EXIT',
@@ -85,6 +94,8 @@ const SOURCES: RoomSource[] = [
   },
   {
     slug: 'gallery',
+    x: -1,
+    y: 1,
     id: 'gno.land/r/tbdev/torchbeat/rooms/gallery',
     name: 'Archers Gallery',
     objective: 'SLAY',
@@ -103,6 +114,8 @@ const SOURCES: RoomSource[] = [
   },
   {
     slug: 'gate',
+    x: -1,
+    y: 0,
     id: 'gno.land/r/tbdev/torchbeat/rooms/gate',
     name: 'Brutes Gate',
     objective: 'EXIT',
@@ -122,6 +135,8 @@ const SOURCES: RoomSource[] = [
   },
   {
     slug: 'bridge',
+    x: 0,
+    y: -1,
     id: 'gno.land/r/tbdev/torchbeat/rooms/bridge',
     name: 'The Crumbling Bridge',
     objective: 'EXIT',

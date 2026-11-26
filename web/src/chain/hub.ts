@@ -1,0 +1,181 @@
+// Reads from the hub through vm/qeval (free, no wallet): the world map, room
+// data, boards, player records, Verify, and r/sys/users names. Results are
+// cached for the page session; a failed read is not cached. Small on purpose:
+// it loads with the game, while the signing code is a separate chunk.
+
+import type { ChainConfig } from './config';
+import type { Room } from '../game/rooms';
+import { ROOMS } from '../game/rooms';
+import type { WorldRoom } from '../game/progress';
+
+export interface HubQuery {
+  qevalString(pkg: string, expr: string): Promise<string>;
+}
+
+export interface RoomInfo {
+  grid: string;
+  props: string;
+  objective: string;
+  par: number;
+  author: string;
+  x: number;
+  y: number;
+  clears: number;
+  uniques: number;
+  chest: number;
+}
+
+export interface BoardEntry {
+  owner: string;
+  beats: number;
+  damage: number;
+  route: string;
+  log: string;
+  height: number;
+  relic: number;
+}
+
+export interface PlayerInfo {
+  renown: number;
+  relics: number;
+  stars: number;
+  cleared: number;
+  rooms: { id: string; best: number; damage: number; stars: number }[];
+}
+
+export type VerifyOutcome =
+  | { ok: true; beats: number; damage: number; stars: number; route: string }
+  | { ok: false; reason: string; beat: number };
+
+const USERS = 'gno.land/r/sys/users';
+const q = (s: string) => JSON.stringify(s);
+
+export function shortAddr(a: string): string {
+  return a.length > 12 ? `${a.slice(0, 6)}…${a.slice(-4)}` : a;
+}
+
+/** The room's page on gnoweb, where the chain draws its best run. */
+export function roomPageUrl(cfg: ChainConfig, roomID: string): string {
+  return `${cfg.gnowebUrl}${cfg.hubPath.replace(/^gno\.land/, '')}:room/${roomID}`;
+}
+
+/** A playable room from RoomData (the realm's grid literal starts with a newline). */
+export function roomFromData(id: string, name: string, d: RoomInfo): Room {
+  return {
+    id,
+    slug: id.slice(id.lastIndexOf('/') + 1),
+    name,
+    objective: d.objective === 'SLAY' ? 'SLAY' : 'EXIT',
+    grid: d.grid.replace(/^\n/, ''),
+    props: d.props,
+    chest: d.chest,
+    proof: '',
+    par: d.par,
+    x: d.x,
+    y: d.y,
+  };
+}
+
+/** The six launch rooms, for when the chain cannot be reached. */
+export const OFFLINE_WORLD: readonly WorldRoom[] = ROOMS.map((r) => ({ id: r.id, name: r.name, x: r.x, y: r.y, clears: 0, hidden: false }));
+
+function isWorld(v: unknown): v is WorldRoom[] {
+  return (
+    Array.isArray(v) &&
+    v.length > 0 &&
+    v.every((r) => r && typeof r.id === 'string' && typeof r.name === 'string' && Number.isInteger(r.x) && Number.isInteger(r.y))
+  );
+}
+
+export class HubReader {
+  private cache = new Map<string, Promise<unknown>>();
+
+  constructor(
+    private readonly rpc: HubQuery,
+    readonly cfg: ChainConfig,
+  ) {}
+
+  /** One cached qeval, parsed. A rejection drops the entry so the next call retries. */
+  private read<T>(key: string, pkg: string, expr: string, parse: (s: string) => T): Promise<T> {
+    let p = this.cache.get(key) as Promise<T> | undefined;
+    if (!p) {
+      p = this.rpc.qevalString(pkg, expr).then(parse);
+      this.cache.set(key, p);
+      p.catch(() => this.cache.get(key) === p && this.cache.delete(key));
+    }
+    return p;
+  }
+
+  world(): Promise<WorldRoom[]> {
+    return this.read('world', this.cfg.hubPath, 'World()', (s) => {
+      const v: unknown = JSON.parse(s);
+      if (!isWorld(v)) throw new Error('World() returned no rooms');
+      return v.map((r) => ({ id: r.id, name: r.name, x: r.x, y: r.y, clears: Number(r.clears) || 0, hidden: !!r.hidden }));
+    });
+  }
+
+  roomData(id: string): Promise<RoomInfo> {
+    return this.read(`room:${id}`, this.cfg.hubPath, `RoomData(${q(id)})`, (s) => {
+      const v = JSON.parse(s) as RoomInfo;
+      if (typeof v.grid !== 'string') throw new Error(`no room ${id}`);
+      return v;
+    });
+  }
+
+  board(id: string): Promise<BoardEntry[]> {
+    return this.read(`board:${id}`, this.cfg.hubPath, `Board(${q(id)})`, (s) => JSON.parse(s) as BoardEntry[]);
+  }
+
+  playerData(addr: string): Promise<PlayerInfo> {
+    return this.read(`player:${addr}`, this.cfg.hubPath, `PlayerData(${q(addr)})`, (s) => JSON.parse(s) as PlayerInfo);
+  }
+
+  /** Verify is never cached: the answer depends on the chain's state at that moment. */
+  async verify(roomID: string, log: string, relic: number, owner: string): Promise<VerifyOutcome> {
+    const s = await this.rpc.qevalString(this.cfg.hubPath, `Verify(${q(roomID)}, ${q(log)}, ${relic}, ${q(owner)})`);
+    const v = JSON.parse(s) as Record<string, unknown>;
+    if (v.ok === true) return { ok: true, beats: Number(v.beats), damage: Number(v.damage), stars: Number(v.stars), route: String(v.route ?? '') };
+    return { ok: false, reason: String(v.reason ?? 'unknown'), beat: Number(v.beat ?? 0) };
+  }
+
+  /** "@name" from r/sys/users, else the short address (unregistered names panic on nil; any failure falls back). */
+  displayName(addr: string): Promise<string> {
+    return this.read(`name:${addr}`, USERS, `ResolveAddress(address(${q(addr)})).Name()`, (s) => (s ? `@${s}` : shortAddr(addr))).catch(() => {
+      const fallback = Promise.resolve(shortAddr(addr));
+      this.cache.set(`name:${addr}`, fallback);
+      return fallback;
+    });
+  }
+
+  /** Drops cached reads that a new clear changes: the world's counts, the room, its board, the player. */
+  invalidate(roomID?: string, player?: string): void {
+    this.cache.delete('world');
+    if (roomID) {
+      this.cache.delete(`room:${roomID}`);
+      this.cache.delete(`board:${roomID}`);
+    }
+    if (player) this.cache.delete(`player:${player}`);
+  }
+}
+
+export interface LoadedWorld {
+  source: 'chain' | 'offline';
+  rooms: readonly WorldRoom[];
+  error?: string;
+}
+
+/** The world from the chain, or the six embedded launch rooms if it fails or takes longer than timeoutMs. */
+export async function loadWorld(hub: HubReader, opts: { timeoutMs?: number } = {}): Promise<LoadedWorld> {
+  const timeoutMs = opts.timeoutMs ?? 4000;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`no answer in ${timeoutMs} ms`)), timeoutMs);
+  });
+  try {
+    return { source: 'chain', rooms: await Promise.race([hub.world(), timeout]) };
+  } catch (e) {
+    return { source: 'offline', rooms: OFFLINE_WORLD, error: e instanceof Error ? e.message : String(e) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
