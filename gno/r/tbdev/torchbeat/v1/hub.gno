@@ -38,6 +38,9 @@ var (
 	world  = avl.NewTree() // cellKey(x, y) -> room ID
 	canons = avl.NewTree() // canonKey(hash) -> room ID
 	newest = avl.NewTree() // pad4(publish sequence) -> room ID
+	// hiddenRooms holds the IDs of hidden rooms, so the home page can list
+	// them without walking every room.
+	hiddenRooms = avl.NewTree() // room ID -> nil
 )
 
 func init(cur realm) {
@@ -45,7 +48,7 @@ func init(cur realm) {
 }
 
 // SetHidden hides or shows a room on the map (admin only). A hidden room keeps
-// its cell and still counts for adjacency.
+// its cell, still counts for adjacency, and is listed on the home page.
 func SetHidden(cur realm, roomID string, hidden bool) {
 	owner.AssertOwnedBy(cur.Previous().Address())
 	v := rooms.Get(roomID)
@@ -56,6 +59,9 @@ func SetHidden(cur realm, roomID string, hidden bool) {
 	flag := "false"
 	if hidden {
 		flag = "true"
+		hiddenRooms.Set(roomID, nil)
+	} else {
+		hiddenRooms.Remove(roomID)
 	}
 	chain.Emit("RoomHidden", "room", roomID, "hidden", flag)
 }

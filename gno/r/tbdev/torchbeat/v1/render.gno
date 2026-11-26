@@ -14,6 +14,7 @@ const (
 
 	topExplorersShown = 10
 	newestShown       = 5
+	hiddenShown       = 32 // hidden rooms listed on the home page; the rest are counted
 )
 
 // Render serves the hub's pages: "" (home and world map), "room/<id>" (a room
@@ -154,6 +155,9 @@ func renderHome() string {
 		}
 	}
 
+	b.WriteString("\n## Hidden rooms\n\n")
+	writeHiddenRooms(&b)
+
 	b.WriteString("\n## How to play\n\n")
 	b.WriteString("1. [Open the game](" + playURL + "): hold a direction to glide tile to tile on the beat, Shift or Space to dash.\n")
 	b.WriteString("2. Clear a room next to one you have cleared (the hub counts) to open it on your map.\n")
@@ -164,6 +168,28 @@ func renderHome() string {
 	b.WriteString("2. Deploy the exported `room.gno` to your own namespace with `gnokey maketx addpkg`.\n")
 	b.WriteString("3. Call its `Publish` with `gnokey maketx call` and it opens on this map, next to a room that is already here.\n")
 	return b.String()
+}
+
+// writeHiddenRooms lists the first hiddenShown hidden rooms by ID, each linked
+// to its room page, and counts the rest.
+func writeHiddenRooms(b *strings.Builder) {
+	n := hiddenRooms.Size()
+	if n == 0 {
+		b.WriteString("No room is hidden.\n")
+		return
+	}
+	noun := " rooms"
+	if n == 1 {
+		noun = " room"
+	}
+	b.WriteString("The admin has hidden " + bold(n) + noun + ". A hidden room keeps its cell but cannot be cleared.\n\n")
+	hiddenRooms.IterateByOffset(0, hiddenShown, func(id string, _ any) bool {
+		b.WriteString("- [" + mdText(id) + "](" + hubPath + ":room/" + id + "), hidden by the admin\n")
+		return false
+	})
+	if n > hiddenShown {
+		b.WriteString("\n...and " + strconv.Itoa(n-hiddenShown) + " more (`World()` lists every room with its hidden flag).\n")
+	}
 }
 
 // ---- Room ----

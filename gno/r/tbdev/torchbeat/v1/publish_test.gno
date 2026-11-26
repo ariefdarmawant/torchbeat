@@ -36,6 +36,7 @@ func reset() {
 	progress = avl.NewTree()
 	boards = avl.NewTree()
 	explorers = avl.NewTree()
+	hiddenRooms = avl.NewTree()
 	totalClears = 0
 }
 

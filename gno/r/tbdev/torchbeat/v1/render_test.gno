@@ -182,9 +182,40 @@ func TestHomeHiddenRoomHatched(cur realm, t *testing.T) {
 	cells := between(svg, `<g id="rooms">`, "</g>")
 	uassert.Equal(t, 2, strings.Count(cells, "<rect"), cells)
 	uassert.Equal(t, 1, strings.Count(cells, `fill="url(#hatch)"`), cells)
-	// The newest visible room pulses; the hidden cellar is not listed.
-	uassert.True(t, strings.Contains(home, "](/r/tbdev/torchbeat/v1:room/"+launchA+")"))
-	uassert.False(t, strings.Contains(home, ":room/"+cellar+")"), home)
+	// The newest visible room pulses; the hidden cellar is not among the newest rooms.
+	newestList := between(home, "## Newest rooms\n", "\n## ")
+	uassert.True(t, strings.Contains(newestList, "](/r/tbdev/torchbeat/v1:room/"+launchA+")"), newestList)
+	uassert.False(t, strings.Contains(newestList, ":room/"+cellar+")"), newestList)
+}
+
+func TestHomeHiddenList(cur realm, t *testing.T) {
+	world1(t)
+	home := Render("")
+	list := between(home, "## Hidden rooms\n", "\n## ")
+	uassert.True(t, strings.Contains(list, "No room is hidden."), list)
+
+	testing.SetRealm(testing.NewUserRealm(admin))
+	SetHidden(cross(cur), cellar, true)
+	home = Render("")
+	list = between(home, "## Hidden rooms\n", "\n## ")
+	uassert.True(t, strings.Contains(list, "The admin has hidden **1** room."), list)
+	uassert.True(t, strings.Contains(list, "\n- ["+mdText(cellar)+"](/r/tbdev/torchbeat/v1:room/gno.land/r/alice/cellar), hidden by the admin\n"), list)
+	uassert.Equal(t, 1, strings.Count(list, "\n- "), list)
+
+	// Shown again, it leaves the list.
+	SetHidden(cross(cur), cellar, false)
+	list = between(Render(""), "## Hidden rooms\n", "\n## ")
+	uassert.True(t, strings.Contains(list, "No room is hidden."), list)
+	uassert.False(t, strings.Contains(list, cellar), list)
+	uassert.Equal(t, 0, hiddenRooms.Size())
+}
+
+func TestHomeHiddenListCapped(cur realm, t *testing.T) {
+	seedHidden(cross(cur), t, 34)
+	list := between(Render(""), "## Hidden rooms\n", "\n## ")
+	uassert.True(t, strings.Contains(list, "The admin has hidden **34** rooms."), list)
+	uassert.Equal(t, hiddenShown, strings.Count(list, "\n- "), list)
+	uassert.True(t, strings.Contains(list, "and 2 more"), list)
 }
 
 func TestHomeShadesByClears(t *testing.T) {

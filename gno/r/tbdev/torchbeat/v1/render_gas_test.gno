@@ -126,3 +126,51 @@ func TestHome20Page(cur realm, t *testing.T) {
 	uassert.True(t, strings.Contains(home, "**6** explorers"), home)
 	println("home page bytes:", len(home))
 }
+
+// hiddenGrid is a distinct clearable room for index i: 13 spike columns, with
+// and without a chest, then a wall placed on row 3.
+func hiddenGrid(i int) (string, int) {
+	chest := (i/13)%2 == 1
+	g := room(1, i%13+1, chest && i < 26)
+	if i >= 26 {
+		b := []byte(g)
+		b[3*16+(i-25)] = '#'
+		g = string(b)
+	}
+	if chest && i < 26 {
+		return g, 1
+	}
+	return g, 0
+}
+
+// seedHidden publishes n rooms (at most 34) in two rows and hides them all.
+func seedHidden(cur realm, t *testing.T, n int) {
+	reset()
+	for i := 0; i < n; i++ {
+		x, y := i/2+1, 0
+		if i%2 == 1 {
+			x = -x
+		}
+		if i >= 32 {
+			x, y = i-30, 1
+		}
+		p := valid(admin, "gno.land/r/admin/h"+strconv.Itoa(i), x, y, 1)
+		p.grid, p.chest = hiddenGrid(i)
+		mustPublish(t, p)
+	}
+	testing.SetRealm(testing.NewUserRealm(admin))
+	for i := 0; i < n; i++ {
+		SetHidden(cross(cur), "gno.land/r/admin/h"+strconv.Itoa(i), true)
+	}
+}
+
+// Measured with the probe pairs at v1.8.0-rc.1: the home with 34 hidden rooms
+// (32 listed) renders for 19,638,314 gas; the 20-room home for 9,789,190.
+func TestGasHomeHidden34Seed(cur realm, t *testing.T) {
+	seedHidden(cross(cur), t, 34)
+}
+
+func TestGasHomeHidden34Render(cur realm, t *testing.T) {
+	seedHidden(cross(cur), t, 34)
+	_ = Render("")
+}
