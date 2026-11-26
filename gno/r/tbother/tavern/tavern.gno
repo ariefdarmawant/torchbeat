@@ -1,8 +1,8 @@
 // Package tavern is a short message board built on Torchbeat from another
 // namespace: only players the hub records as having cleared at least one room
 // may post, and every post is shown with its author's live stats read from
-// the hub. Each author has one live post (a new one replaces the old), and the
-// board keeps the newest 50.
+// the hub. An author may post once every 5 blocks, the board keeps the newest
+// 50, and Since lets a polling client read what it has not seen yet.
 package tavern
 
 import (
@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"gno.land/p/nt/avl/v0"
 	"gno.land/p/nt/markdown/sanitize/v0"
 	"gno.land/r/sys/users"
 	torchbeat "gno.land/r/tbdev/torchbeat/v1"
@@ -18,20 +19,29 @@ import (
 const (
 	maxPosts = 50
 	maxLen   = 140
+	cooldown = 5 // blocks between two posts by one author
 	hubPage  = "/r/tbdev/torchbeat/v1"
 )
 
 type post struct {
+	seq    int
 	author address
 	msg    string
 	height int64
 }
 
-// posts holds at most maxPosts posts, oldest first, at most one per author.
-var posts []post
+// ring holds the newest maxPosts posts in place: post number seq lives at
+// ring[seq%maxPosts], so the backing storage stays one bounded object.
+var ring [maxPosts]post
 
-// Post puts msg on the board for the caller, replacing the caller's previous
-// post: 1 to 140 characters of letters, digits, spaces and . , ! ? ' -
+// newest is the seq of the latest post; the first post is 1. It only grows.
+var newest int
+
+// lastPost maps an author's address to the block height of their last post.
+var lastPost avl.Tree
+
+// Post puts msg on the board for the caller, at most once every 5 blocks
+// ("slow down"): 1 to 140 characters of letters, digits, spaces and . , ! ? ' -
 // ("message"), from a player who has cleared at least one Torchbeat room
 // ("explore first").
 func Post(cur realm, msg string) {
@@ -42,7 +52,7 @@ func Post(cur realm, msg string) {
 	if torchbeat.RoomsCleared(caller) < 1 {
 		panic("explore first")
 	}
-	record(caller, msg)
+	submit(caller, msg)
 }
 
 func validMessage(s string) bool {
@@ -59,22 +69,92 @@ func validMessage(s string) bool {
 	return true
 }
 
-// record stores a checked post as the newest, removing the author's previous
-// post, then the oldest post if the board is over maxPosts.
+// submit refuses a post made within cooldown blocks of the author's last one,
+// else records it.
+func submit(author address, msg string) {
+	if v := lastPost.Get(string(author)); v != nil && runtime.ChainHeight() < v.(int64)+cooldown {
+		panic("slow down")
+	}
+	record(author, msg)
+}
+
+// record stores a checked post as the newest, overwriting the oldest slot once
+// the ring is full, and notes the author's post height for the cooldown.
 func record(author address, msg string) {
-	for i, p := range posts {
-		if p.author == author {
-			posts = append(posts[:i], posts[i+1:]...)
-			break
+	h := runtime.ChainHeight()
+	newest++
+	ring[newest%maxPosts] = post{seq: newest, author: author, msg: msg, height: h}
+	lastPost.Set(string(author), h)
+}
+
+// retained is the seq of the oldest post still in the ring (newest+1 if none).
+func retained() int {
+	if newest > maxPosts {
+		return newest - maxPosts + 1
+	}
+	return 1
+}
+
+// Since returns JSON {"seq":N,"posts":[...]}: N is the newest seq (0 when
+// empty) and posts are the retained posts with seq greater than the argument,
+// oldest first. A client resumes by passing back the N it last saw; a gap
+// larger than the ring shows as a first seq above its argument plus one.
+func Since(seq int) string {
+	if seq < 0 {
+		seq = 0
+	}
+	first := retained()
+	if seq+1 > first {
+		first = seq + 1
+	}
+	b := append([]byte(`{"seq":`), strconv.Itoa(newest)...)
+	b = append(b, `,"posts":[`...)
+	for s := first; s <= newest; s++ {
+		p := ring[s%maxPosts]
+		if s > first {
+			b = append(b, ',')
+		}
+		b = append(b, `{"seq":`...)
+		b = append(b, strconv.Itoa(p.seq)...)
+		b = append(b, `,"author":`...)
+		b = appendQuoted(b, p.author.String())
+		b = append(b, `,"name":`...)
+		b = appendQuoted(b, userName(p.author))
+		b = append(b, `,"msg":`...)
+		b = appendQuoted(b, p.msg)
+		b = append(b, `,"height":`...)
+		b = append(b, strconv.FormatInt(p.height, 10)...)
+		b = append(b, '}')
+	}
+	return string(append(b, ']', '}'))
+}
+
+const hexDigits = "0123456789abcdef"
+
+// appendQuoted appends s as a JSON string: quote and backslash are
+// backslash-escaped, control characters become \u00XX.
+func appendQuoted(b []byte, s string) []byte {
+	b = append(b, '"')
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c == '"' || c == '\\':
+			b = append(b, '\\', c)
+		case c < 0x20:
+			b = append(b, '\\', 'u', '0', '0', hexDigits[c>>4], hexDigits[c&0xf])
+		default:
+			b = append(b, c)
 		}
 	}
-	if len(posts) == maxPosts {
-		// Shift in place rather than reslicing, so the backing array stays
-		// one bounded object instead of growing past dropped posts.
-		copy(posts, posts[1:])
-		posts = posts[:maxPosts-1]
+	return append(b, '"')
+}
+
+// userName is a's r/sys/users name without "@", or "" if it has none.
+func userName(a address) string {
+	if u := users.ResolveAddress(a); u != nil {
+		return u.Name()
 	}
-	posts = append(posts, post{author: author, msg: msg, height: runtime.ChainHeight()})
+	return ""
 }
 
 // Render lists the posts newest first. Each poster's rooms cleared and renown
@@ -84,12 +164,12 @@ func Render(path string) string {
 	b.WriteString("# The Tavern\n\n")
 	b.WriteString("*Smoke, low beams and the smell of torch pitch. Only those who have cleared a room of the [Torchbeat](" +
 		hubPage + ") dungeon may speak here. Call `Post` with up to 140 characters.*\n\n")
-	if len(posts) == 0 {
+	if newest == 0 {
 		b.WriteString("No one has spoken yet.\n")
 		return b.String()
 	}
-	for i := len(posts) - 1; i >= 0; i-- {
-		p := posts[i]
+	for s := newest; s >= retained(); s-- {
+		p := ring[s%maxPosts]
 		a := p.author.String()
 		b.WriteString("**[" + sanitize.InlineText(displayName(p.author)) + "](" + hubPage + ":player/" + a + ")** · " +
 			plural(torchbeat.RoomsCleared(p.author), "room") + " cleared · renown " +
