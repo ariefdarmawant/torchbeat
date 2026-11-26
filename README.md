@@ -179,11 +179,14 @@ Measured on gno v1.8.0-rc.1:
 | `Commit` | 9,150,048 | `tools/e2e.sh`, gnodev |
 | `Reveal`, floor 1 (18 beats) | 22,335,606 | `tools/e2e.sh`, gnodev |
 | `Reveal`, floors 1 to 10 of one full attempt | 22.7M to 36.7M | `npm run e2e:chain`, gnodev |
-| `Reveal`, worst case: 160 beats on the heaviest floor, full 50-row board | 73,518,602 (about 74.75M with package loading) | `z_gas_full_cap` filetests in the descent realm, the reveal's share |
+| `Reveal`, worst measured: one adversarial 160-beat log on the heaviest-`Layout` floor, full 50-row board | 73,518,602 (about 74.75M with package loading) | `z_gas_full_cap` filetests in the descent realm, the reveal's share |
 
 The gnodev figures include the transaction's own overhead (signature, package
-loading); the filetest figure is the realm's work alone. A reveal stays under
-the 100M budget the engine is held to: `gen` caps its floors so that the
+loading); the filetest figure is the realm's work alone. The worst measured
+reveal is one crafted log, not a proven upper bound. The client sets each
+transaction's gas wanted from a simulation of that very call (a fixed limit
+only when simulation fails), so the fee follows the actual log. A reveal stays
+under the 100M budget the engine is held to: `gen` caps its floors so that the
 costliest `Layout` plus `Parse` is 49,170,812 gas (day 21083, floor 10) and the
 costliest realm path 57,326,314 (day 21181, floor 10), pinned by filetests in
 `gno/p/tbdev/torchbeat/gen/filetests/`.

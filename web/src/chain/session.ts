@@ -37,7 +37,7 @@ export const SESSION_SPEND_PERIOD = 0;
 /**
  * The gas limit a call is simulated under, and its fee when simulation cannot
  * price it. Above the measured costs: a hub Reveal is up to ~98M, a descent
- * Reveal up to ~74M (its full-board worst case), Start, Commit and Cancel ~2.5M.
+ * Reveal up to ~74M (the worst measured, a full board), Start, Commit and Cancel ~2.5M.
  */
 const FIXED_FEES: Record<HubCall['func'], { gas: number; ugnot: number }> = {
   Commit: { gas: 10_000_000, ugnot: 10_000 },

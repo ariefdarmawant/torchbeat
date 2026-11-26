@@ -223,9 +223,12 @@ of headroom (`gno/p/tbdev/torchbeat/sim/filetests/`). Queries such as `Verify`
 and `Render` run under the node's query ceiling of 3B gas (`DefaultQueryMaxGas`
 in gno.land's `pkg/sdk/vm/keeper.go`). The worst room page costs 255.6M gas to
 render (`render_gas_test.gno` probes). A descent `Reveal` is held to the same
-100M: its worst case, 160 beats on the heaviest floor with a full board, is
-73,518,602 gas for the realm's work, about 74.75M with package loading
-(`z_gas_full_cap` filetests in the descent realm).
+100M: the worst measured, one adversarial 160-beat log on the heaviest-`Layout`
+floor with a full board, is 73,518,602 gas for the realm's work, about 74.75M
+with package loading (`z_gas_full_cap` filetests in the descent realm). That is
+a measured case, not a proven bound. Gas wanted for each transaction comes from
+simulating that call (a fixed limit only when simulation fails), so the fee
+follows the actual log.
 
 ### The Daily Descent
 
