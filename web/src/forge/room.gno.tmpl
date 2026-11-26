@@ -1,0 +1,79 @@
+// Package {{PKG}} is {{NAME}}, a Torchbeat room built in the Forge.
+// The realm publishes itself onto the hub's world map, renders its author's
+// lore with live clear counts read from the hub, and records a badge for
+// every player the hub says has cleared it.
+package {{PKG}}
+
+import (
+	"strconv"
+	"strings"
+
+	"gno.land/p/nt/avl/v0"
+	torchbeat "{{HUB_PATH}}"
+)
+
+// The room as published. roomID is this realm's package path, which the hub
+// uses as the room's ID; par is the proof's length.
+const (
+	roomID    = "{{ROOM_ID}}"
+	hubPage   = "{{HUB_PAGE}}"
+	name      = "{{NAME}}"
+	objective = "{{OBJECTIVE}}"
+	props     = "{{PROPS}}"
+	chest     = {{CHEST}} // relic in the chest: 0 none, 1 Featherboots, 2 Ironheart
+	proof     = "{{PROOF}}"
+	grid      = `
+{{GRID}}`
+)
+
+// lore is the author's text, one paragraph per line.
+var lore = {{LORE}}
+
+var badges = avl.NewTree() // address -> true
+
+// Publish puts the room on the world map at (cellX, cellY). The hub accepts
+// it once, from the author only. The cell is an argument so that a cell taken
+// by someone else first never blocks the room: pick another and call again.
+func Publish(cur realm, cellX, cellY int) {
+	torchbeat.Publish(cross(cur), name, objective, grid, props, cellX, cellY, chest, proof)
+}
+
+// Claim records this room's badge for the caller once the hub records their
+// clear of it. Claiming again changes nothing.
+func Claim(cur realm) {
+	caller := cur.Previous().Address()
+	if !torchbeat.HasCleared(caller, roomID) {
+		panic("not cleared")
+	}
+	badges.Set(caller.String(), true)
+}
+
+// Badges returns how many players have claimed this room's badge.
+func Badges() int {
+	return badges.Size()
+}
+
+// Render shows the room's lore and live counts from the hub.
+func Render(path string) string {
+	clears, uniques := torchbeat.RoomCounts(roomID)
+	return renderPage(clears, uniques)
+}
+
+func renderPage(clears, uniques int) string {
+	var b strings.Builder
+	b.WriteString("# " + name + "\n\n")
+	for _, l := range lore {
+		b.WriteString("*" + l + "*\n\n")
+	}
+	b.WriteString(count(clears, "clear") + " · " + count(uniques, "explorer") + " · " +
+		count(badges.Size(), "badge") + " claimed\n\n")
+	b.WriteString("[Enter " + name + "](" + hubPage + ":room/" + roomID + ") · Cleared it? Call `Claim` on this realm for its badge.\n")
+	return b.String()
+}
+
+func count(n int, noun string) string {
+	if n != 1 {
+		noun += "s"
+	}
+	return "**" + strconv.Itoa(n) + "** " + noun
+}

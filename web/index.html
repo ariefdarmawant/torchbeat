@@ -13,7 +13,7 @@
     <div id="stage">
       <section id="title" class="card" hidden>
         <h1>Torchbeat</h1>
-        <p>Arrows move. Shift dashes.<br />Z waits. R restarts.<br />M opens the map.</p>
+        <p>Arrows move. Shift dashes.<br />Z waits. R restarts.<br />M opens the map. F builds a room.</p>
         <p id="boot-error" class="error" hidden></p>
       </section>
       <section id="clear" class="clear" hidden aria-live="polite">
@@ -21,6 +21,7 @@
         <div class="stars"></div>
         <p class="stats"></p>
         <p class="race-result" hidden></p>
+        <p class="forge-note" hidden></p>
         <div class="actions">
           <button type="button" data-act="next"><kbd>Enter</kbd> Next room</button>
           <button type="button" data-act="retry"><kbd>R</kbd> Retry</button>
@@ -32,6 +33,7 @@
         </div>
       </section>
     </div>
+    <p id="testplay" hidden aria-live="polite">Test-play. Clear the room to record your proof. <kbd>M</kbd>Back to the Forge</p>
     <div id="race" hidden aria-live="polite"><span class="head"></span><span class="split" data-tone="even"></span></div>
     <nav id="bar" aria-label="Game">
       <button type="button" id="map-btn" class="chip"><kbd>M</kbd> World</button>

@@ -2,6 +2,8 @@
 // game's pixel style on a canvas (each room as a tiny plan of its own grid),
 // with a side panel for the room under the cursor: name, author, par, clears,
 // its top three runs, the relic and hero pickers, Play and Race the best.
+// The Forge also uses it to pick a free cell for a new room (pick mode), and
+// a newly published room pulses on it.
 
 import type { Atlas } from '../render/atlas';
 import { RELICS, SKINS, cellKey, popcount, type SkinId, type WorldRoom } from '../game/progress';
@@ -34,12 +36,29 @@ export interface WorldHooks {
   skins(): { stars: number; current: SkinId };
   setSkin(s: SkinId): void;
   blip(freq: number): void;
+  /** Opens the Forge (the room editor). */
+  forge(): void;
+}
+
+/** A free cell the Forge may build on. */
+export interface PickCell {
+  x: number;
+  y: number;
+  ring: boolean;
+}
+
+interface PickMode {
+  cells: Map<string, PickCell>;
+  onPick(c: PickCell): void;
+  onCancel(): void;
 }
 
 const CELL = 32;
 const GAP = 10;
 const PAD = 14;
 const HUB_ID = '';
+const PICK = 'pick:';
+const pickId = (x: number, y: number) => `${PICK}${x},${y}`;
 
 const C = {
   bg: '#14110f',
@@ -93,7 +112,13 @@ export class WorldScreen {
   private readonly mapBox: HTMLElement;
   private readonly panel: HTMLElement;
   private readonly sub: HTMLElement;
+  private readonly title: HTMLElement;
+  private readonly foot: HTMLElement;
+  private readonly forgeBtn: HTMLButtonElement;
   private model: WorldModel | null = null;
+  private picking: PickMode | null = null;
+  /** A newly published room: its cell pulses, and its panel links its realm page. */
+  private pulse: { x: number; y: number; id?: string; href?: string } | null = null;
   private sel = HUB_ID;
   private scale = 2;
   private origin = { x: 0, y: 0 };
@@ -113,13 +138,18 @@ export class WorldScreen {
     this.root.hidden = true;
     this.root.setAttribute('aria-label', 'World map');
     const head = el('header', 'world-head');
-    const h = el('h2', '', 'World');
+    this.title = el('h2', '', 'World');
     this.sub = el('p', 'world-sub');
+    this.forgeBtn = el('button', 'chip gold');
+    this.forgeBtn.type = 'button';
+    this.forgeBtn.dataset.act = 'forge';
+    this.forgeBtn.append(el('kbd', '', 'F'), 'Build a room');
+    this.forgeBtn.addEventListener('click', () => this.hooks.forge());
     const back = el('button', 'chip');
     back.type = 'button';
-    back.append(el('kbd', '', 'Esc'), 'Back to the room');
-    back.addEventListener('click', () => this.hooks.close());
-    head.append(h, this.sub, back);
+    back.append(el('kbd', '', 'Esc'), 'Back');
+    back.addEventListener('click', () => this.back());
+    head.append(this.title, this.sub, this.forgeBtn, back);
     this.mapBox = el('div', 'world-map');
     this.canvas = el('canvas');
     this.canvas.setAttribute('aria-hidden', 'true');
@@ -129,8 +159,8 @@ export class WorldScreen {
     this.panel.setAttribute('aria-live', 'polite');
     const body = el('div', 'world-body');
     body.append(this.mapBox, this.panel);
-    const foot = el('footer', 'world-foot', 'Arrows choose a room. Enter plays it. G races its best run. Esc goes back.');
-    this.root.append(head, body, foot);
+    this.foot = el('footer', 'world-foot');
+    this.root.append(head, body, this.foot);
     document.body.append(this.root);
 
     this.canvas.addEventListener('pointermove', (e) => this.hover(e, false));
@@ -140,10 +170,41 @@ export class WorldScreen {
     addEventListener('resize', () => this.isOpen && this.layout());
   }
 
-  open(model: WorldModel, select?: string): void {
+  open(model: WorldModel, select?: string, opts: { pulse?: { x: number; y: number; id?: string; href?: string } } = {}): void {
+    this.picking = null;
+    this.pulse = opts.pulse ?? null;
+    this.show(model, select);
+  }
+
+  /**
+   * Pick mode for the Forge: the free cells glow, the cursor moves over them
+   * and Enter (or a click) picks one. Esc cancels.
+   */
+  pick(model: WorldModel, cells: readonly PickCell[], current: { x: number; y: number } | null, onPick: (c: PickCell) => void, onCancel: () => void): void {
+    this.picking = { cells: new Map(cells.map((c) => [pickId(c.x, c.y), c])), onPick, onCancel };
+    this.pulse = null;
+    const first = current && this.picking.cells.has(pickId(current.x, current.y)) ? current : cells[0];
+    this.show(model, first ? pickId(first.x, first.y) : HUB_ID);
+  }
+
+  private back(): void {
+    const p = this.picking;
+    if (!p) return this.hooks.close();
+    this.picking = null;
+    p.onCancel();
+  }
+
+  private show(model: WorldModel, select?: string): void {
     this.model = model;
     this.thumbs.clear();
-    if (select !== undefined && (select === HUB_ID || model.rooms.some((r) => r.id === select))) this.sel = select;
+    const picking = !!this.picking;
+    this.root.dataset.mode = picking ? 'pick' : 'browse';
+    this.title.textContent = picking ? 'Choose a cell' : 'World';
+    this.forgeBtn.hidden = picking;
+    this.foot.textContent = picking
+      ? 'Arrows move between the glowing free cells. Enter builds there. Esc goes back to the Forge.'
+      : 'Arrows choose a room. Enter plays it. G races its best run. F opens the Forge. Esc goes back.';
+    if (select !== undefined && (select === HUB_ID || model.rooms.some((r) => r.id === select) || this.picking?.cells.has(select))) this.sel = select;
     else if (!model.rooms.some((r) => r.id === this.sel)) this.sel = this.firstOpen();
     this.root.hidden = false;
     this.isOpen = true;
@@ -173,6 +234,7 @@ export class WorldScreen {
 
   close(): void {
     this.isOpen = false;
+    this.picking = null;
     this.root.hidden = true;
     delete document.body.dataset.world;
     cancelAnimationFrame(this.raf);
@@ -214,17 +276,22 @@ export class WorldScreen {
     if (e.code === 'Enter' && !(document.activeElement instanceof HTMLButtonElement && this.panel.contains(document.activeElement))) {
       e.preventDefault();
       this.playSelected();
-    } else if (e.code === 'KeyG') {
+    } else if (e.code === 'KeyG' && !this.picking) {
       e.preventDefault();
       this.raceSelected();
-    } else if (e.code === 'Escape' || e.code === 'KeyM') {
+    } else if (e.code === 'KeyF' && !this.picking) {
       e.preventDefault();
-      this.hooks.close();
+      this.hooks.forge();
+    } else if (e.code === 'Escape' || (e.code === 'KeyM' && !this.picking)) {
+      e.preventDefault();
+      this.back();
     }
   }
 
   private cellOf(id: string): { x: number; y: number } {
     if (id === HUB_ID) return { x: 0, y: 0 };
+    const p = this.picking?.cells.get(id);
+    if (p) return { x: p.x, y: p.y };
     const r = this.model!.rooms.find((x) => x.id === id);
     return r ? { x: r.x, y: r.y } : { x: 0, y: 0 };
   }
@@ -234,7 +301,11 @@ export class WorldScreen {
     const m = this.model;
     if (!m) return;
     const from = this.cellOf(this.sel);
-    const cells = [{ id: HUB_ID, x: 0, y: 0 }, ...m.rooms.map((r) => ({ id: r.id, x: r.x, y: r.y }))];
+    const cells = [
+      { id: HUB_ID, x: 0, y: 0 },
+      ...m.rooms.map((r) => ({ id: r.id, x: r.x, y: r.y })),
+      ...[...(this.picking?.cells.values() ?? [])].map((c) => ({ id: pickId(c.x, c.y), x: c.x, y: c.y })),
+    ];
     let best: { id: string; score: number } | null = null;
     for (const c of cells) {
       const along = (c.x - from.x) * dx + (c.y - from.y) * dy;
@@ -262,6 +333,7 @@ export class WorldScreen {
     const x = cx + this.bounds.minX;
     const y = cy + this.bounds.minY;
     if (x === 0 && y === 0) return HUB_ID;
+    if (this.picking?.cells.has(pickId(x, y))) return pickId(x, y);
     return this.model?.rooms.find((r) => r.x === x && r.y === y)?.id ?? null;
   }
 
@@ -276,6 +348,15 @@ export class WorldScreen {
   }
 
   private playSelected(): void {
+    if (this.picking) {
+      const c = this.picking.cells.get(this.sel);
+      if (!c) return this.hooks.blip(180);
+      const p = this.picking;
+      this.hooks.blip(880);
+      this.picking = null;
+      p.onPick(c);
+      return;
+    }
     const m = this.model;
     if (!m || this.sel === HUB_ID || !m.unlocked.has(this.sel)) {
       this.hooks.blip(180);
@@ -298,8 +379,9 @@ export class WorldScreen {
   private layout(): void {
     const m = this.model;
     if (!m) return;
-    const xs = [0, ...m.rooms.map((r) => r.x)];
-    const ys = [0, ...m.rooms.map((r) => r.y)];
+    const extra = [...(this.picking?.cells.values() ?? [])];
+    const xs = [0, ...m.rooms.map((r) => r.x), ...extra.map((c) => c.x)];
+    const ys = [0, ...m.rooms.map((r) => r.y), ...extra.map((c) => c.y)];
     this.bounds = { minX: Math.min(...xs), maxX: Math.max(...xs), minY: Math.min(...ys), maxY: Math.max(...ys) };
     const cols = this.bounds.maxX - this.bounds.minX + 1;
     const rows = this.bounds.maxY - this.bounds.minY + 1;
@@ -407,6 +489,40 @@ export class WorldScreen {
       }
     }
 
+    // Pick mode: free cells as glowing dashed outlines with a plus.
+    if (this.picking) {
+      const a = 0.55 + 0.35 * Math.sin(now / 260);
+      for (const c of this.picking.cells.values()) {
+        const [px, py] = this.cellPos(c.x, c.y);
+        ctx.fillStyle = 'rgba(255, 138, 61, 0.07)';
+        ctx.fillRect(px + 1, py + 1, CELL - 2, CELL - 2);
+        ctx.fillStyle = `rgba(255, 138, 61, ${a})`;
+        for (let i = 0; i < CELL; i += 4) {
+          ctx.fillRect(px + i, py, 2, 1);
+          ctx.fillRect(px + i, py + CELL - 1, 2, 1);
+          ctx.fillRect(px, py + i, 1, 2);
+          ctx.fillRect(px + CELL - 1, py + i, 1, 2);
+        }
+        ctx.fillRect(px + CELL / 2 - 3, py + CELL / 2 - 1, 6, 2);
+        ctx.fillRect(px + CELL / 2 - 1, py + CELL / 2 - 3, 2, 6);
+        if (c.ring) this.pixels(STAR, px + 3, py + 3, C.gold);
+      }
+    }
+
+    // A newly published room: gold rings that spread out from it.
+    if (this.pulse) {
+      const [px, py] = this.cellPos(this.pulse.x, this.pulse.y);
+      for (let k = 0; k < 2; k++) {
+        const t = ((now / 1400 + k / 2) % 1 + 1) % 1;
+        const r = Math.round(t * 9);
+        ctx.fillStyle = `rgba(232, 176, 74, ${(1 - t) * 0.9})`;
+        ctx.fillRect(px - r, py - r, CELL + 2 * r, 1);
+        ctx.fillRect(px - r, py + CELL + r - 1, CELL + 2 * r, 1);
+        ctx.fillRect(px - r, py - r, 1, CELL + 2 * r);
+        ctx.fillRect(px + CELL + r - 1, py - r, 1, CELL + 2 * r);
+      }
+    }
+
     // The cursor: flame brackets that breathe.
     const sel = this.cellOf(this.sel);
     const [sx, sy] = this.cellPos(sel.x, sel.y);
@@ -479,6 +595,7 @@ export class WorldScreen {
     p.replaceChildren();
     const cleared = [...m.cleared.keys()].filter((id) => m.rooms.some((r) => r.id === id)).length;
     this.sub.textContent = `${m.rooms.length} rooms. ${cleared} cleared. ${m.stars} ${m.stars === 1 ? 'star' : 'stars'}.${m.offline ? ' Offline: playing the launch rooms.' : ''}`;
+    if (this.picking) return this.renderPickPanel(p);
 
     if (this.sel === HUB_ID) {
       p.append(el('h3', '', 'The Hub'), el('p', 'meta', 'Every path starts here.'), el('p', 'state', 'Rooms next to the hub are open to everyone. Clear a room to open the rooms beside it.'));
@@ -492,6 +609,12 @@ export class WorldScreen {
     p.append(el('h3', '', r.hidden ? 'Sealed room' : r.name));
     const meta = el('p', 'meta', m.offline ? 'Launch room' : 'Loading...');
     p.append(meta);
+    if (this.pulse?.id === r.id && this.pulse.href) {
+      const a = Object.assign(el('a', '', 'its page on gno.land'), { href: this.pulse.href, target: '_blank', rel: 'noopener' });
+      const fresh = el('p', 'state done', 'Just published. See ');
+      fresh.append(a, '.');
+      p.append(fresh);
+    }
     let state: string;
     if (r.hidden) state = 'Sealed by the hub admin. It still counts as a path for those who cleared it.';
     else if (stars !== undefined) {
@@ -549,6 +672,33 @@ export class WorldScreen {
       }
       race.disabled = !open || d.board.length === 0;
     });
+  }
+
+  private renderPickPanel(p: HTMLElement): void {
+    const m = this.model!;
+    const pick = this.picking!;
+    this.sub.textContent = `${pick.cells.size} free ${pick.cells.size === 1 ? 'cell' : 'cells'} touch the world.`;
+    const c = pick.cells.get(this.sel);
+    if (c) {
+      p.append(el('h3', '', `Cell ${c.x}, ${c.y}`));
+      p.append(el('p', 'state done', 'Free. Your room would open here, next to the rooms around it.'));
+      if (c.ring) p.append(el('p', 'quiet', 'A cell beside the hub: only the hub admin can publish here.'));
+      const actions = el('div', 'actions');
+      const go = el('button', 'primary');
+      go.type = 'button';
+      go.dataset.act = 'pick';
+      go.append(el('kbd', '', 'Enter'), 'Build here');
+      go.addEventListener('click', () => this.playSelected());
+      actions.append(go);
+      p.append(actions);
+      return;
+    }
+    if (this.sel === HUB_ID) {
+      p.append(el('h3', '', 'The Hub'), el('p', 'state', 'Pick a glowing cell. A new room has to touch the world.'));
+      return;
+    }
+    const r = m.rooms.find((x) => x.id === this.sel);
+    p.append(el('h3', '', r ? (r.hidden ? 'Sealed room' : r.name) : 'Taken'), el('p', 'state locked', 'This cell is taken. Pick a glowing one.'));
   }
 
   /** Relic and hero pickers: owned relics only, locked skins show their star price. */

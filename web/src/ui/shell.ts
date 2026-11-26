@@ -5,6 +5,11 @@
 // HubReader. The signing code (Adena, sessions, the queue) is a separate chunk
 // loaded with a dynamic import once the first frame is up. If the chain does
 // not answer within 4 s the launch rooms are played from the embedded copy.
+//
+// The Forge (the room editor) is its own chunk too, loaded on the first F or
+// "Build a room". The shell gives it test-play in the real game loop, the
+// World map's pick mode for a free cell, and the refreshed map once a room is
+// published.
 
 import type { App } from '../main';
 import { chainConfig } from '../chain/config';
@@ -29,7 +34,8 @@ import {
   type WorldRoom,
 } from '../game/progress';
 import type { Atlas } from '../render/atlas';
-import { WorldScreen, type RoomDetails, type WorldModel } from './world';
+import type { Forge } from '../forge/editor';
+import { WorldScreen, type PickCell, type RoomDetails, type WorldModel } from './world';
 import { Notices, Tray, reasonText } from './toasts';
 import { renderSignin, signinStep, type SigninAction, type SigninView } from './signin';
 import { dareUrl, parseDare, type Dare } from './dare';
@@ -39,6 +45,8 @@ type Store = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
 const PREFS = 'torchbeat/prefs/v1';
 const DARE_TIMEOUT_MS = 4000;
+/** The room ID of a Forge test-play (forge/editor.ts TEST_ROOM_ID): never saved, claimed or shared. */
+const FORGE_TEST_ID = 'forge:draft';
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector<T>(sel)!;
 
@@ -110,6 +118,12 @@ export class Shell {
   private trayTimer = 0;
   private lastClear: GuestRun | null = null;
   private prefs: { relic: number; skin: SkinId } = { relic: 0, skin: 'ember' };
+  private forge: Forge | null = null;
+  private forgeMod: Promise<typeof import('../forge/editor')> | null = null;
+  /** A Forge test-play is running: the map key and the clear card lead back to the Forge. */
+  private testing = false;
+  /** The room and relic in play before the test-play, restored after it. */
+  private beforeTest: { room: Room; relic: number } | null = null;
   private si: { open: boolean; busy: string | null; error: string | null; walletChain: string | null; balance: bigint | null } = {
     open: false,
     busy: null,
@@ -121,7 +135,7 @@ export class Shell {
   constructor(
     private readonly app: App,
     private readonly sim: SimApi,
-    atlas: Atlas,
+    private readonly atlas: Atlas,
   ) {
     try {
       this.prefs = { ...this.prefs, ...(JSON.parse(this.store.getItem(PREFS) ?? '{}') as Partial<typeof this.prefs>) };
@@ -143,6 +157,7 @@ export class Shell {
           this.app.setSkin(this.skinFor());
         },
         blip: (f) => this.app.blip(f, 0.04),
+        forge: () => void this.openForge(),
       },
       (n) => app.spriteEl(n),
     );
@@ -152,7 +167,11 @@ export class Shell {
       roomUrl: (id) => roomPageUrl(this.cfg, id),
       stamped: () => this.app.sfx('verified_stamp'),
     });
-    app.hooks = { map: () => this.openWorld(), next: () => void this.nextRoom() };
+    app.hooks = {
+      map: () => this.openWorld(),
+      next: () => (this.testing ? void this.openForge() : void this.nextRoom()),
+      forge: () => void this.openForge(),
+    };
     app.setSkin(this.skinFor());
   }
 
@@ -375,6 +394,7 @@ export class Shell {
   // ----- the map, rooms, races -----
 
   openWorld(): void {
+    if (this.testing) return void this.openForge();
     if (this.world.isOpen) return this.closeWorld();
     this.closeSignin();
     this.app.setMenu(true);
@@ -446,11 +466,130 @@ export class Shell {
     await this.playRoom(pick.id);
   }
 
+  // ----- the Forge -----
+
+  private async loadForge(): Promise<Forge> {
+    if (this.forge) return this.forge;
+    this.forgeMod ??= import('../forge/editor');
+    const { Forge } = await this.forgeMod;
+    this.forge ??= new Forge({
+      sim: this.sim,
+      atlas: this.atlas,
+      cfg: this.cfg,
+      rpc: this.rpc,
+      storage: this.store,
+      spriteEl: (n) => this.app.spriteEl(n),
+      account: () => this.account?.master ?? null,
+      world: () => ({ rooms: this.loaded.rooms, online: this.loaded.source === 'chain' }),
+      refreshWorld: () => this.reloadWorld(),
+      pickCell: (cells, current) => this.pickCell(cells, current),
+      testPlay: (room) => this.startTest(room),
+      close: () => this.app.setMenu(false),
+      published: (roomID, cell) => void this.showPublished(roomID, cell),
+      notice: (t, tone) => this.notices.show(t, tone),
+      blip: (f) => this.app.blip(f, 0.04),
+      devPublish: __TB_DEV_MNEMONIC__
+        ? async (pkgPath, x, y) => {
+            const { devCall } = await import('../chain/devsigner');
+            return devCall(this.rpc, this.cfg, __TB_DEV_MNEMONIC__, pkgPath, 'Publish', [String(x), String(y)]);
+          }
+        : undefined,
+    });
+    return this.forge;
+  }
+
+  /** F, "Build a room", or back from a test-play. */
+  private async openForge(): Promise<void> {
+    if (this.forge?.isOpen) return;
+    this.endTest();
+    if (this.world.isOpen) this.world.close();
+    this.closeSignin();
+    this.app.setMenu(true);
+    let forge: Forge;
+    try {
+      forge = await this.loadForge();
+    } catch (e) {
+      this.notices.show(`Could not open the Forge: ${(e as Error).message}`, 'bad');
+      this.app.setMenu(false);
+      return;
+    }
+    forge.open();
+  }
+
+  private startTest(room: Room): void {
+    if (!this.testing && this.app.room.id !== FORGE_TEST_ID) this.beforeTest = { room: this.app.room, relic: this.app.relic };
+    this.testing = true;
+    document.body.dataset.forgeTest = '1';
+    $('#testplay').hidden = false;
+    const next = document.querySelector<HTMLButtonElement>('#clear [data-act="next"]')!;
+    next.replaceChildren(Object.assign(document.createElement('kbd'), { textContent: 'Enter' }), ' Back to the Forge');
+    $('#clear .forge-note').hidden = true;
+    this.app.play(room, 0, null);
+    this.app.setMenu(false);
+  }
+
+  private endTest(): void {
+    if (!this.testing) return;
+    this.testing = false;
+    delete document.body.dataset.forgeTest;
+    $('#testplay').hidden = true;
+    $('#clear .forge-note').hidden = true;
+    const next = document.querySelector<HTMLButtonElement>('#clear [data-act="next"]')!;
+    next.replaceChildren(Object.assign(document.createElement('kbd'), { textContent: 'Enter' }), ' Next room');
+    // Back on the room played before the test: the test room is not on the map.
+    const back = this.beforeTest ?? { room: ROOMS[0]!, relic: 0 };
+    this.beforeTest = null;
+    if (this.app.room.id === FORGE_TEST_ID) this.app.play(back.room, back.relic, null);
+  }
+
+  /** The World map in pick mode; resolves with the cell chosen, or null. */
+  private pickCell(cells: PickCell[], current: { x: number; y: number } | null): Promise<PickCell | null> {
+    return new Promise((resolve) => {
+      this.world.pick(
+        this.model(),
+        cells,
+        current,
+        (c) => {
+          this.world.close();
+          resolve(c);
+        },
+        () => {
+          this.world.close();
+          resolve(null);
+        },
+      );
+    });
+  }
+
+  /** Fresh World() from the chain (the Forge needs current free cells). */
+  private async reloadWorld(): Promise<void> {
+    if (this.loaded.source !== 'chain') return;
+    this.hub.invalidate();
+    try {
+      this.loaded = { source: 'chain', rooms: await this.hub.world() };
+    } catch {
+      // keep the last world
+    }
+  }
+
+  /** A room was published: reload the world and show the new cell pulsing. */
+  private async showPublished(roomID: string, cell: { x: number; y: number }): Promise<void> {
+    await this.reloadWorld();
+    void this.prefetchGrids();
+    this.forge?.close();
+    this.app.setMenu(true);
+    const href = `${this.cfg.gnowebUrl}${roomID.replace(/^gno\.land/, '')}`;
+    this.world.open(this.model(), this.loaded.rooms.some((r) => r.id === roomID) ? roomID : undefined, { pulse: { ...cell, id: roomID, href } });
+    document.body.dataset.published = roomID;
+  }
+
   // ----- dares -----
 
   /** `#/dare/<room>/<relic>/<log>`: checked with Verify (free), then raced. A dare that fails is shown and the room plays normally. */
   private async openDare(d: Dare): Promise<void> {
     await this.worldReady;
+    this.endTest();
+    this.forge?.close();
     let room: Room;
     try {
       room = await withTimeout(this.roomFor(d.roomID), DARE_TIMEOUT_MS);
@@ -514,6 +653,16 @@ export class Shell {
 
   private onClear(d: { roomId: string; relic: number; log: string; beats: number; damage: number; chest: boolean }): void {
     const room = this.app.room;
+    if (this.testing || d.roomId === FORGE_TEST_ID) {
+      // A Forge test-play: the clear may become the room's proof. Nothing is saved as a run.
+      const r = this.forge?.recordClear(d.roomId, room.grid, room.props, room.objective, d.log) ?? { ok: false, text: 'The Forge is not open.' };
+      const note = $('#clear .forge-note');
+      note.hidden = false;
+      note.textContent = r.text;
+      note.dataset.tone = r.ok ? 'ok' : 'bad';
+      document.body.dataset.forgeProof = r.ok ? d.log : '';
+      return;
+    }
     const run: GuestRun = {
       roomID: d.roomId,
       log: d.log,

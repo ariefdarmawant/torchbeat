@@ -214,6 +214,21 @@ export class Rpc {
     return this.text('vm/qrender', `${pkg}:${path}`);
   }
 
+  /**
+   * What the chain holds at a package path (vm/qpkgmeta_json): live, inert
+   * (stored, waiting for an approver such as Onyx's gpao oracle) or absent.
+   */
+  async pkgMeta(path: string): Promise<{ path: string; status: 'live' | 'inert' | 'absent'; reason?: string }> {
+    const j = JSON.parse(await this.text('vm/qpkgmeta_json', path)) as { path?: string; status?: string; reason?: string };
+    if (j.status !== 'live' && j.status !== 'inert' && j.status !== 'absent') throw new Error(`qpkgmeta_json: unknown status ${String(j.status)}`);
+    return { path: String(j.path ?? path), status: j.status, ...(j.reason ? { reason: j.reason } : {}) };
+  }
+
+  /** One file of a live package (vm/qfile), e.g. "gno.land/r/a/b/room.gno". */
+  qfile(path: string): Promise<string> {
+    return this.text('vm/qfile', path);
+  }
+
   async status(): Promise<{ chainId: string; height: number }> {
     const r = await this.call<{ node_info: { network: string }; sync_info: { latest_block_height: string } }>('status', {});
     return { chainId: r.node_info.network, height: Number(r.sync_info.latest_block_height) };

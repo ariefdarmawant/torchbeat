@@ -2,7 +2,8 @@
 // Flow: the page opens on Cellar Door behind a title card; the first key starts
 // the audio and the run. R restarts, death rewinds the last two seconds then
 // restarts, a clear shows the CLEAR stamp, stars and "Next room". M opens the
-// world map (src/ui/shell.ts owns the map, races, dares, sign-in and saves).
+// world map (src/ui/shell.ts owns the map, races, dares, sign-in and saves)
+// and F the Forge, the room editor (src/forge).
 
 import '@fontsource/pixelify-sans/latin-400.css';
 import './style.css';
@@ -41,6 +42,7 @@ export interface RaceSetup {
 export interface AppHooks {
   map(): void;
   next(): void;
+  forge(): void;
 }
 
 const KEYS: Record<string, Hold | 'dash'> = {
@@ -66,7 +68,7 @@ export class App {
   private run: Run;
   private race: RaceSetup | null = null;
   private split: Split | null = null;
-  hooks: AppHooks = { map: () => undefined, next: () => undefined };
+  hooks: AppHooks = { map: () => undefined, next: () => undefined, forge: () => undefined };
   private readonly input = new InputBuffer();
   private readonly clock: Clock;
   private locked = false;
@@ -158,6 +160,10 @@ export class App {
       case 'KeyM':
         e.preventDefault();
         this.hooks.map();
+        return;
+      case 'KeyF':
+        e.preventDefault();
+        this.hooks.forge();
         return;
       case 'Enter':
         if (this.mode === 'clear') this.hooks.next();
@@ -417,11 +423,12 @@ export class App {
     const run = this.run;
     const snap = run.snap;
     const beats = run.log.length;
+    // A room on test-play in the Forge has no par yet (par 0): no par star or split.
     const par = run.room.par;
     const stars = [
       { on: true, label: 'Clear' },
       { on: snap.damage === 0, label: 'Flawless' },
-      { on: beats <= par, label: 'Par' },
+      ...(par > 0 ? [{ on: beats <= par, label: 'Par' }] : []),
     ];
     const el = $('#clear');
     el.dataset.log = run.log.text;
@@ -448,11 +455,15 @@ export class App {
     const stats = el.querySelector<HTMLElement>('.stats')!;
     const splitText = split === 0 ? 'on par' : split < 0 ? `${-split} under par` : `${split} over par`;
     stats.innerHTML = '';
-    stats.append(`${beats} beats, par ${par}. `);
-    const sp = document.createElement('span');
-    sp.className = split <= 0 ? 'under' : 'over';
-    sp.textContent = splitText.charAt(0).toUpperCase() + splitText.slice(1) + '.';
-    stats.append(sp);
+    if (par > 0) {
+      stats.append(`${beats} beats, par ${par}. `);
+      const sp = document.createElement('span');
+      sp.className = split <= 0 ? 'under' : 'over';
+      sp.textContent = splitText.charAt(0).toUpperCase() + splitText.slice(1) + '.';
+      stats.append(sp);
+    } else {
+      stats.append(`${beats} beats.`);
+    }
     el.hidden = false;
     this.setState('clear');
     this.audio?.play('clear_stamp');

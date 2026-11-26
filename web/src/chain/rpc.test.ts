@@ -66,6 +66,22 @@ describe('Rpc', () => {
     expect(s.calls[0]).toEqual({ method: 'abci_query', params: { path: 'vm/qeval', data: b64('gno.land/r/x.World()') } });
   });
 
+  it('reads a package status with vm/qpkgmeta_json', async () => {
+    const s = stubFetch(() => abci('{"path":"gno.land/r/a/b","status":"inert","creator":"g1x","height":9,"reason":"waiting for a package approver to enable it","pending":true}'));
+    const rpc = new Rpc('http://node', { fetch: s.f });
+    expect(await rpc.pkgMeta('gno.land/r/a/b')).toEqual({ path: 'gno.land/r/a/b', status: 'inert', reason: 'waiting for a package approver to enable it' });
+    expect(s.calls[0]).toEqual({ method: 'abci_query', params: { path: 'vm/qpkgmeta_json', data: b64('gno.land/r/a/b') } });
+    const odd = new Rpc('http://node', { fetch: stubFetch(() => abci('{"status":"maybe"}')).f });
+    await expect(odd.pkgMeta('gno.land/r/a/b')).rejects.toThrow(/status/);
+  });
+
+  it('reads one file of a live package with vm/qfile', async () => {
+    const s = stubFetch(() => abci('package x\n'));
+    const rpc = new Rpc('http://node', { fetch: s.f });
+    expect(await rpc.qfile('gno.land/r/a/b/room.gno')).toBe('package x\n');
+    expect(s.calls[0]).toEqual({ method: 'abci_query', params: { path: 'vm/qfile', data: b64('gno.land/r/a/b/room.gno') } });
+  });
+
   it('turns an ABCI error into a TxError and a transport failure into a NetError', async () => {
     const bad = new Rpc('http://node', { fetch: stubFetch(() => abci(null, { '@type': '/abci.StringError', value: 'x' }, 'name Nope not declared')).f });
     await expect(bad.qeval('gno.land/r/x', 'Nope()')).rejects.toBeInstanceOf(TxError);

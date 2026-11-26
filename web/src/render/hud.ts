@@ -62,17 +62,26 @@ export function drawHud(ctx: CanvasRenderingContext2D, atlas: Atlas, s: number, 
   ctx.textAlign = 'right';
   let x = right;
   // Split against par: minus while under (beats to spare), plus once over.
-  const over = h.beats - h.par;
-  ctx.font = `${small}px ${FONT}`;
-  ctx.fillStyle = over > 0 ? RED : over === 0 ? GOLD : GREEN;
-  const t = over > 0 ? `+${over}` : over === 0 ? '+0' : `-${-over}`;
-  ctx.fillText(t, x, mid);
-  x -= ctx.measureText(t).width + 4 * s;
-  ctx.font = `${small}px ${FONT}`;
-  ctx.fillStyle = DIM;
-  const parText = `/ ${h.par}`;
-  ctx.fillText(parText, x, mid);
-  x -= ctx.measureText(parText).width + 2 * s;
+  // A room without a par yet (Forge test-play, par 0) shows the beats only.
+  const over = h.par > 0 ? h.beats - h.par : 0;
+  if (h.par > 0) {
+    ctx.font = `${small}px ${FONT}`;
+    ctx.fillStyle = over > 0 ? RED : over === 0 ? GOLD : GREEN;
+    const t = over > 0 ? `+${over}` : over === 0 ? '+0' : `-${-over}`;
+    ctx.fillText(t, x, mid);
+    x -= ctx.measureText(t).width + 4 * s;
+    ctx.font = `${small}px ${FONT}`;
+    ctx.fillStyle = DIM;
+    const parText = `/ ${h.par}`;
+    ctx.fillText(parText, x, mid);
+    x -= ctx.measureText(parText).width + 2 * s;
+  } else {
+    ctx.font = `${small}px ${FONT}`;
+    ctx.fillStyle = DIM;
+    const label = 'beats';
+    ctx.fillText(label, x, mid);
+    x -= ctx.measureText(label).width + 3 * s;
+  }
   const pulse = now - h.stepAt < 90 ? 1 : 0;
   ctx.font = `${size + pulse * s}px ${FONT}`;
   ctx.fillStyle = over > 0 ? RED : INK;
