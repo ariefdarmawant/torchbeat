@@ -30,6 +30,7 @@ hub's state and return values, never pointers into it.
 | `RoomsCleared(addr address) int` | how many rooms `addr` has cleared |
 | `Renown(addr address) int` | unique clearers of the rooms `addr` authored, `addr` itself not counted |
 | `RoomCounts(roomID string) (clears, uniques int)` | a room's total clears and unique clearers; `(0, 0)` for an unknown room |
+| `Admin() string` | the hub admin's address (in `hub.gno`) |
 
 The source is `gno/r/tbdev/torchbeat/v1/api.gno`.
 
@@ -150,7 +151,7 @@ one rule callers must keep: no field may contain `|`.
 Crossing calls panic with a short code, which clients map to sentences
 (`web/src/forge/publish.ts` has the Forge's wording).
 
-- `Commit`: `caller`, `hash`, `unknown`.
+- `Commit`: `caller`, `hash`, `unknown`, `hidden`.
 - `Reveal` (and `Verify`'s `reason`): `caller`, `salt`, `log`, `unknown`,
   `hidden`, `none`, `early`, `expired`, `mismatch`, `relic`, `locked`, or `run:`
   plus the engine's reason. `Verify` adds `owner` for a malformed address.

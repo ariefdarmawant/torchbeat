@@ -22,9 +22,11 @@ as its caller. `Commit`, `Cancel` and `Reveal` accept user calls only
 (`IsUserCall`), so another realm cannot play on a player's behalf.
 
 **Commit, then reveal.** `Commit` stores a hash of
-`torchbeat/v1|owner|room|relic|log|salt`. `Reveal` must land in a strictly later
-block and within 600 blocks (`revealWindow` in `play.gno`). The owner is part of
-the hash, so a commit copied from the mempool is useless to anyone else.
+`torchbeat/v1|owner|room|relic|log|salt`, for a visible room only (a hidden room
+cannot be revealed, so `Commit` refuses it with `hidden`). `Reveal` must land in
+a strictly later block and within 600 blocks (`revealWindow` in `play.gno`). The
+owner is part of the hash, so a commit copied from the mempool is useless to
+anyone else.
 
 **Rooms are data, checked once.** A room realm calls `Publish` once. The hub
 checks that the caller is a realm, with no `cur.Sub` subpath, called directly
@@ -42,10 +44,15 @@ player's gas or pad their storage. Hostile-realm cases are filetests in
 fields and goes through `p/nt/markdown/sanitize`
 (`z_inject_filetest.gno`).
 
-**The admin can do almost nothing.** The hub owner (the deployer, set in
-`init`) can hide or show a room (`SetHidden`, which emits `RoomHidden`) and hand
-the role to another address (`TransferAdmin`). There is no minting, no editing
-of rooms, scores or boards, and no way to remove a room.
+**The admin can do little.** The hub owner (the deployer, set in `init`) can
+hide or show a room (`SetHidden`, which emits `RoomHidden`) and hand the role to
+another address (`TransferAdmin`). It also keeps the launch ring: only the admin
+may publish in the 8 cells around the hub (`cellOpen` in `publish.gno`), so the
+two ring cells the six launch rooms leave free, (1,-1) and (-1,-1), stay the
+admin's for good. There is no minting, no editing of rooms, scores or boards,
+and no way to remove a room, so the admin cannot free a cell either (see
+[Cells can be squatted for good](#cells-can-be-squatted-for-good)).
+`Admin()` returns the current admin's address.
 
 ## What it does not promise
 
@@ -98,8 +105,9 @@ admin. A program can search for good routes; this repo ships one
 `IsAuthorizedAddressForNamespace` returns true for everyone while the verifier
 is disabled (`examples/gno.land/r/sys/names/verifier.gno`: `if !isEnabled {
 return true }`). On such a chain, the hub's own namespace check does nothing,
-and only the chain's deploy rules decide who can deploy at a room's path. The
-design notes say Onyx enforces namespaces; check it before relying on it.
+and only the chain's deploy rules decide who can deploy at a room's path. Onyx
+enforces it: a read-only query on 2026-11-26 had `r/sys/names` refuse a foreign
+address for a namespace. That is a reading of today's chain, not a promise.
 
 ### Hiding a room
 
@@ -110,14 +118,61 @@ the hidden rooms (the first 32 by path, with a count of the rest), each linked
 to its page and marked as hidden by the admin. The `RoomHidden` events are the
 full record.
 
+### Cells can be squatted for good
+
+The map has 1,088 cells (within 16 of the hub on both axes, minus the hub), and
+a room keeps its cell forever: no function removes a room, `SetHidden` only
+flips a flag (`hub.gno`), and `cellOpen` refuses any cell that holds a room,
+hidden or not (`publish.gno`). Anyone with a namespace (on Onyx, every address
+has one) can publish rooms that pass the checks, and proofs can be found by
+program (`wasm/cmd/solve`), so publishing is scriptable. The only price is
+storage: about 3.1 to 3.5 GNOT of deposit per room at the launch rooms' and the
+Forge's sizes (addpkg plus `Publish`, see [Storage
+deposits](#storage-deposits)), plus small fees.
+
+So a funded griefer can take the cells along the frontier, or every free cell
+(on the order of 3,400 GNOT at those sizes), and decide where the world can
+grow. Other authors can still build next to the griefer's rooms, and players
+can pass them by replaying their public proofs, but a full map shuts out every
+later author. The admin has no remedy: hiding a squatted room keeps its cell
+and makes it worse, since a hidden room cannot be cleared and so blocks the way
+for anyone who had not cleared it before. Freeing cells needs a hub change (a
+reclaim rule, or a refundable bond per cell), which this v1 hub, being
+immutable, cannot get; it would be a new hub version.
+
+### Two devices, one account
+
+The hub keeps one pending commit per player (`commits`, keyed by address, in
+`play.gno`), and a new `Commit` replaces it. The client's lock
+(`navigator.locks` in `web/src/chain/queue.ts`) only orders the tabs of one
+browser. Two devices or browsers saving for the same account at the same time
+can replace each other's pending commit; the other device's reveal then fails
+with `none` (another room) or `mismatch` (same room). After `none` the client
+commits once more; after `mismatch` it marks the save failed. Nothing false is
+recorded and only fees are lost, but save from one device at a time.
+
 ### Sessions allow every hub function
 
 The web client's session key is made in the browser, kept in `localStorage`,
 and allowed `vm/exec:<hub>` only, with a 50 GNOT spend limit and a 7-day expiry
 (`web/src/chain/session.ts`). Anyone who can read that browser profile can spend
-up to the limit on hub calls as the player until it expires. The allow path
-covers every hub function, so the hub admin should not sign in to the web client
-with the admin key: a session would carry `SetHidden` and `TransferAdmin`.
+up to the limit on hub calls as the player until it expires.
+
+The allow path covers every hub function, `SetHidden` and `TransferAdmin`
+included. So the client reads the hub's `Admin()` before it makes a session
+and refuses when the account is the admin, or when it cannot read the admin
+(`createSessionWithAdena`). The admin can still save by approving each call in
+Adena, or play as a guest; admin actions stay on gnokey. This guard lives in
+the client only: a session the admin creates by hand (gnokey, another client)
+for `vm/exec:<hub>` would carry the admin's powers. Keep the admin on a key that
+never signs into a browser, and move the role there with `TransferAdmin` if
+the deploy key does.
+
+Sign-out asks Adena to revoke the key on chain (`/auth.m_revoke_session`,
+signed by the player) and forgets it in the browser either way. If the player
+declines or the revoke fails, the key stays valid on chain until it expires,
+up to 7 days, and the client says so. Revoking through Adena is untested with
+the real extension (see [Not verified](#not-verified)).
 
 The hub path is fixed at build time. An Onyx build without `VITE_TB_HUB` has
 no hub at all: it reads nothing from the chain and refuses to sign or create a
@@ -145,12 +200,28 @@ before any mainnet launch.
 ### Gas budgets
 
 The engine is written to a 100M gas budget per replay, which is ours, not the
-chain's. The worst pinned replays are 95.16M (16 monsters, 240 beats) and 98.12M
-(8 gates toggling every beat), leaving 1.9M of headroom
-(`gno/p/tbdev/torchbeat/sim/filetests/`). Queries such as `Verify` and `Render`
-run under the node's query ceiling of 3B gas (`DefaultQueryMaxGas` in
-gno.land's `pkg/sdk/vm/keeper.go`). The worst room page costs 255.6M gas to
+chain's. Onyx's block limit is 3B gas (`MaxGas`) and its gas price 1 ugnot per
+1000 gas (read-only queries, 2026-11-26). The worst pinned replays are 95.16M
+(16 monsters, 240 beats) and 98.12M (8 gates toggling every beat), leaving 1.9M
+of headroom (`gno/p/tbdev/torchbeat/sim/filetests/`). Queries such as `Verify`
+and `Render` run under the node's query ceiling of 3B gas (`DefaultQueryMaxGas`
+in gno.land's `pkg/sdk/vm/keeper.go`). The worst room page costs 255.6M gas to
 render (`render_gas_test.gno` probes).
+
+## Checked on Onyx
+
+Read-only queries against Onyx on 2026-11-26 (nothing was deployed):
+
+- `r/sys/names` enforces namespaces: it refused a foreign address.
+- `code_submission_policy` is `inert`, so an addpkg is parked until the
+  approver enables it.
+- `inert_submission_charge` is empty: no per-upload charge. Governance can set
+  one (a flat fee kept from the uploader on every addpkg, capped at 1000 GNOT;
+  `keeper.go` and `params.go` in gno.land's `pkg/sdk/vm`); none of the costs in
+  this repo include one.
+- Block `MaxGas` is 3B gas; the gas price is 1 ugnot per 1000 gas.
+
+These are readings of a live testnet, which governance can change.
 
 ## Not verified
 
@@ -159,14 +230,15 @@ render (`render_gas_test.gno` probes).
   step was measured there under the inert policy: sim 10.1M, commit 4.5M, hub
   34.4M, each room 22.3M, tavern 25.0M gas, all under the roughly 100M
   cap the design notes give; a calibration against three real Onyx enables put
-  Onyx about 0.4M higher.
-- **Upload charge.** Under the inert code submission policy, governance can set
-  `inert_submission_charge`: a flat fee taken from the uploader on every addpkg
-  and kept, not refunded (off by default, capped at 1000 GNOT; `keeper.go` and
-  `params.go` in gno.land's `pkg/sdk/vm`). Whether Onyx sets it is not checked,
-  and none of the costs in this repo include it.
+  Onyx about 0.4M higher. The hub and tavern figures predate their last
+  changes (`Admin()`, the hidden-room `Commit` check, one tavern post per
+  author), which moved their gnodev addpkg by +0.6M and -1.2M.
 - **Adena.** The sign-in and Forge publish flows were built against Adena's
   source API and tested with a local signer, not with the Adena extension and a
-  real wallet.
+  real wallet. Sign-out's revoke message copies the shape of the session-create
+  one and was not checked against Adena's source: a revoke signed by the
+  player's own key works on gnodev (`npm run e2e:chain`), but whether Adena
+  accepts `/auth.m_revoke_session` is unknown. If it does not, sign-out still
+  forgets the key and says it stays valid until it expires.
 - **Audio.** The sound and music files pass loudness checks; nobody has
   listened to them in the game yet.

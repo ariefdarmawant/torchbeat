@@ -10,7 +10,7 @@ close 2026-12-18 01:00 UTC. Toolchain pinned to v1.8.0-rc.1, the version the Ony
 published from a player's own realm, and the map grows wherever people build. You explore it by clearing rooms:
 a room opens to you once you have cleared a room next to it.
 
-Playing is a smooth real-time crawler on a beat (160 ms, a 16th note at 94 BPM): hold a direction and the hero glides
+Playing is a smooth real-time crawler on a beat (159.57 ms, a 16th note at 94 BPM): hold a direction and the hero glides
 tile to tile, spikes rise on the kick drum, archers draw a line before they fire, you dash and shove a slime into a pit.
 A room takes 15 to 45 seconds. You play locally at 60 fps; when you clear a room, the chain replays your inputs beat by
 beat with the same engine, and only a replayed clear counts. Each room's best run plays back as an animation drawn by
@@ -178,10 +178,12 @@ All text shown comes from the hub's validated, escaped fields; room realms canno
   the player meant); holding repeats every beat; newest held direction wins; dash on Shift/Space, never auto-repeats.
   Hit-stop and shake are visual only; the music clock never stops.
 - Guest clears are kept locally; after sign-in, "Claim your N clears" submits them in order.
-- Sign-in: check Adena, network (`onyx-1`), balance (faucet button if empty), explain the session in one line, create
-  it (allow path = the hub, spend limit ~50 GNOT, 7 days). Each clear: local sim -> `Verify` via qeval -> Commit -> next
-  block -> Reveal, queued in localStorage; a VERIFIED stamp with the block height links to the room's gno.land page.
-- Dare links: `#/dare/<room>/<log>` opens a race against that run; the client checks it with `Verify` for free.
+- Sign-in: check Adena, network (`onyx-1`), balance (faucet button if empty), explain the session in one line, create it
+  (allow path = the hub, spend limit ~50 GNOT, 7 days); never for the hub admin, whose session would carry `SetHidden`
+  and `TransferAdmin`. Sign-out asks Adena to revoke it on chain; a key not revoked lives until it expires. Each clear:
+  local sim -> `Verify` via qeval -> Commit -> next block -> Reveal, queued in localStorage; a VERIFIED stamp with the
+  block height links to the room's gno.land page.
+- Dare links: `#/dare/<room>/<relic>/<log>` opens a race against that run; the client checks it with `Verify` for free.
 - Forge: paint, test-play (your clear becomes the proof and par), `CheckRoom` through qeval, export `room.gno` +
   `gnomod.toml` + the `gnokey` commands, then poll `vm/qpkgmeta_json` until gpao enables it and call `Publish`.
 
@@ -205,7 +207,9 @@ Runs are public: the author's proof is in the room's source and every reveal's l
 known route; the board keeps the first finder of each route, and stars are personal. Commit-reveal only protects a new
 route from being copied out of the mempool. Renown from unique clearers can be farmed with throwaway accounts; players
 with an `r/sys/users` name are shown by that name, everyone else by a shortened address. Bots can play a deterministic
-game. The admin can hide a room and nothing else. The full list is in `docs/threat-model.md`.
+game. The admin can hide or show a room, hand the role on, and publish in the launch ring, whose two free cells stay
+the admin's for good; nothing else. Rooms are never removed, so a funded player can squat map cells for good and no one
+can free them. The full list is in `docs/threat-model.md`.
 
 ## 15. Risks retired early, and cut order
 

@@ -138,10 +138,10 @@ about 3.5 GNOT in storage deposits (see [Gas and costs](#gas-and-costs)).
 ## Build on it
 
 Any realm can ask the hub `HasCleared(addr, roomID)`, `RoomsCleared(addr)`,
-`Renown(addr)` and `RoomCounts(roomID)`, and any client can read the world,
-boards and players as JSON through `vm/qeval`. The hub emits `RoomOpened`,
-`Clear` and `RoomHidden`. The tavern (`gno/r/tbother/tavern`) is a worked
-example from another namespace.
+`Renown(addr)`, `RoomCounts(roomID)` and `Admin()`, and any client can read the
+world, boards and players as JSON through `vm/qeval`. The hub emits
+`RoomOpened`, `Clear` and `RoomHidden`. The tavern (`gno/r/tbother/tavern`) is a
+worked example from another namespace.
 
 The read API, events, reason codes and a step-by-step tavern walkthrough are in
 [docs/build-on-torchbeat.md](docs/build-on-torchbeat.md). The commit-reveal
@@ -149,6 +149,25 @@ helper is documented in
 [gno/p/tbdev/torchbeat/commit/README.md](gno/p/tbdev/torchbeat/commit/README.md).
 
 ## Deploy your own
+
+**Before you deploy, read this.** Packages cannot change once they are on chain.
+
+- **Host the web client first, at its final URL.** `--play-url` is baked into
+  the hub's pages as the play link and cannot be changed later. Build that
+  client with the `VITE_TB_HUB` the script prints (a `--dry-run` prints the
+  same one, so you can build and host before sending anything).
+- **Keep the admin key out of browsers.** The key that deploys the hub becomes
+  its admin (`SetHidden`, `TransferAdmin`). The web client refuses to make a
+  play key for the admin, but the admin should be a key that never signs into
+  a browser at all. If you deploy with a key you also play with, move the role
+  right after the deploy:
+
+  ```sh
+  # gas not measured for this call; 20M is generous for one small write
+  gnokey maketx call -pkgpath gno.land/r/<ns>/torchbeat/v1 -func TransferAdmin \
+    -args <cold address> -gas-fee 20000ugnot -gas-wanted 20000000 \
+    -broadcast -chainid onyx-1 -remote https://rpc.onyx.testnets.gno.land:443 mykey
+  ```
 
 The source uses placeholder namespaces: `tbdev` for the game and `tbother` for
 the tavern. `tools/deploy.sh` deploys everything under yours with your own
@@ -177,7 +196,10 @@ What it does:
 
    Gas comes from a fixed table sized for the packages even with their tests
    in them (sim 160M, commit 15M, hub 220M, room 40M, tavern 45M, Publish
-   50M), 2x to 6x what the test-free build measured. With `--estimate`, every
+   50M). Against the test-free build on gnodev that is 1.5x to 1.7x for the
+   rooms, the tavern and the largest `Publish` (30.6M), 2x for the hub, 2.5x
+   for commit and 3x for sim; addpkg under the inert policy uses less. With
+   `--estimate`, every
    transaction is simulated first (`-simulate only`) and sent with the
    simulated gas x1.2, rounded up to a multiple of 1000; the table is then the
    fallback when a simulation fails.
@@ -194,7 +216,8 @@ What it does:
 The key that deploys the hub becomes its admin. gnokey asks for your key's
 password itself, once per transaction (16 in all; 32 with `--estimate`, since
 gnokey signs each simulation too); the script never reads key material. Fees
-are gas_wanted / 1000 ugnot, rounded up. If a step fails or a wait times out,
+are gas_wanted / 1000 ugnot, rounded up (Onyx's gas price, checked
+2026-11-26). If a step fails or a wait times out,
 run the same command again: live packages (checked file by file against the
 build) and rooms already on the map are skipped. A package that is live with
 different files stops the run, since packages cannot change; pick a new `--ns`.
@@ -256,20 +279,23 @@ local enable figures.
 |---|---:|---:|---:|---:|
 | sim | 54,018,782 | 47,689,976 | 10,137,653 | 24,128 bytes |
 | commit | 6,064,671 | 4,359,663 | 4,472,047 | 5,086 bytes |
-| hub | 107,688,000 | 77,434,187 | 34,394,729 | 101,030 bytes |
+| hub | 108,266,528 | 77,434,187 | 34,394,729 | 101,735 bytes |
 | each room | 26.0M to 26.4M | 6.2M to 6.6M | 22.3M | 12,320 to 12,628 bytes |
-| tavern | 28,545,889 | 6,077,671 | 24,959,144 | 33,763 bytes |
+| tavern | 27,311,447 | 6,077,671 | 24,959,144 | 7,608 bytes |
 
-Every enable is well under the cap the design notes give for Onyx's approver
-(about 100M). `Publish`, cellar to bridge, used 17,910,873 to 30,553,499 gas
-and stored 18,747 to 22,754 bytes.
+The inert columns for the hub and the tavern were measured before their last
+changes (the hub's `Admin()` and hidden-room `Commit` check, the tavern's one
+post per author); on gnodev those changes moved the hub's addpkg by +0.6M and
+the tavern's by -1.2M. Every enable is well under the cap the design notes give
+for Onyx's approver (about 100M). `Publish`, cellar to bridge, used 17,917,369
+to 30,559,995 gas and stored 18,747 to 22,754 bytes.
 
 Storage locks 100 ugnot per byte (on gnodev, 24,128 bytes cost 2,412,800
-ugnot). A full deploy stores 371,071 bytes, about 37.1 GNOT in deposits, plus
+ugnot). A full deploy stores 345,621 bytes, about 34.6 GNOT in deposits, plus
 fees of 0.98 GNOT from the gas table (0.59 GNOT with `--estimate` on gnodev's
 figures, less under the inert policy, where addpkg costs less). Of the
-deposits, the tavern's key pays about 3.4 GNOT. A chain that charges per upload
-adds that charge 10 times (see
+deposits, the tavern's key pays about 0.8 GNOT. Onyx takes no per-upload charge
+today; a chain that did would add it 10 times (see
 [What has been checked](#what-has-been-checked)).
 
 **A Forge room** at the editor's limits (20x14, 16 monsters, a 240-beat proof):
@@ -282,11 +308,17 @@ The short version: runs are public and the game is deterministic, so known
 routes can be copied and bots can play; the chain only promises that every
 counted clear really clears the room. Commit-reveal stops a new route being
 copied out of the mempool, and the board keeps the first finder of each route.
-Renown can be farmed with throwaway accounts. The admin can hide a room and
-nothing else. Clears and rooms lock storage deposits.
+Renown can be farmed with throwaway accounts. The admin can hide or show a
+room, hand the role on, and publish in the launch ring, whose two free cells
+stay the admin's for good; nothing else. Rooms are never removed, so a funded
+player can take map cells for good (about 3.1 to 3.5 GNOT of deposit each) and
+nobody, the admin included, can free them. Two devices saving for one account
+at once can replace each other's pending commit. Clears and rooms lock storage
+deposits.
 
 [docs/threat-model.md](docs/threat-model.md) has the full list, including
-expired commits, unpaged reads, sessions and the namespace check.
+cell squatting, expired commits, unpaged reads, sessions and the namespace
+check.
 
 ## What has been checked
 
@@ -304,16 +336,21 @@ On a local gnodev v1.8.0-rc.1 node:
   deployed and published) and `npm run e2e:chain` (session-signed Commit and
   Reveal).
 
+On Onyx, by read-only queries on 2026-11-26 (nothing deployed):
+
+- `r/sys/names` enforces namespaces: it refused a foreign address;
+- `code_submission_policy` is `inert` and `inert_submission_charge` is empty,
+  so there is no per-upload charge (governance can set one: a flat fee kept
+  from the uploader on every addpkg, capped at 1000 GNOT; `keeper.go` and
+  `params.go` in gno.land's `pkg/sdk/vm`);
+- block `MaxGas` is 3B gas and the gas price 1 ugnot per 1000 gas.
+
 Not checked yet:
 
 - a deploy to Onyx, including the approver enabling the packages (the enable
   gas above was measured locally, not on Onyx);
-- Onyx's per-upload charge: under the inert code submission policy, governance
-  can set `inert_submission_charge`, a flat fee taken from the uploader on every
-  addpkg and not refunded (off by default, capped at 1000 GNOT; `keeper.go` and
-  `params.go` in gno.land's `pkg/sdk/vm`). The costs above leave it out; a full
-  deploy is 10 uploads and a Forge room 1;
-- Adena with a real wallet (sign-in and the Forge's `Publish`);
+- Adena with a real wallet (sign-in, the play key revoke at sign-out, and the
+  Forge's `Publish`);
 - the audio, by ear.
 
 ## FAQ

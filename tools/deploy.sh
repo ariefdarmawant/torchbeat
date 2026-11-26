@@ -10,6 +10,13 @@
 # modified. Run it again after a failure or a timeout: live packages and rooms
 # already on the map are skipped.
 #
+# Before you run it: host the web client at its final URL and pass that URL
+# as --play-url. The hub's play link is baked in and packages cannot change.
+# Build that client with the VITE_TB_HUB a --dry-run prints (the same one the
+# real run prints at the end). The key that
+# deploys the hub becomes its admin: use one that never signs into a browser,
+# or hand the role to such a key with TransferAdmin right after the deploy.
+#
 # gnokey asks for your key's password itself, once per transaction (16 in all;
 # 32 with --estimate, which simulates each one first); this script never
 # reads, stores or prints key material.
@@ -32,10 +39,13 @@ SRC_PKGS="$SRC_PKGS r/tbother/tavern"
 # gas_wanted per transaction; the fee is gas_wanted/1000 ugnot (Onyx's minimum
 # gas price; Gno charges the whole fee). The table covers the packages even
 # with their test files in them (measured on gno's test chain under the inert
-# and plain code submission policies), 2x to 6x what the test-free build
-# uses. With --estimate, each transaction is first simulated (gnokey maketx
-# ... -simulate only) and sent with the simulated gas x1.2, rounded up to a
-# multiple of 1000; the table is then the fallback when a simulation fails.
+# and plain code submission policies). Against what the test-free build used
+# on gnodev that is 1.5x to 1.7x for the rooms, the tavern and the largest
+# Publish (30.6M), 2x for the hub, 2.5x for commit and 3x for sim; under the
+# inert policy addpkg uses less, so the margin is wider. With --estimate,
+# each transaction is first simulated (gnokey maketx ... -simulate only) and
+# sent with the simulated gas x1.2, rounded up to a multiple of 1000; the table
+# is then the fallback when a simulation fails.
 gas_for() {
   case "$1" in
     */torchbeat/sim) echo 160000000 ;;
