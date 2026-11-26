@@ -462,6 +462,102 @@ func TestBoardTieBreaks(t *testing.T) {
 	uassert.Equal(t, uint16(20), b[2].Beats)
 }
 
+// One slot per owner: an owner's run replaces their entry only when better
+// (beats, then damage, then height), else it is ignored. A route on the board
+// still belongs to its first finder.
+func TestRankRunOneSlotPerOwner(t *testing.T) {
+	b := []Run{
+		{Owner: alice, Beats: 14, Damage: 1, Route: 1, Height: 5},
+		{Owner: bob, Beats: 15, Damage: 0, Route: 2, Height: 5},
+	}
+	for _, c := range []struct {
+		desc string
+		run  Run
+	}{
+		{"worse", Run{Owner: alice, Beats: 16, Route: 3, Height: 6}},
+		{"same score, later", Run{Owner: alice, Beats: 14, Damage: 1, Route: 3, Height: 6}},
+		{"same run again", Run{Owner: alice, Beats: 14, Damage: 1, Route: 1, Height: 5}},
+		{"better, on another owner's route", Run{Owner: alice, Beats: 10, Route: 2, Height: 6}},
+	} {
+		nb, ok := rankRun(b, c.run)
+		uassert.False(t, ok, c.desc)
+		uassert.Equal(t, 2, len(nb), c.desc)
+		uassert.Equal(t, uint16(14), nb[0].Beats, c.desc)
+	}
+
+	// Better by damage: replaced in place, the board does not grow.
+	nb, ok := rankRun(b, Run{Owner: alice, Beats: 14, Damage: 0, Route: 3, Height: 6})
+	uassert.True(t, ok)
+	urequire.Equal(t, 2, len(nb))
+	uassert.Equal(t, alice, nb[0].Owner)
+	uassert.Equal(t, uint8(0), nb[0].Damage)
+	uassert.Equal(t, uint32(3), nb[0].Route)
+	uassert.Equal(t, bob, nb[1].Owner)
+	// The owner's own route, run better, also replaces.
+	nb, ok = rankRun(b, Run{Owner: bob, Beats: 15, Damage: 0, Route: 2, Height: 4})
+	uassert.True(t, ok)
+	uassert.Equal(t, int64(4), nb[1].Height)
+	uassert.Equal(t, 2, len(nb))
+	// Moving up past another owner.
+	nb, ok = rankRun(b, Run{Owner: bob, Beats: 12, Route: 4, Height: 6})
+	uassert.True(t, ok)
+	urequire.Equal(t, 2, len(nb))
+	uassert.Equal(t, bob, nb[0].Owner)
+	uassert.Equal(t, alice, nb[1].Owner)
+
+	// On a full board, the owner in last place improves without evicting
+	// anyone, and an owner in the middle frees their old slot.
+	full := []Run{
+		{Owner: alice, Beats: 10, Route: 1},
+		{Owner: bob, Beats: 11, Route: 2},
+		{Owner: carol, Beats: 14, Route: 3},
+	}
+	nb, ok = rankRun(full, Run{Owner: carol, Beats: 13, Route: 5})
+	uassert.True(t, ok)
+	urequire.Equal(t, 3, len(nb))
+	uassert.Equal(t, carol, nb[2].Owner)
+	uassert.Equal(t, uint16(13), nb[2].Beats)
+	nb, ok = rankRun(full, Run{Owner: bob, Beats: 9, Route: 6})
+	uassert.True(t, ok)
+	urequire.Equal(t, 3, len(nb))
+	uassert.Equal(t, bob, nb[0].Owner)
+	uassert.Equal(t, alice, nb[1].Owner)
+	uassert.Equal(t, carol, nb[2].Owner)
+	// A newcomer still needs to beat the worst entry.
+	_, ok = rankRun(full, Run{Owner: dave, Beats: 14, Route: 7})
+	uassert.False(t, ok)
+	nb, ok = rankRun(full, Run{Owner: dave, Beats: 12, Route: 7})
+	uassert.True(t, ok)
+	uassert.Equal(t, dave, nb[2].Owner)
+	// full itself is never modified.
+	uassert.Equal(t, carol, full[2].Owner)
+	uassert.Equal(t, uint16(14), full[2].Beats)
+}
+
+// Through Reveal: a player's repeat clears keep one board entry, their best.
+func TestBoardOneEntryPerOwner(cur realm, t *testing.T) {
+	world1(t)
+	clearRun(cross(cur), alice, launchA, "00"+walk(1), 0)  // 14
+	clearRun(cross(cur), alice, launchA, "0"+walk(1), 0)   // 13: replaces
+	clearRun(cross(cur), alice, launchA, "000"+walk(1), 0) // 15: ignored
+	b := boardOf(launchA)
+	urequire.Equal(t, 1, len(b))
+	uassert.Equal(t, uint16(13), b[0].Beats)
+	uassert.Equal(t, "0"+walk(1), b[0].Log)
+
+	clearRun(cross(cur), bob, launchA, "00"+walk(1), 0) // alice's old route is free again
+	clearRun(cross(cur), bob, launchA, walk(1), 0)      // 12: replaces bob's 14
+	b = boardOf(launchA)
+	urequire.Equal(t, 2, len(b))
+	uassert.Equal(t, bob, b[0].Owner)
+	uassert.Equal(t, uint16(12), b[0].Beats)
+	uassert.Equal(t, alice, b[1].Owner)
+	// alice's best, 13, is carol's route now: carol cannot take it.
+	clearRun(cross(cur), carol, launchA, "0"+walk(1), 0)
+	uassert.Equal(t, 2, len(boardOf(launchA)))
+	uassert.True(t, HasCleared(carol, launchA))
+}
+
 func TestVerifyTable(cur realm, t *testing.T) {
 	world1(t)
 	mustPublish(t, valid(admin, tunnel, -1, 0, 3))
@@ -487,7 +583,11 @@ func TestVerifyTable(cur realm, t *testing.T) {
 		{"relic 2 unowned", launchA, walk(1), 2, bob.String(), `{"ok":false,"reason":"relic","beat":0}`},
 		{"locked", cellar, walk(1), 0, bob.String(), `{"ok":false,"reason":"locked","beat":0}`},
 		{"locked anon ok", cellar, walk(1), 0, "", `{"ok":true,"beats":12,"damage":0,"stars":7,"route":"` + routeHex(simRoute(t, cellar, walk(1), 0)) + `"}`},
-		{"bad owner", launchA, walk(1), 1, "not an address", `{"ok":false,"reason":"relic","beat":0}`},
+		{"bad owner", launchA, walk(1), 1, "not an address", `{"ok":false,"reason":"owner","beat":0}`},
+		{"bad owner first", "gno.land/r/alice/nowhere", "9", 7, "g1abc", `{"ok":false,"reason":"owner","beat":0}`},
+		{"uppercase owner", launchA, walk(1), 0, strings.ToUpper(bob.String()), `{"ok":false,"reason":"owner","beat":0}`},
+		{"owner with space", launchA, walk(1), 0, bob.String() + " ", `{"ok":false,"reason":"owner","beat":0}`},
+		{"valid owner", launchA, walk(1), 0, bob.String(), `{"ok":true,"beats":12,"damage":0,"stars":7,"route":"` + route + `"}`},
 		{"unfinished", launchA, walk(2), 0, "", `{"ok":false,"reason":"run:unfinished","beat":11}`},
 		{"trailing", launchA, walk(1) + "0", 0, "", `{"ok":false,"reason":"run:trailing","beat":12}`},
 	} {

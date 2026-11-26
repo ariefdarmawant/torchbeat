@@ -9,6 +9,7 @@ import (
 	"gno.land/p/nt/uassert/v0"
 	"gno.land/p/nt/urequire/v0"
 	"gno.land/p/tbdev/torchbeat/sim"
+	"gno.land/r/sys/users"
 )
 
 const svgPrefix = "data:image/svg+xml;charset=utf-8,"
@@ -436,4 +437,50 @@ func TestPlayerPage(cur realm, t *testing.T) {
 	uassert.True(t, strings.Contains(Render("player/"+alice.String()), "**1** renown"))
 	nobody := Render("player/" + testutils.TestAddress("nobody").String())
 	uassert.True(t, strings.Contains(nobody, "No clears yet"), nobody)
+}
+
+// erin is the one test address with an r/sys/users name. Registering cannot
+// be undone, so no other test renders erin.
+var erin = testutils.TestAddress("erin")
+
+const erinHall = "gno.land/r/erin/hall"
+
+// registerErin names erin "erin_b" (the users init realm is a controller on
+// the dev chain). It is a crossing function: SetRealm only holds in one.
+func registerErin(cur realm, t *testing.T) {
+	if users.ResolveAddress(erin) != nil {
+		return
+	}
+	testing.SetRealm(testing.NewCodeRealm("gno.land/r/sys/users/init"))
+	urequire.NoError(t, users.RegisterUser(cross(cur), "erin_b", erin))
+}
+
+// Wherever Render shows an author or a player, a registered name shows as
+// @name (escaped), still linking to the player page by address; an address
+// without a name shows shortened.
+func TestRenderUsernames(cur realm, t *testing.T) {
+	registerErin(cross(cur), t)
+	world1(t)
+	mustPublish(t, valid(erin, erinHall, 3, 0, 3)) // next to the cellar
+	erinLink := `[@erin\_b](` + hubPath + ":player/" + erin.String() + ")"
+	adminLink := "[" + shortAddr(admin.String()) + "](" + hubPath + ":player/" + admin.String() + ")"
+	clearRun(cross(cur), erin, launchA, walk(1), 0)
+
+	home := Render("")
+	uassert.True(t, strings.Contains(home, "| 1 | "+erinLink+" | 1 | 3 |"), "top explorers: "+home)
+	uassert.True(t, strings.Contains(home, " by "+erinLink+" at (3, 0)"), "newest rooms: "+home)
+	uassert.True(t, strings.Contains(home, " by "+adminLink+" at (1, 0)"), "unnamed author: "+home)
+
+	launch := Render("room/" + launchA)
+	uassert.True(t, strings.Contains(launch, "By "+adminLink+" · "), launch)
+	uassert.True(t, strings.Contains(launch, " beats by "+erinLink+".*"), "caption: "+launch)
+	uassert.True(t, strings.Contains(launch, "| 1 | "+erinLink+" | 12 | 0 | `"), "board: "+launch)
+
+	hall := Render("room/" + erinHall)
+	uassert.True(t, strings.Contains(hall, "By "+erinLink+" · "), hall)
+
+	page := Render("player/" + erin.String())
+	uassert.True(t, strings.HasPrefix(page, "# Explorer @erin\\_b\n"), page)
+	uassert.True(t, strings.Contains(page, "\n"+erin.String()+"\n"), "full address: "+page)
+	uassert.True(t, strings.HasPrefix(Render("player/"+admin.String()), "# Explorer "+shortAddr(admin.String())+"\n"))
 }

@@ -10,13 +10,22 @@ import (
 // Verify runs Reveal's checks and replay for a run without a commit and
 // without writing anything. With owner set it also checks that owner holds the
 // relic and has unlocked the room; with owner "" only the relic's range is
-// checked. It never panics and returns
+// checked. An owner that is not a valid lowercase address fails first with
+// "owner". It never panics and returns
 // {"ok":true,"beats":N,"damage":D,"stars":S,"route":"hex"}, S being the star
 // bits this run earns, or {"ok":false,"reason":"<code>","beat":N} with Reveal's
-// reason code and, for a failed run, the beat it failed on (else 0).
+// reason code (or "owner") and, for a failed run, the beat it failed on (else
+// 0).
 func Verify(roomID, log string, relic int, owner string) string {
 	var res sim.Result
-	r, why := playable(roomID, log)
+	var r *Room
+	why := ""
+	if owner != "" && (owner != strings.ToLower(owner) || !address(owner).IsValid()) {
+		why = "owner"
+	}
+	if why == "" {
+		r, why = playable(roomID, log)
+	}
 	if why == "" {
 		res, why = replay(r, owner, log, relic)
 	}

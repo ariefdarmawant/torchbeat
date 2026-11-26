@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"gno.land/p/nt/markdown/sanitize/v0"
+	"gno.land/r/sys/users"
 )
 
 const (
@@ -58,8 +59,18 @@ func roomLink(r *Room) string {
 	return "[" + mdText(r.Name) + "](" + hubPath + ":room/" + r.ID + ")"
 }
 
+// displayName is a's r/sys/users name as "@name", or the shortened address
+// when it has none (or the user was deleted). Callers escape it.
+func displayName(a string) string {
+	if u := users.ResolveAddress(address(a)); u != nil {
+		return "@" + u.Name()
+	}
+	return shortAddr(a)
+}
+
+// playerLink links a's player page by address, shown by displayName.
 func playerLink(a string) string {
-	return "[" + mdText(shortAddr(a)) + "](" + hubPath + ":player/" + a + ")"
+	return "[" + mdText(displayName(a)) + "](" + hubPath + ":player/" + a + ")"
 }
 
 // playLine is the primary Play link, plus extra links, as a paragraph.
@@ -249,7 +260,7 @@ func renderPlayer(a string) string {
 
 	var b strings.Builder
 	b.Grow(len(img) + rows.Len() + pageSlack)
-	b.WriteString("# Explorer " + mdText(shortAddr(a)) + "\n\n")
+	b.WriteString("# Explorer " + mdText(displayName(a)) + "\n\n")
 	b.WriteString(playLine(" · [World map](" + hubPath + ")"))
 	b.WriteString(mdText(a) + "\n\n")
 	b.WriteString(bold(p.Renown) + " renown · " + bold(p.Cleared) + " rooms cleared · " + bold(p.Stars) + " stars · relics: ")

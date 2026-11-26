@@ -279,31 +279,45 @@ func enterBoard(roomID string, run Run) {
 	}
 }
 
-// rankRun returns b with run inserted in rank order and cut to boardSize, and
-// true; or b and false when run's route is already on b (the first finder
-// keeps the slot) or a full board's worst entry is not worse than run.
+// rankRun returns b with run placed in rank order and cut to boardSize, and
+// true; or b and false when run does not enter. An owner holds at most one
+// slot: their run replaces their entry only when it is better, else it is
+// ignored. A route on b belongs to its first finder, so another owner's run on
+// it never enters. A newcomer to a full board must beat its worst entry. b is
+// never modified.
 func rankRun(b []Run, run Run) ([]Run, bool) {
-	for _, e := range b {
-		if e.Route == run.Route {
+	mine := -1
+	for i, e := range b {
+		if e.Owner == run.Owner {
+			mine = i
+		} else if e.Route == run.Route {
 			return b, false
 		}
 	}
-	if len(b) >= boardSize && !better(run, b[len(b)-1]) {
+	rest := b
+	if mine >= 0 {
+		if !better(run, b[mine]) {
+			return b, false
+		}
+		rest = make([]Run, 0, len(b)-1)
+		rest = append(rest, b[:mine]...)
+		rest = append(rest, b[mine+1:]...)
+	} else if len(b) >= boardSize && !better(run, b[len(b)-1]) {
 		return b, false
 	}
 	i := 0
-	for i < len(b) && !better(run, b[i]) {
+	for i < len(rest) && !better(run, rest[i]) {
 		i++
 	}
-	n := len(b) + 1
+	n := len(rest) + 1
 	if n > boardSize {
 		n = boardSize
 	}
 	nb := make([]Run, 0, n)
-	nb = append(nb, b[:i]...)
+	nb = append(nb, rest[:i]...)
 	nb = append(nb, run)
-	for j := i; j < len(b) && len(nb) < n; j++ {
-		nb = append(nb, b[j])
+	for j := i; j < len(rest) && len(nb) < n; j++ {
+		nb = append(nb, rest[j])
 	}
 	return nb, true
 }
