@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { SubmitState } from '../chain/descentq';
 import { OLD_DAY_LINE, RENEW_LINE, descentNote } from './descentnote';
 
-const st = (status: SubmitState['status'], o: Partial<SubmitState> = {}): SubmitState => ({ status, day: 20784, attempt: 2, onChain: 1, floors: 3, ...o });
+const st = (status: SubmitState['status'], o: Partial<SubmitState> = {}): SubmitState => ({ status, day: 20784, attempt: 2, id: 'run-a', onChain: 1, floors: 3, ...o });
 
 describe('descentNote', () => {
   it('stays the local line for a guest', () => {

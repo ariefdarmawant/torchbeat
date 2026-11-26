@@ -57,10 +57,15 @@ const MAX_STARTS = 3;
 const DROPPED_AFTER = 20;
 const LOG_RE = /^[0-8]{1,160}$/;
 
-/** A local attempt as it stands: its day, this browser's attempt number, and the floors cleared so far. */
+/**
+ * A local attempt as it stands: its day, this browser's attempt number (for
+ * display; two tabs can share one), its unique id, and the floors cleared so
+ * far.
+ */
 export interface LocalAttempt {
   day: number;
   attempt: number;
+  id: string;
   clears: readonly FloorClear[];
 }
 
@@ -80,6 +85,8 @@ export interface SubmitState {
   day: number | null;
   /** This browser's attempt number. */
   attempt: number | null;
+  /** The local attempt's id. */
+  id: string | null;
   /** Floors the chain has counted for it. */
   onChain: number;
   /** Floors cleared locally. */
@@ -98,8 +105,11 @@ export interface DescentChain {
 }
 
 export const BUSY = Symbol('busy');
-/** Runs fn alone across tabs, or returns BUSY at once when another holds it. */
-export type Exclusive = <T>(fn: () => Promise<T>) => Promise<T | typeof BUSY>;
+/**
+ * Runs fn alone across tabs: returns BUSY at once when another tab holds it,
+ * or with `wait`, waits once for the holder to let go.
+ */
+export type Exclusive = <T>(fn: () => Promise<T>, o?: { wait?: boolean }) => Promise<T | typeof BUSY>;
 
 type Store = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
@@ -125,10 +135,14 @@ export interface DescentSubmitterDeps {
 
 /** The job: the one local attempt being sent, and what this browser knows of its chain attempt. */
 interface Job {
-  v: 1;
+  v: 2;
   day: number;
+  /** The local attempt's id (the job's identity with the day) and its number. */
+  id: string;
   local: number;
   clears: FloorClear[];
+  /** This day's runs that started on chain and were then replaced by a better one: never taken up again. */
+  retired?: string[];
   /** The chain attempt this job owns. */
   n?: number;
   /** A Start was sent: the chain's attempt number for this day before it. */
@@ -145,6 +159,10 @@ interface Job {
 
 /** Statuses a resume() does not retry: only a new local result moves them. */
 const FINAL: SubmitStatus[] = ['stopped', 'old-day', 'not-better', 'done'];
+/** A run that ends like this while an attempt was handed over runs once more, for that attempt. */
+const RERUN: SubmitStatus[] = ['caught-up', 'done', 'not-better', 'paused'];
+/** Passes one run() may make: the first and two more for hand-overs that arrived during it. */
+const MAX_PASSES = 3;
 /** Realm refusals that mean "read the chain again after a block": a read was behind, or a tx raced ours. */
 const REREAD = new Set(['pending', 'none', 'early', 'expired', 'no attempt', 'done']);
 
@@ -177,6 +195,11 @@ function beats(a: { floors: number; beats: number; damage: number }, b: { floors
 
 const summary = (clears: readonly FloorClear[]) => ({ floors: clears.length, ...totals(clears) });
 
+/** Whether `a` is the start of `b`: the same floors with the same logs and beats. */
+function isPrefix(a: readonly FloorClear[], b: readonly FloorClear[]): boolean {
+  return a.length <= b.length && a.every((c, i) => c.log === b[i]!.log && c.beats === b[i]!.beats);
+}
+
 /**
  * How many floors of `clears` the chain attempt holds, or -1 when it is not
  * this run's prefix: same cleared floors, beats and damage, and the next
@@ -196,6 +219,7 @@ function matchedPrefix(clears: readonly FloorClear[], a: ChainAttempt): number {
 
 function checkAttempt(run: LocalAttempt): void {
   if (!Number.isInteger(run.day) || run.day < 0 || !Number.isInteger(run.attempt) || run.attempt < 1) throw new Error('descent: bad attempt');
+  if (typeof run.id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(run.id)) throw new Error('descent: bad attempt id');
   if (run.clears.length > FLOORS) throw new Error('descent: too many floors');
   run.clears.forEach((c, i) => {
     if (c.floor !== i + 1 || !LOG_RE.test(c.log) || !Number.isInteger(c.relic) || c.relic < 0 || c.relic > 2) {
@@ -212,6 +236,8 @@ export class DescentSubmitter {
   private readonly maxWaitMs: number;
   private readonly lock: Exclusive;
   private running: Promise<SubmitState> | null = null;
+  /** After a 'busy': one run that waits for the other tab to let go. */
+  private followUp: Promise<unknown> | null = null;
   /** An attempt was handed over since the current pass began. */
   private again = false;
   /** Reveals this submitter saw land: the progress the step guard watches. */
@@ -253,21 +279,43 @@ export class DescentSubmitter {
     } catch (e) {
       return Promise.reject(e);
     }
+    return this.handOver(run, false);
+  }
+
+  private handOver(run: LocalAttempt, oldDaySettled: boolean): Promise<SubmitState> {
     const job = this.load();
-    const same = job && job.day === run.day && job.local === run.attempt;
-    if (same) {
+    if (job && job.day < run.day && !FINAL.includes(job.status) && !oldDaySettled) {
+      // An earlier day's job may hold a commit that can still be revealed: let it land first.
+      return this.run().then(() => this.handOver(run, true));
+    }
+    const sameDay = !!job && job.day === run.day;
+    if (sameDay && job.id === run.id && isPrefix(job.clears, run.clears)) {
       if (run.clears.length > job.clears.length) {
         job.clears = run.clears.map((c) => ({ ...c }));
         job.status = 'submitting';
         delete job.reason;
         this.save(job);
       }
-    } else {
-      const worse = !run.clears.length || (job && job.day === run.day && !beats(summary(run.clears), summary(job.clears)));
-      if (worse) return Promise.resolve({ status: 'not-better', day: run.day, attempt: run.attempt, onChain: 0, floors: run.clears.length });
-      // A better attempt, or a later day: it replaces the job. The chain keeps what the old one counted.
-      this.save({ v: 1, day: run.day, local: run.attempt, clears: run.clears.map((c) => ({ ...c })), salts: {}, onChain: 0, status: 'submitting' });
+      return this.run();
     }
+    const notSent = (reason?: string): Promise<SubmitState> =>
+      Promise.resolve({ status: 'not-better', day: run.day, attempt: run.attempt, id: run.id, onChain: 0, floors: run.clears.length, ...(reason ? { reason } : {}) });
+    if (!run.clears.length) return notSent();
+    if (sameDay && job.retired?.includes(run.id)) return notSent('a better run replaced it');
+    if (sameDay && !beats(summary(run.clears), summary(job.clears))) return notSent();
+    // A better attempt, or a later day: it replaces the job. The chain keeps what the old one counted.
+    const retired = sameDay ? [...(job.retired ?? []), ...(job.n !== undefined || job.start ? [job.id] : [])] : [];
+    this.save({
+      v: 2,
+      day: run.day,
+      id: run.id,
+      local: run.attempt,
+      clears: run.clears.map((c) => ({ ...c })),
+      ...(retired.length ? { retired } : {}),
+      salts: {},
+      onChain: 0,
+      status: 'submitting',
+    });
     return this.run();
   }
 
@@ -290,12 +338,31 @@ export class DescentSubmitter {
   }
 
   private async passes(): Promise<SubmitState> {
-    for (;;) {
+    for (let pass = 1; ; pass++) {
       this.again = false;
       const r = await this.lock(() => this.drain());
-      if (r === BUSY) return { ...this.stateOf(this.load()), status: 'busy' };
-      if (!this.again || r.status !== 'caught-up') return r;
+      if (r === BUSY) {
+        this.afterBusy();
+        return { ...this.stateOf(this.load()), status: 'busy' };
+      }
+      if (!this.again || pass >= MAX_PASSES || !RERUN.includes(r.status)) return r;
     }
+  }
+
+  /**
+   * Another tab holds the lock and may have read the chain before this tab
+   * handed its attempt over: once it lets go, run once more (waiting on the
+   * lock, never polling it).
+   */
+  private afterBusy(): void {
+    this.followUp ??= this.lock(() => this.drain(), { wait: true })
+      .catch((e: unknown) => console.warn('torchbeat: descent submission stopped', e))
+      .finally(() => (this.followUp = null));
+  }
+
+  /** Resolves once this tab has nothing running or waiting (tests, shutdown). */
+  async idle(): Promise<void> {
+    while (this.running || this.followUp) await Promise.allSettled([this.running, this.followUp]);
   }
 
   // ----- the run -----
@@ -365,6 +432,8 @@ export class DescentSubmitter {
       this.update(job, (j) => ((j.n = a.attempt), delete j.start, (j.onChain = 0)));
     }
     const ours = job.n !== undefined && !!a && a.day === job.day && a.attempt === job.n;
+    // The chain's replay killed the hero on a floor that cleared here: never sent again.
+    if (ours && a!.ended === 'dead') return new Finish('stopped', `the chain replay ended this attempt on floor ${a!.floor}`);
     const k = ours ? matchedPrefix(job.clears, a!) : -1;
     if (k >= 0) {
       if (k !== job.onChain) {
@@ -376,9 +445,13 @@ export class DescentSubmitter {
       return null;
     }
 
+    // The chain's attempt is of a later day (a Start that landed after midnight): this run is over.
+    if (a && a.day > job.day) return new Finish('old-day');
     // No chain attempt of this run: start one, if the run still deserves it.
     await this.gate(job, false);
     if (!mayStart()) return new Finish('stopped', 'the chain attempt keeps being replaced');
+    // A Start always plays the chain's today: check the day again right before each one.
+    if ((await chain.today()) !== job.day) return new Finish('old-day');
     const before = a && a.day === job.day ? a.attempt : 0;
     this.update(job, (j) => ((j.start = { before }), delete j.n, (j.onChain = 0)));
     await this.send(job, { func: 'Start', args: [] });
@@ -426,7 +499,7 @@ export class DescentSubmitter {
    * beats the player's chain best of that day.
    */
   private async gate(job: Job, reveal: boolean): Promise<void> {
-    const id = `${job.day}:${job.local}`;
+    const id = `${job.day}:${job.id}`;
     if (this.gated === id) return;
     if (!reveal && (await this.d.chain.today()) !== job.day) throw new Finish('old-day');
     const best = await this.d.chain.dayBest(this.d.owner, job.day);
@@ -464,8 +537,16 @@ export class DescentSubmitter {
   // ----- state -----
 
   private stateOf(job: Job | null): SubmitState {
-    if (!job) return { status: 'idle', day: null, attempt: null, onChain: 0, floors: 0 };
-    return { status: job.status, day: job.day, attempt: job.local, onChain: job.onChain, floors: job.clears.length, ...(job.reason ? { reason: job.reason } : {}) };
+    if (!job) return { status: 'idle', day: null, attempt: null, id: null, onChain: 0, floors: 0 };
+    return {
+      status: job.status,
+      day: job.day,
+      attempt: job.local,
+      id: job.id,
+      onChain: job.onChain,
+      floors: job.clears.length,
+      ...(job.reason ? { reason: job.reason } : {}),
+    };
   }
 
   private finish(job: Job, status: SubmitStatus, reason?: string): SubmitState {
@@ -475,7 +556,7 @@ export class DescentSubmitter {
       else delete j.reason;
     });
     const cur = this.load();
-    const same = cur && cur.day === job.day && cur.local === job.local;
+    const same = cur && cur.day === job.day && cur.id === job.id;
     const out = same ? this.stateOf(cur) : { ...this.stateOf(job), status, ...(reason ? { reason } : {}) };
     this.emit(cur ?? job);
     return out;
@@ -488,7 +569,10 @@ export class DescentSubmitter {
   private load(): Job | null {
     try {
       const raw = this.d.storage.getItem(this.d.storageKey);
-      if (raw) return JSON.parse(raw) as Job;
+      if (raw) {
+        const j = JSON.parse(raw) as Job;
+        return j.v === 2 ? j : null; // a job from before ids: dropped (the next clear hands its run over again)
+      }
     } catch {
       // unreadable storage: memory below
     }
@@ -507,12 +591,13 @@ export class DescentSubmitter {
   /**
    * Read-modify-write of the stored job, only while it is still `job`'s
    * attempt (another tab may have handed over a better one). Keeps the longer
-   * list of clears. Updates `job` in place too. False when the job changed.
+   * list of clears when one extends the other. Updates `job` in place too.
+   * False when the job changed.
    */
   private update(job: Job, fn: (j: Job) => unknown): boolean {
     const cur = this.load();
-    if (!cur || cur.day !== job.day || cur.local !== job.local) return false;
-    if (job.clears.length > cur.clears.length) cur.clears = job.clears;
+    if (!cur || cur.day !== job.day || cur.id !== job.id) return false;
+    if (job.clears.length > cur.clears.length && isPrefix(cur.clears, job.clears)) cur.clears = job.clears;
     fn(cur);
     this.save(cur);
     Object.assign(job, structuredClone(cur));
@@ -540,7 +625,10 @@ export function exclusive(
   o: { locks?: LockManagerLike | null; now?: () => number; sleep?: (ms: number) => Promise<void>; ttlMs?: number } = {},
 ): Exclusive {
   const locks = o.locks !== undefined ? o.locks : ((globalThis.navigator as { locks?: LockManagerLike } | undefined)?.locks ?? null);
-  if (locks) return <T>(fn: () => Promise<T>) => locks.request<T | typeof BUSY>(name, { ifAvailable: true }, (lock) => (lock ? fn() : Promise.resolve(BUSY)));
+  if (locks) {
+    return <T>(fn: () => Promise<T>, w: { wait?: boolean } = {}) =>
+      locks.request<T | typeof BUSY>(name, w.wait ? {} : { ifAvailable: true }, (lock) => (lock ? fn() : Promise.resolve(BUSY)));
+  }
   if (!storage) return (fn) => fn();
   const now = o.now ?? Date.now;
   const sleep = o.sleep ?? sleepMs;
@@ -561,8 +649,13 @@ export function exclusive(
       // no storage: the lease is this tab's word only
     }
   };
-  return async (fn) => {
-    const cur = read();
+  return async (fn, w = {}) => {
+    let cur = read();
+    if (w.wait && cur && cur.id !== id && cur.until > now()) {
+      // Wait once for the holder's lease to run out (it is released sooner when the holder ends).
+      await sleep(cur.until - now() + 10);
+      cur = read();
+    }
     if (cur && cur.id !== id && cur.until > now()) return BUSY;
     write();
     await sleep(25); // two tabs writing at once: the later write wins, the other sees it here

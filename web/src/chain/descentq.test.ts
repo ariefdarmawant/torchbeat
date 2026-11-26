@@ -1,171 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { commitHash } from './commit';
-import type { ChainAttempt, ChainDayBest } from './descent';
-import { BUSY, DESCENT_EVENT, DescentSubmitter, exclusive, type DescentChain, type LocalAttempt, type SubmitState } from './descentq';
-import type { HubCall, HubSigner, Signed } from './queue';
-import { NetError, SessionError, TxError, type TxOutcome } from './rpc';
-import type { FloorClear } from '../game/descent';
-
-const ME = 'g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5';
-const DESCENT = 'gno.land/r/tbdev/torchbeat/descent';
-const DAY = 20784;
-const WINDOW = 600;
-
-function memStorage() {
-  const m = new Map<string, string>();
-  return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k), m };
-}
-
-interface Rec {
-  day: number;
-  n: number;
-  floor: number;
-  hp: number;
-  relic: number;
-  beats: number;
-  damage: number;
-  ended: '' | 'dead' | 'cleared';
-  pending: { hash: string; height: number } | null;
-}
-
-/**
- * The descent realm's Start, Commit, Reveal and Cancel for one player, after
- * descent.gno (a clear here takes log.length beats and no damage). Every tx
- * lands in its own block when waited for; each height() read is a new block.
- */
-class FakeDescent implements DescentChain {
-  h = 100;
-  day = DAY;
-  rec: Rec | null = null;
-  best: ChainDayBest | null = null;
-  /** Every call the signer was asked to make, refused or not. */
-  calls: HubCall[] = [];
-  /** Calls that reached a block, with their outcome. */
-  landed: { call: HubCall; error?: string }[] = [];
-  private pending = new Map<string, HubCall>();
-  private seq = 0;
-  /** Throws instead of signing the i-th call (1-based) when it returns an error. */
-  failSend: (call: HubCall, i: number) => Error | null = () => null;
-  failWait: (call: HubCall) => Error | null = () => null;
-  /** Called before each new block. */
-  onBlock: (h: number) => void = () => undefined;
-
-  async today() {
-    return this.day;
-  }
-  async attempt(owner: string): Promise<ChainAttempt | null> {
-    expect(owner).toBe(ME);
-    const r = this.rec;
-    if (!r) return null;
-    const floors = r.ended === 'cleared' ? 10 : r.floor - 1;
-    return { day: r.day, attempt: r.n, floor: r.floor, floors, hp: r.hp, relic: r.relic, beats: r.beats, damage: r.damage, ended: r.ended, pending: r.pending };
-  }
-  async dayBest(owner: string, day: number) {
-    expect(owner).toBe(ME);
-    return this.best && this.best.day === day ? this.best : null;
-  }
-  async height() {
-    this.block();
-    return this.h;
-  }
-  private block() {
-    this.h++;
-    this.onBlock(this.h);
-  }
-
-  /** The realm's panic for a call at height h, or '' (descent.gno). */
-  async check(call: HubCall, h: number): Promise<string> {
-    const r = this.rec;
-    switch (call.func) {
-      case 'Start':
-      case 'Cancel':
-        return '';
-      case 'Commit':
-        if (!r) return 'no attempt';
-        if (r.ended) return 'done';
-        if (r.day !== this.day) return 'old day';
-        if (r.pending && h <= r.pending.height + WINDOW) return 'pending';
-        return '';
-      case 'Reveal': {
-        if (!r) return 'no attempt';
-        if (r.ended) return 'done';
-        const [log, salt] = call.args as [string, string];
-        if (!r.pending) return 'none';
-        if (h <= r.pending.height) return 'early';
-        if (h > r.pending.height + WINDOW) return 'expired';
-        const got = await commitHash(ME, `descent:${r.day}:${r.floor}:${r.n}`, r.relic, log, salt);
-        return got === r.pending.hash ? '' : 'mismatch';
-      }
-      default:
-        return `unknown ${call.func}`;
-    }
-  }
-
-  apply(call: HubCall, h: number) {
-    const r = this.rec;
-    if (call.func === 'Start') {
-      const n = r && r.day === this.day && r.n > 0 ? r.n + 1 : 1;
-      this.rec = { day: this.day, n, floor: 1, hp: 3, relic: 0, beats: 0, damage: 0, ended: '', pending: null };
-    } else if (call.func === 'Cancel') {
-      if (r) r.pending = null;
-    } else if (call.func === 'Commit') {
-      r!.pending = { hash: call.args[0]!, height: h };
-    } else if (call.func === 'Reveal') {
-      r!.pending = null;
-      r!.beats += call.args[0]!.length;
-      if (r!.floor === 10) r!.ended = 'cleared';
-      else r!.floor++;
-      const floors = r!.ended === 'cleared' ? 10 : r!.floor - 1;
-      const b = this.best;
-      if (!b || b.day !== r!.day || floors > b.floors || (floors === b.floors && r!.beats < b.beats)) {
-        this.best = { day: r!.day, floors, beats: r!.beats, damage: r!.damage, height: h };
-      }
-    }
-  }
-
-  signer(): HubSigner {
-    return {
-      mode: 'session',
-      master: ME,
-      send: async (call: HubCall, onSigned?: (s: Signed) => void) => {
-        this.calls.push(call);
-        expect(call.pkg).toBe(DESCENT);
-        const err = this.failSend(call, this.calls.length);
-        if (err) throw err;
-        const code = await this.check(call, this.h + 1); // simulation: a panic costs nothing
-        if (code) throw new TxError(code, true);
-        const hash = `tx${++this.seq}`;
-        onSigned?.({ hash, raw: 'raw' });
-        this.pending.set(hash, call);
-        return { hash };
-      },
-    };
-  }
-
-  async waitTx(hash: string): Promise<TxOutcome> {
-    const call = this.pending.get(hash);
-    if (!call) throw new NetError(`tx ${hash} not included in time`);
-    const err = this.failWait(call);
-    if (err) throw err;
-    this.pending.delete(hash);
-    this.block();
-    const code = await this.check(call, this.h);
-    this.landed.push({ call, ...(code ? { error: code } : {}) });
-    if (code) return { height: this.h, error: new TxError(code, true) };
-    this.apply(call, this.h);
-    return { height: this.h };
-  }
-
-  /** What landed, as "Start", "Commit", "Reveal:<floor>"... (floors told apart by log length). */
-  story(): string[] {
-    return this.landed.filter((l) => !l.error).map((l) => (l.call.func === 'Reveal' ? `Reveal:${l.call.args[0]!.length - 10}` : l.call.func));
-  }
-}
-
-/** Floor f's clear: 10 + f beats, no damage, from 3 HP and no relic. */
-const clear = (f: number): FloorClear => ({ floor: f, relic: 0, hp: 3, beats: 10 + f, damage: 0, log: '2'.repeat(10 + f) });
-const run = (floors: number, attempt = 1, day = DAY): LocalAttempt => ({ day, attempt, clears: Array.from({ length: floors }, (_, i) => clear(i + 1)) });
-const floorsRevealed = (story: string[]) => story.filter((s) => s.startsWith('Reveal'));
+import { BUSY, DESCENT_EVENT, DescentSubmitter, exclusive, type SubmitState } from './descentq';
+import type { HubSigner } from './queue';
+import { NetError, SessionError, TxError } from './rpc';
+import { DAY, DESCENT, FakeDescent, ME, WINDOW, clear, floorsRevealed, memStorage, run } from '../test/fakedescent';
 
 function submitter(fake: FakeDescent, o: { storage?: ReturnType<typeof memStorage>; signer?: HubSigner | null; lock?: ReturnType<typeof exclusive>; events?: EventTarget } = {}) {
   const storage = o.storage ?? memStorage();
@@ -438,27 +275,127 @@ describe('DescentSubmitter', () => {
     expect(await s.resume()).toMatchObject({ status: 'caught-up', onChain: 1 });
   });
 
+  describe('fix round 1', () => {
+    it('two tabs with the same attempt number keep their runs apart: one Start per real run, never alternating (I2)', async () => {
+      const fake = new FakeDescent();
+      const storage = memStorage();
+      const A = submitter(fake, { storage }).s;
+      const B = submitter(fake, { storage }).s;
+      // Both tabs were opened before either run, so both call their run attempt 4; tab B is 2 beats slower a floor.
+      const slow = (f: number) => ({ ...clear(f), beats: 12 + f, log: '3'.repeat(12 + f) });
+      const a = (n: number) => run(n, 4, DAY, 'tab-a');
+      const b = (n: number) => run(n, 4, DAY, 'tab-b', slow);
+      await A.submitAttempt(a(1));
+      expect(await B.submitAttempt(b(1))).toMatchObject({ status: 'not-better' }); // as many floors, slower
+      await B.submitAttempt(b(2)); // B is ahead by a floor: its run replaces A's
+      expect(await A.submitAttempt(a(2))).toMatchObject({ status: 'not-better' }); // A's run was replaced: it stays local
+      expect(await A.submitAttempt(a(3))).toMatchObject({ status: 'not-better' });
+      expect(await B.submitAttempt(b(3))).toMatchObject({ status: 'caught-up', onChain: 3 });
+      expect(fake.story().filter((x) => x === 'Start')).toHaveLength(2);
+      expect(fake.calls.filter((c) => c.func === 'Cancel')).toEqual([]);
+      // The chain attempt holds B's run alone: its three floors, each revealed once.
+      expect(fake.rec).toMatchObject({ n: 2, floor: 4, beats: 13 + 14 + 15 });
+      expect(fake.landed.filter((l) => l.call.func === 'Reveal' && l.call.args[0]!.startsWith('3')).map((l) => l.call.args[0]!.length)).toEqual([13, 14, 15]);
+    });
+
+    it("a new day's run first lets the old day's pending reveal land, then starts (M1)", async () => {
+      const fake = new FakeDescent();
+      const storage = memStorage();
+      // Start, Commit 1, Reveal 1, Commit 2 land; Reveal 2 finds the key paused.
+      fake.failSend = (_c, i) => (i === 5 ? new SessionError('pause') : null);
+      await submitter(fake, { storage }).s.submitAttempt(run(2));
+      expect(fake.rec?.pending).not.toBeNull();
+      fake.failSend = () => null;
+      fake.day = DAY + 1;
+      const out = await submitter(fake, { storage }).s.submitAttempt(run(1, 1, DAY + 1));
+      expect(out).toMatchObject({ status: 'caught-up', day: DAY + 1, onChain: 1 });
+      const tail = fake.landed.slice(-4).map((l) => (l.error ? `!${l.error}` : l.call.func === 'Reveal' ? `Reveal${l.call.args[0]!.length}` : l.call.func));
+      expect(tail).toEqual(['Reveal12', 'Start', 'Commit', 'Reveal11']);
+    });
+
+    it('stops for good when the chain replay kills a floor that cleared locally (M2)', async () => {
+      const fake = new FakeDescent();
+      fake.deadLogs.add(clear(2).log);
+      const { s } = submitter(fake);
+      const out = await s.submitAttempt(run(3));
+      expect(out.status).toBe('stopped');
+      expect(out.reason).toBe('the chain replay ended this attempt on floor 2');
+      expect(await s.resume()).toMatchObject({ status: 'stopped' });
+      expect(await s.submitAttempt(run(3))).toMatchObject({ status: 'stopped' });
+      expect(fake.calls.map((c) => c.func)).toEqual(['Start', 'Commit', 'Reveal', 'Commit', 'Reveal']);
+    });
+
+    it('a Start that lands after midnight ends the run as old-day, never starting again (M3)', async () => {
+      const fake = new FakeDescent();
+      fake.onBlock = () => {
+        if (!fake.rec && fake.calls.at(-1)?.func === 'Start') fake.day = DAY + 1;
+      };
+      const { s } = submitter(fake);
+      expect(await s.submitAttempt(run(2))).toMatchObject({ status: 'old-day' });
+      expect(fake.calls.map((c) => c.func)).toEqual(['Start']);
+    });
+
+    it('re-runs once for a better attempt handed over while a run ends not-better (M4)', async () => {
+      const fake = new FakeDescent();
+      fake.best = { day: DAY, floors: 2, beats: 23, damage: 0, height: 5 };
+      const { s } = submitter(fake);
+      let later: Promise<SubmitState> | null = null;
+      const best = fake.dayBest.bind(fake);
+      fake.dayBest = async (o, d) => {
+        const r = await best(o, d);
+        later ??= s.submitAttempt(run(3, 2));
+        return r;
+      };
+      await s.submitAttempt(run(2)); // ties the chain best: not sent
+      expect(await later!).toMatchObject({ status: 'caught-up', attempt: 2, onChain: 3 });
+    });
+
+    it('a tab that found the lock busy checks once more after the holder lets go (M4)', async () => {
+      const fake = new FakeDescent();
+      const storage = memStorage();
+      const locks = fakeLocks();
+      const A = submitter(fake, { storage, lock: exclusive('torchbeat-descent:z', storage, { locks }) }).s;
+      const B = submitter(fake, { storage, lock: exclusive('torchbeat-descent:z', storage, { locks }) }).s;
+      let fromB: Promise<SubmitState> | null = null;
+      const read = fake.attempt.bind(fake);
+      fake.attempt = async (o) => {
+        const r = await read(o);
+        // Tab B hands over a better run just as tab A reads the chain for the last time.
+        if (!fromB && r?.floors === 2) fromB = B.submitAttempt(run(3, 7, DAY, 'tab-b'));
+        return r;
+      };
+      await A.submitAttempt(run(2, 1, DAY, 'tab-a'));
+      expect(await fromB!).toMatchObject({ status: 'busy' });
+      await B.idle();
+      expect(B.state()).toMatchObject({ status: 'caught-up', attempt: 7, onChain: 3 });
+      expect(fake.story().filter((x) => x === 'Start')).toHaveLength(2);
+    });
+  });
+
   it('refuses an attempt that is not a run of cleared floors 1..n', async () => {
     const { s } = submitter(new FakeDescent());
-    await expect(s.submitAttempt({ day: DAY, attempt: 1, clears: [clear(2)] })).rejects.toThrow();
-    await expect(s.submitAttempt({ day: DAY, attempt: 1, clears: [{ ...clear(1), log: '29' }] })).rejects.toThrow();
+    await expect(s.submitAttempt({ day: DAY, attempt: 1, id: 'x', clears: [clear(2)] })).rejects.toThrow();
+    await expect(s.submitAttempt({ day: DAY, attempt: 1, id: 'x', clears: [{ ...clear(1), log: '29' }] })).rejects.toThrow();
+    await expect(s.submitAttempt({ day: DAY, attempt: 1, id: 'bad id!', clears: [clear(1)] })).rejects.toThrow(/id/);
   });
 });
 
-/** navigator.locks with ifAvailable, enough for exclusive(). */
+/** navigator.locks with ifAvailable and waiting requests, enough for exclusive(). */
 function fakeLocks() {
   const held = new Set<string>();
+  const waiters = new Map<string, (() => void)[]>();
   return {
     async request<T>(name: string, opts: { ifAvailable?: boolean }, cb: (lock: object | null) => Promise<T>): Promise<T> {
       if (held.has(name)) {
-        expect(opts.ifAvailable).toBe(true);
-        return cb(null);
+        if (opts.ifAvailable) return cb(null);
+        await new Promise<void>((r) => (waiters.get(name) ?? waiters.set(name, []).get(name)!).push(r));
       }
       held.add(name);
       try {
         return await cb({ name });
       } finally {
         held.delete(name);
+        waiters.get(name)?.shift()?.();
       }
     },
   };

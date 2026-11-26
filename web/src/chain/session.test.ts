@@ -349,6 +349,47 @@ describe('createSessionWithAdena', () => {
     expect(store.get(MASTER)).toMatchObject({ status: 'active', address: created });
   });
 
+  it('revokes the play key it replaces in the same approval, when the chain still has it (M6)', async () => {
+    const old = await newSessionKey();
+    const store = new SessionStore(memStorage(), cfg.chainId);
+    const oldRec = { master: MASTER, address: old.address, privateKey: Buffer.from(old.privateKey).toString('hex'), expiresAt: nowS() + 3600, status: 'active' as const };
+    store.put(oldRec);
+    const { adena, requests } = fakeAdena({ code: 0, status: 'success', type: 'TRANSACTION_SUCCESS', message: '', data: { hash: 'ab'.repeat(32) } });
+    const { rpc } = fakeNode();
+    const live = new Set([old.address]);
+    rpc.session = async (_m, a) =>
+      live.has(a) || a === store.get(MASTER)?.address
+        ? { address: a, master: MASTER, accountNumber: '1', sequence: '0', hasPubKey: true, expiresAt: nowS() + 60, spendLimit: SESSION_SPEND_LIMIT, spendUsed: '', spendPeriod: 0, allowPaths: [] }
+        : null;
+    await createSessionWithAdena(adena, rpc, cfg, MASTER, store, { pollMs: 1, timeoutMs: 1000 });
+    const msgs = requests[0]!.messages;
+    expect(msgs.map((m) => m.type)).toEqual(['/auth.m_create_session', '/auth.m_revoke_session']);
+    const revoked = (msgs[1]!.value as { session_key: { value: string } }).session_key.value;
+    expect(PubKeySecp256k1.decode(base64ToBytes(revoked)).key).toEqual(old.publicKey);
+
+    // A key the chain no longer has (expired, revoked) is not named: revoking it would fail the whole tx.
+    const dead = await newSessionKey();
+    const store2 = new SessionStore(memStorage(), cfg.chainId);
+    store2.put({ ...oldRec, address: dead.address, privateKey: Buffer.from(dead.privateKey).toString('hex') });
+    rpc.session = async (_m, a) =>
+      a !== dead.address && a === store2.get(MASTER)?.address
+        ? { address: a, master: MASTER, accountNumber: '1', sequence: '0', hasPubKey: true, expiresAt: nowS() + 60, spendLimit: SESSION_SPEND_LIMIT, spendUsed: '', spendPeriod: 0, allowPaths: [] }
+        : null;
+    await createSessionWithAdena(adena, rpc, cfg, MASTER, store2, { pollMs: 1, timeoutMs: 1000 });
+    expect(requests[1]!.messages.map((m) => m.type)).toEqual(['/auth.m_create_session']);
+  });
+
+  it('keeps the old play key when the new one is declined', async () => {
+    const old = await newSessionKey();
+    const store = new SessionStore(memStorage(), cfg.chainId);
+    const oldRec = { master: MASTER, address: old.address, privateKey: Buffer.from(old.privateKey).toString('hex'), expiresAt: nowS() + 3600, status: 'active' as const };
+    store.put(oldRec);
+    const { adena } = fakeAdena({ code: 4000, status: 'failure', type: 'TRANSACTION_REJECTED', message: 'rejected' });
+    const { rpc } = fakeNode({ sessions: [{ address: old.address }] });
+    await expect(createSessionWithAdena(adena, rpc, cfg, MASTER, store)).rejects.toMatchObject({ name: 'WalletError' });
+    expect(store.get(MASTER)).toEqual(oldRec);
+  });
+
   it('refuses to make a play key for the hub admin, before any key is made or Adena is asked', async () => {
     const { adena, requests } = fakeAdena({ code: 0, status: 'success', type: 'TRANSACTION_SUCCESS', message: '', data: { hash: 'ab'.repeat(32) } });
     const mem = memStorage();

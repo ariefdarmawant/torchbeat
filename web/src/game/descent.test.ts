@@ -314,6 +314,28 @@ describe('DescentStore and localBest', () => {
     expect(floorGhost(store, dayD, 3, chain(20))).toMatchObject({ source: 'chain', beats: 20 });
   });
 
+  it('numbers attempts from storage, so two tabs opened together never share a number, and gives every run its own id', () => {
+    const mem = memStore();
+    const tabA = new DescentStore(mem);
+    const tabB = new DescentStore(mem); // loaded before either tab started a run
+    const a = new DescentRun(dayD, tabA.nextAttempt(dayD), RULES);
+    const b = new DescentRun(dayD, tabB.nextAttempt(dayD), RULES);
+    expect([a.attempt, b.attempt]).toEqual([1, 2]);
+    expect(a.id).toMatch(/^[0-9a-f]{16}$/);
+    expect(a.id).not.toBe(b.id);
+  });
+
+  it('keeps the best run of the day with its floors, to hand over after sign-in', () => {
+    const mem = memStore();
+    const store = new DescentStore(mem);
+    expect(store.bestRun(dayD)).toBeNull();
+    const r1 = recorded(store, dayD, [[10, 0], [12, 1]], 100);
+    recorded(store, dayD, [[9, 0]], 200); // fewer floors: not the best
+    const best = new DescentStore(mem).bestRun(dayD)!;
+    expect(best).toEqual({ day: dayD, attempt: r1.attempt, id: r1.id, clears: r1.clears });
+    expect(best.clears.map((c) => c.log)).toEqual(['2'.repeat(10), '2'.repeat(12)]);
+  });
+
   it('keeps only the last 7 days, counted from today', () => {
     const mem = memStore();
     let now = dayD * 86_400_000;

@@ -795,21 +795,26 @@ export class Shell {
   private sendDescent(s: DescentSession): void {
     const a = this.account;
     if (!a?.canSign || this.needsSignin) return;
-    const { day, attempt, clears } = s.run;
-    const p = a.submitDescent({ day, attempt, clears });
+    const { day, attempt, id, clears } = s.run;
+    const p = a.submitDescent({ day, attempt, id, clears });
     if (!p) return;
     const prev = this.descentSubmit;
-    this.descentSubmit = { status: 'submitting', day, attempt, onChain: prev?.attempt === attempt ? prev.onChain : 0, floors: clears.length };
+    this.descentSubmit = { status: 'submitting', day, attempt, id, onChain: prev?.id === id ? prev.onChain : 0, floors: clears.length };
     p.then(
-      (st) => this.onDescentState({ ...st, day, attempt, ...(st.attempt === attempt ? {} : { onChain: 0, floors: clears.length }) }),
+      (st) => this.onDescentState({ ...st, day, attempt, id, ...(st.id === id ? {} : { onChain: 0, floors: clears.length }) }),
       (e: unknown) => console.warn('torchbeat: descent not sent', e),
     );
+  }
+
+  /** After sign-in or a new play key: today's best run played signed out, if it beats the chain best. */
+  private handOverDescent(): void {
+    void this.account?.handOverLocal(this.descents.bestRun(todayUTC()));
   }
 
   /** The submitter moved: if it is about the attempt in play, its card line follows. */
   private onDescentState(st: SubmitState): void {
     const run = this.descent?.run;
-    if (!run || st.day !== run.day || st.attempt !== run.attempt) return;
+    if (!run || st.day !== run.day || st.id !== run.id) return;
     this.descentSubmit = st;
     if ($('#clear').dataset.mode === 'descent') this.renderDescentNote();
   }
@@ -1081,6 +1086,7 @@ export class Shell {
     await this.refreshPlayer();
     void this.account.drain();
     void this.account.resumeDescent();
+    this.handOverDescent();
   }
 
   private updateChips(): void {
@@ -1250,6 +1256,7 @@ export class Shell {
       this.renderTray();
       void this.account.drain();
       void this.account.resumeDescent();
+      this.handOverDescent();
       if ($('#clear').dataset.mode === 'descent') this.renderDescentNote();
     } else {
       await this.refreshFacts();

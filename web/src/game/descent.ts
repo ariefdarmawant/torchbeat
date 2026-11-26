@@ -97,6 +97,11 @@ export function betterSummary(a: DescentSummary, b: DescentSummary): boolean {
 
 const LOG_RE = /^[0-8]+$/;
 
+/** 8 random bytes as 16 hex chars: a run's id, unique across tabs (attempt numbers are not guaranteed to be). */
+export function newRunId(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 /** One attempt at a day's descent: floor 1, full HP (3), no relic. */
 export class DescentRun {
   /** The floor to play next (stays on the last floor once the descent is cleared). */
@@ -123,6 +128,8 @@ export class DescentRun {
     readonly day: number,
     readonly attempt: number,
     readonly rules: DescentRules,
+    /** Unique per run: what the chain submitter knows it by. */
+    readonly id: string = newRunId(),
   ) {}
 
   /** Floors cleared. */
@@ -208,10 +215,20 @@ export interface FloorBest {
   at: number;
 }
 
+/** A run's floors as kept for sending later: its id and the clears. */
+export interface StoredRun {
+  day: number;
+  attempt: number;
+  id: string;
+  clears: FloorClear[];
+}
+
 interface DayData {
   /** Attempts started. */
   a: number;
   b?: DescentSummary;
+  /** The best attempt's id and floors (b's run), so it can be sent after sign-in. */
+  r?: { id: string; clears: FloorClear[] };
   /** Floor bests by floor number. */
   f: Record<string, FloorBest>;
 }
@@ -237,6 +254,23 @@ function readFloor(v: unknown): FloorBest | undefined {
   return { beats: f.beats, damage: f.damage, log: f.log, relic: f.relic, hp: f.hp, at: f.at };
 }
 
+/** The best attempt's stored floors, if they add up to its summary. */
+function readRun(v: unknown, b: DescentSummary): DayData['r'] {
+  const r = v as { id?: unknown; clears?: unknown } | null;
+  if (!r || typeof r.id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(r.id) || !Array.isArray(r.clears)) return undefined;
+  const clears: FloorClear[] = [];
+  for (const [i, c] of (r.clears as Partial<FloorClear>[]).entries()) {
+    if (!c || c.floor !== i + 1 || typeof c.log !== 'string' || !LOG_RE.test(c.log) || !isCount(c.beats) || !isCount(c.damage) || !isCount(c.relic, 2) || !isCount(c.hp, 4)) {
+      return undefined;
+    }
+    clears.push({ floor: c.floor, relic: c.relic, hp: c.hp, beats: c.beats, damage: c.damage, log: c.log });
+  }
+  const beats = clears.reduce((t, c) => t + c.beats, 0);
+  const damage = clears.reduce((t, c) => t + c.damage, 0);
+  if (clears.length !== b.floors || beats !== b.beats || damage !== b.damage) return undefined;
+  return { id: r.id, clears };
+}
+
 /** Parses the stored JSON, dropping anything malformed (storage is user-editable). */
 function load(store: Store | null): Saved {
   let raw: unknown;
@@ -251,7 +285,7 @@ function load(store: Store | null): Saved {
   for (const [k, v] of Object.entries(src as Record<string, unknown>)) {
     const day = Number(k);
     if (!isCount(day) || !v || typeof v !== 'object') continue;
-    const d = v as { a?: unknown; b?: unknown; f?: unknown };
+    const d = v as { a?: unknown; b?: unknown; f?: unknown; r?: unknown };
     const f: Record<string, FloorBest> = {};
     if (d.f && typeof d.f === 'object') {
       for (const [n, fv] of Object.entries(d.f as Record<string, unknown>)) {
@@ -259,7 +293,10 @@ function load(store: Store | null): Saved {
         if (fb && isCount(Number(n), 99)) f[n] = fb;
       }
     }
-    days[k] = { a: isCount(d.a) ? d.a : 0, b: readSummary(day, d.b), f };
+    const b = readSummary(day, d.b);
+    days[k] = { a: isCount(d.a) ? d.a : 0, b, f };
+    const r = b ? readRun(d.r, b) : undefined;
+    if (r) days[k].r = r;
   }
   return { days };
 }
@@ -288,16 +325,28 @@ export class DescentStore {
     this.data = load(store);
   }
 
-  /** Starts an attempt on day: its number within the day, from 1. */
+  /**
+   * Starts an attempt on day: its number within the day, from 1. Counted from
+   * storage, so a tab loaded before another tab's run does not reuse its
+   * number (two tabs starting at the same instant still can: runs are told
+   * apart by DescentRun.id).
+   */
   nextAttempt(day: number): number {
     const d = this.day(day);
-    d.a++;
+    d.a = Math.max(d.a, load(this.store).days[day]?.a ?? 0) + 1;
     this.save(day);
     return d.a;
   }
 
   best(day: number): DescentSummary | null {
     return this.data.days[day]?.b ?? null;
+  }
+
+  /** The best attempt of a day with its floors, or null (none, or kept from before floors were stored). */
+  bestRun(day: number): StoredRun | null {
+    const d = this.data.days[day];
+    if (!d?.b || !d.r) return null;
+    return { day, attempt: d.b.attempt, id: d.r.id, clears: d.r.clears.map((c) => ({ ...c })) };
   }
 
   floorBest(day: number, n: number): FloorBest | null {
@@ -313,7 +362,10 @@ export class DescentStore {
     const better = !old || c.beats < old.beats || (c.beats === old.beats && c.damage < old.damage);
     if (better) d.f[c.floor] = { beats: c.beats, damage: c.damage, log: c.log, relic: c.relic, hp: c.hp, at };
     const s = run.summary(at);
-    if (!d.b || betterSummary(s, d.b)) d.b = s;
+    if (!d.b || betterSummary(s, d.b)) {
+      d.b = s;
+      d.r = { id: run.id, clears: run.clears.map((c) => ({ ...c })) };
+    }
     this.save(run.day);
   }
 

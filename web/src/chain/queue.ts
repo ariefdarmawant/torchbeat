@@ -63,6 +63,8 @@ export interface HubSigner {
   readonly mode: SignMode;
   /** The player whose calls this signer makes (the caller the realm sees). */
   readonly master: string;
+  /** A play key's allowed paths (vm/exec:<realm>); absent for the wallet and the dev key. */
+  readonly allowPaths?: readonly string[];
   /**
    * Signs and broadcasts a realm call, resolving with the tx hash once the node
    * accepts it. A signer that holds the key calls onSigned before broadcasting.

@@ -13,8 +13,9 @@ import type { ChainConfig } from './config';
 import { QUEUE_EVENTS, SubmitQueue, hubChain, queueKey, type Clear, type HubSigner, type QueueItem, type SignMode } from './queue';
 import { Rpc } from './rpc';
 import { DescentReader } from './descent';
-import { DescentSubmitter, descentChain, descentKey, type LocalAttempt, type SubmitState } from './descentq';
-import { KeyHubSigner, SessionStore, createSessionWithAdena, sessionCovers, sessionSigner, signOut as endSession, type SignOutResult } from './session';
+import { DescentSubmitter, descentChain, descentKey, type DescentChain, type LocalAttempt, type SubmitState } from './descentq';
+import { SessionError } from './rpc';
+import { SessionStore, createSessionWithAdena, sessionCovers, sessionSigner, signOut as endSession, type SignOutResult } from './session';
 
 export { QUEUE_EVENTS };
 export type { QueueItem, SignMode, SubmitState };
@@ -36,12 +37,22 @@ export interface AccountDeps {
   /** Queue events are dispatched here. */
   events: EventTarget;
   adena?: () => AdenaApi | null;
+  /** Tests: the descent chain (default: the descent realm over rpc). */
+  descentChain?: DescentChain;
+  /** Tests: makes the new play key (default: createSessionWithAdena, one approval). */
+  makeSession?: () => Promise<HubSigner>;
 }
 
 export class Account {
   private queue: SubmitQueue | null = null;
   private descent: DescentSubmitter | null = null;
   private signer: HubSigner | null = null;
+  /** The signer as handed to the queue and the descent: it notices when the play key stops working. */
+  private guarded: HubSigner | null = null;
+  /** The play key failed with a session error (expired, revoked, out of spend, a path it lacks). */
+  private keyDead = false;
+  /** The best local run was handed over since this signer was attached. */
+  private handedOver = false;
   private readonly sessions: SessionStore;
   private readonly adena: () => AdenaApi | null;
 
@@ -93,11 +104,14 @@ export class Account {
 
   private attach(signer: HubSigner | null): void {
     this.signer = signer;
+    this.guarded = signer && this.guard(signer);
+    this.keyDead = false;
+    this.handedOver = false;
     if (!this.queue) {
       this.queue = new SubmitQueue({
         owner: this.master,
         chain: hubChain(this.d.rpc, this.d.cfg),
-        signer,
+        signer: this.guarded,
         // When the play key runs out or expires, each save asks Adena instead.
         fallback: () => (this.adena() ? new AdenaHubSigner(this.adena(), this.d.cfg, this.master) : null),
         storage: this.d.storage,
@@ -105,14 +119,14 @@ export class Account {
         events: this.d.events,
       });
     } else {
-      this.queue.setSigner(signer);
+      this.queue.setSigner(this.guarded);
     }
     const pkg = this.d.cfg.descentPath;
     if (pkg && !this.descent) {
       this.descent = new DescentSubmitter({
         owner: this.master,
         pkg,
-        chain: descentChain(this.d.rpc, new DescentReader(this.d.rpc, this.d.cfg)),
+        chain: this.d.descentChain ?? descentChain(this.d.rpc, new DescentReader(this.d.rpc, this.d.cfg)),
         signer: this.silent(),
         storage: this.d.storage,
         storageKey: descentKey(this.d.cfg, this.master),
@@ -124,21 +138,45 @@ export class Account {
     if (signer) this.remember(signer.mode);
   }
 
-  /** The signer for calls that must not open a popup: a key in the page whose play key (if any) covers this build's realms. */
+  /** Wraps a signer so a session error marks the play key dead (needsRenew) and stops the descent using it. */
+  private guard(s: HubSigner): HubSigner {
+    return {
+      mode: s.mode,
+      master: s.master,
+      allowPaths: s.allowPaths,
+      send: async (call, onSigned) => {
+        try {
+          return await s.send(call, onSigned);
+        } catch (e) {
+          if (e instanceof SessionError && this.signer === s) {
+            this.keyDead = true;
+            this.descent?.setSigner(null);
+          }
+          throw e;
+        }
+      },
+    };
+  }
+
+  /**
+   * The signer for calls that must not open a popup: a key in the page (the
+   * dev key, or a play key that covers this build's realms and has not failed
+   * with a session error).
+   */
   private silent(): HubSigner | null {
     const s = this.signer;
-    if (!(s instanceof KeyHubSigner)) return null;
-    if (s.mode === 'session' && !sessionCovers(this.d.cfg, s.allowPaths)) return null;
-    return s;
+    if (!s || s.mode === 'wallet' || this.keyDead) return null;
+    if (s.mode === 'session' && !sessionCovers(this.d.cfg, s.allowPaths ?? [])) return null;
+    return this.guarded;
   }
 
   /**
    * Signed in, but the descent and chat cannot be signed without popups: a
-   * play key from before them, or Adena per save. "Sign once more" makes a
-   * play key that covers them.
+   * play key from before them, one that expired or ran out of spend, or Adena
+   * per save. "Sign once more" makes a play key that covers them.
    */
   get needsRenew(): boolean {
-    return !!this.signer && !this.silent();
+    return !!this.signer && (!this.silent() || this.descent?.state().status === 'needs-session');
   }
 
   /** Who signs Tavern posts: the play key or the dev key, else null. */
@@ -166,6 +204,20 @@ export class Account {
 
   descentState(): SubmitState | null {
     return this.descent?.state() ?? null;
+  }
+
+  /**
+   * After sign-in or renewal: hands over the day's best local run (floors
+   * played signed out), once per signer. The submitter sends it only if it
+   * beats the chain best. Null when there is nothing to do.
+   */
+  handOverLocal(run: LocalAttempt | null): Promise<SubmitState> | null {
+    if (!run || this.handedOver || !this.descent || !this.silent()) return null;
+    this.handedOver = true;
+    return this.descent.submitAttempt(run).catch((e: unknown) => {
+      console.warn('torchbeat: descent not sent', e);
+      return this.descent!.state();
+    });
   }
 
   private remember(mode: SignMode): void {
@@ -198,7 +250,7 @@ export class Account {
 
   /** One Adena approval: a 7-day play key that can only call the hub and spend at most 50 GNOT. */
   async createSession(): Promise<void> {
-    const signer = await createSessionWithAdena(this.adena(), this.d.rpc, this.d.cfg, this.master, this.sessions);
+    const signer = this.d.makeSession ? await this.d.makeSession() : await createSessionWithAdena(this.adena(), this.d.rpc, this.d.cfg, this.master, this.sessions);
     this.attach(signer);
     void this.drain();
     void this.resumeDescent();

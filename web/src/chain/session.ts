@@ -24,7 +24,7 @@
 import './polyfills';
 import { MsgCall, MsgCreateSession, decodeTxMessages, secp256k1PubKeyToAny } from '@gnolang/gno-js-client';
 import { ResponseDeliverTx, Tx, Wallet, type Any, type Provider, type TxFee } from '@gnolang/tm2-js-client';
-import { adenaContract, type AdenaApi } from './adena';
+import { adenaContract, type AdenaApi, type AdenaMessage } from './adena';
 import { requireHub, type ChainConfig } from './config';
 import type { HubCall, HubSigner, Signed } from './queue';
 import { NetError, SequenceError, SessionError, TxError, base64ToBytes, bytesToBase64, chainError, type AccountInfo, type Rpc } from './rpc';
@@ -426,7 +426,9 @@ export function hubAdmin(rpc: Pick<Rpc, 'qevalString'>, cfg: ChainConfig): Promi
  * Refused for the hub admin (AdminSessionError), and when the admin cannot be
  * read, before any key is made.
  * The key is stored (pending) before the request, so an approval that lands
- * after a reload is not lost.
+ * after a reload is not lost. A play key it replaces (one made before the
+ * descent, or about to expire) is revoked in the same tx, if the chain still
+ * has it; if the request is refused, that key is kept.
  */
 export async function createSessionWithAdena(
   adena: AdenaApi | null,
@@ -439,14 +441,25 @@ export async function createSessionWithAdena(
   if ((await hubAdmin(rpc, cfg)) === master) throw new AdminSessionError();
   const key = await newSessionKey();
   const terms = sessionTerms(cfg);
+  const prev = store.get(master);
+  const messages: AdenaMessage[] = [createSessionMessage(master, key.publicKey, terms)];
+  if (prev && (await rpc.session(master, prev.address).catch(() => null))) {
+    // Revoking a key the chain no longer has would fail the whole tx, so it is named only while live.
+    const w = await Wallet.fromPrivateKey(bytesOfHex(prev.privateKey));
+    messages.push(revokeSessionMessage(master, await w.getSigner().getPublicKey()));
+  }
   const rec: StoredSession = { master, address: key.address, privateKey: hexOf(key.privateKey), expiresAt: terms.expiresAt, status: 'pending' };
   store.put(rec);
   try {
-    const hash = await adenaContract(adena, [createSessionMessage(master, key.publicKey, terms)], 'torchbeat session');
+    const hash = await adenaContract(adena, messages, 'torchbeat session');
     const out = await rpc.waitTx(hash, { timeoutMs: opts.timeoutMs ?? 60_000, pollMs: opts.pollMs ?? 1000 });
     if (out.error) throw out.error;
   } catch (e) {
-    if (!(e instanceof NetError)) store.remove(master); // refused: the key is useless
+    if (!(e instanceof NetError)) {
+      // Refused: the new key is useless; the one it would have replaced still works.
+      if (prev) store.put(prev);
+      else store.remove(master);
+    }
     throw e;
   }
   if (!(await awaitSession(rpc, master, key.address, opts.timeoutMs ?? 15_000, opts.pollMs ?? 1000))) {

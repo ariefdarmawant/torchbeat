@@ -96,14 +96,17 @@ describe('TavernFeed.poll', () => {
     expect(batches[0]!.gap).toBe(false); // a first read of the newest 50 is not a gap
   });
 
-  it('never moves backwards when the node reports an older newest seq', async () => {
+  it('starts over with a gap when the board was reset (its newest seq is below since)', async () => {
     const t = new FakeTavern();
     t.add(1, 2, 3);
-    const { feed } = feedOf(t);
+    const { feed, batches } = feedOf(t);
     await feed.poll();
-    t.posts = [post(1)];
-    expect(await feed.poll()).toEqual([]);
-    expect(feed.since).toBe(3);
+    t.posts = [post(1)]; // a fresh chain: one post so far
+    expect((await feed.poll()).map((p) => p.seq)).toEqual([1]);
+    expect(feed.since).toBe(1);
+    expect(batches.at(-1)).toMatchObject({ gap: true });
+    t.add(2);
+    expect((await feed.poll()).map((p) => p.seq)).toEqual([2]);
   });
 
   it('drops malformed posts and never hands out a seq at or below since', async () => {
@@ -169,6 +172,23 @@ describe('TavernFeed.post', () => {
     expect(await late.feed.post('hello')).toMatchObject({ ok: false, reason: 'slow-down' });
   });
 
+  it('says "check the feed" when a sent post was not seen landing, instead of inviting a duplicate', async () => {
+    const t = new FakeTavern();
+    const { s } = signerOf(async () => {
+      t.add(1); // it did land
+      return { hash: 'h' };
+    });
+    const { feed, batches } = feedOf(t, {
+      signer: () => s,
+      waitTx: async () => {
+        throw new NetError('tx h not included in time');
+      },
+    });
+    expect(await feed.post('hello')).toEqual({ ok: false, reason: 'unknown', text: TAVERN_TEXT.unknown });
+    expect(TAVERN_TEXT.unknown).toBe('Sent, but not confirmed yet. Check the feed before posting again.');
+    expect(batches.at(-1)!.posts.map((p) => p.seq)).toEqual([1]); // the next read shows it
+  });
+
   it('has no em dash in what it says', () => {
     for (const text of Object.values(TAVERN_TEXT)) expect(text).not.toMatch(/\u2014/);
   });
@@ -229,6 +249,35 @@ describe('TavernFeed following new blocks', () => {
     await vi.advanceTimersByTimeAsync(500);
     expect(t.reads.length).toBe(before + 1); // two blocks close together: one read
     expect(feed.since).toBe(1);
+    feed.stop();
+  });
+
+  it('keeps polling while the socket is open but has not confirmed the subscription', async () => {
+    const t = new FakeTavern();
+    const { feed } = feedOf(t, { WebSocket: FakeSocket as never, socketUrl: 'ws://node/websocket' });
+    feed.start();
+    await flush();
+    FakeSocket.all[0]!.open(); // and never answers
+    const before = t.reads.length;
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(t.reads.length).toBe(before + 3);
+    expect(feed.mode).toBe('poll');
+    feed.stop();
+  });
+
+  it('stops trying the socket after three that never subscribed: the node has none', async () => {
+    const t = new FakeTavern();
+    const { feed } = feedOf(t, { WebSocket: FakeSocket as never, socketUrl: 'ws://node/websocket' });
+    feed.start();
+    await flush();
+    for (let i = 0; i < 3; i++) {
+      FakeSocket.all[i]!.close(); // refused before it opened
+      await vi.advanceTimersByTimeAsync(60_000);
+    }
+    expect(FakeSocket.all).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(FakeSocket.all).toHaveLength(3);
+    expect(feed.mode).toBe('poll');
     feed.stop();
   });
 

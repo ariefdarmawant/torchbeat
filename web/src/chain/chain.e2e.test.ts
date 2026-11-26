@@ -268,10 +268,14 @@ describe.skipIf(!RUN)('chain layer on gnodev', () => {
     expect(sessionCovers(cfg, oldSigner.allowPaths)).toBe(false);
     await expect(oldSigner.send({ pkg: cfg.descentPath!, func: 'Start', args: [] })).rejects.toMatchObject({ name: 'SessionError' });
 
-    // One signature for all three realms.
+    // One signature for all three realms, revoking the play key it replaces in the same tx (as the client asks Adena).
     const sess = await newSessionKey();
-    expect((await land(alice.privateKey, [createSessionAny(alice.address, sess.publicKey, sessionTerms(cfg))], 10_000_000n)).error).toBeUndefined();
+    const revokeOld = { type_url: '/auth.m_revoke_session', value: MsgRevokeSession.encode({ creator: alice.address, session_key: secp256k1PubKeyToAny(old.publicKey) }).finish() };
+    const renewed = await land(alice.privateKey, [createSessionAny(alice.address, sess.publicKey, sessionTerms(cfg)), revokeOld], 10_000_000n);
+    expect(renewed.error).toBeUndefined();
+    gas.renewWithRevoke = renewed.gasUsed;
     await nextBlock();
+    expect(await rpc.session(alice.address, old.address)).toBeNull();
     const onChain = (await rpc.session(alice.address, sess.address))!;
     expect(onChain.allowPaths).toEqual(sessionPaths(cfg));
     expect(sessionCovers(cfg, onChain.allowPaths)).toBe(true);
@@ -311,14 +315,14 @@ describe.skipIf(!RUN)('chain layer on gnodev', () => {
     const spentBefore = Number.parseInt((await rpc.session(alice.address, sess.address))!.spendUsed) || 0;
     const h0 = await rpc.height();
     const t0 = Date.now();
-    const three: SubmitState = await submitter.submitAttempt({ day, attempt: 1, clears: run.clears.slice(0, 3) });
+    const three: SubmitState = await submitter.submitAttempt({ day, attempt: 1, id: run.id, clears: run.clears.slice(0, 3) });
     expect(three, three.reason).toMatchObject({ status: 'caught-up', onChain: 3 });
     const attempt3 = (await reader.attempt(alice.address))!;
     expect(attempt3).toMatchObject({ day, floors: 3, beats: run.clears.slice(0, 3).reduce((t, c) => t + c.beats, 0), pending: null });
     expect(await reader.dayBest(alice.address, day)).toMatchObject({ floors: 3 });
 
     // The same attempt, all ten floors: it carries on from floor 4 on the same chain attempt.
-    const all = await submitter.submitAttempt({ day, attempt: 1, clears: run.clears });
+    const all = await submitter.submitAttempt({ day, attempt: 1, id: run.id, clears: run.clears });
     expect(all, all.reason).toMatchObject({ status: 'done', onChain: 10 });
     const seconds = (Date.now() - t0) / 1000;
     const blocks = (await rpc.height()) - h0;
@@ -326,7 +330,7 @@ describe.skipIf(!RUN)('chain layer on gnodev', () => {
     expect(sent.filter((x) => x.func === 'Start')).toHaveLength(1);
     expect(sent.filter((x) => x.func === 'Reveal')).toHaveLength(10);
     // Handing it over again sends nothing: the chain holds it.
-    expect(await submitter.submitAttempt({ day, attempt: 1, clears: run.clears })).toMatchObject({ status: 'done' });
+    expect(await submitter.submitAttempt({ day, attempt: 1, id: run.id, clears: run.clears })).toMatchObject({ status: 'done' });
     expect(sent).toHaveLength(21);
 
     // The chain's floor best is the ghost and the dare.

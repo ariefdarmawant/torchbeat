@@ -4,16 +4,19 @@
 //
 // Reading: Since(seq) returns the posts after seq (the newest 50 at most),
 // oldest first, and the newest seq. The feed keeps `since`, the highest seq it
-// has handed out: it never moves back, a post at or below it is never handed
-// out again, and a failed read changes nothing, so a read after an outage
-// resumes exactly where the last good one stopped. A first returned seq above
-// since+1 means posts fell out of the ring unseen: the batch says so (gap).
+// has handed out: a post at or below it is never handed out again, and a
+// failed read changes nothing, so a read after an outage resumes exactly where
+// the last good one stopped. A first returned seq above since+1 means posts
+// fell out of the ring unseen: the batch says so (gap). A newest seq below
+// `since` means the board was reset (a fresh chain): the feed starts over from
+// 0 and says so (gap).
 //
 // Following: the RPC websocket's `subscribe` to NewBlock, with a read on each
-// block (debounced); tm2 nodes answer subscribe with "method not found", and
-// then the feed polls every 4 s (slower while the node is unreachable) and
-// does not ask again. A socket that drops falls back to polling and is tried
-// again with backoff.
+// block (debounced). It polls every 4 s (slower while the node is
+// unreachable) until a subscription is confirmed. tm2 nodes answer subscribe
+// with "method not found": the feed then polls and does not ask again; after
+// three sockets that never subscribed it stops trying too. A socket that
+// drops after it worked falls back to polling and is tried again with backoff.
 
 import type { ChainConfig } from './config';
 import type { HubSigner } from './queue';
@@ -35,7 +38,7 @@ export interface TavernBatch {
   gap: boolean;
 }
 
-export type PostReason = 'message' | 'slow-down' | 'explore-first' | 'session' | 'network' | 'no-signer' | 'refused';
+export type PostReason = 'message' | 'slow-down' | 'explore-first' | 'session' | 'network' | 'no-signer' | 'refused' | 'unknown';
 export type PostResult = { ok: true } | { ok: false; reason: PostReason; text: string };
 
 /** What the chat says when a post does not go through. */
@@ -47,6 +50,7 @@ export const TAVERN_TEXT: Record<PostReason, string> = {
   network: 'Could not reach gno.land. Try again in a moment.',
   'no-signer': 'Sign in to post.',
   refused: 'The Tavern did not take that message.',
+  unknown: 'Sent, but not confirmed yet. Check the feed before posting again.',
 };
 
 export const TAVERN_MAX_LEN = 140;
@@ -66,6 +70,8 @@ const DEBOUNCE_MS = 300;
 const SAFETY_MS = 30_000;
 const SOCKET_RETRY_MS = [5000, 10_000, 20_000, 40_000, 60_000];
 const SUB_ID = 'tb-newblock';
+/** Sockets in a row that never confirmed a subscription before the feed stops trying. */
+const MAX_DEAD_SOCKETS = 3;
 
 /** The part of the WebSocket API the feed uses. */
 interface SocketLike {
@@ -119,6 +125,8 @@ export class TavernFeed {
   /** The node does not do subscribe: never ask it again. */
   private noSubscribe = false;
   private socketTries = 0;
+  /** Sockets in a row that closed without confirming a subscription. */
+  private deadSockets = 0;
   private failures = 0;
   private pollTimer: ReturnType<typeof setTimeout> | undefined;
   private socketTimer: ReturnType<typeof setTimeout> | undefined;
@@ -140,7 +148,7 @@ export class TavernFeed {
     return p;
   }
 
-  private async pollNow(): Promise<TavernPost[]> {
+  private async pollNow(reset = false): Promise<TavernPost[]> {
     let raw: string;
     try {
       raw = await this.d.read(this.since);
@@ -150,16 +158,21 @@ export class TavernFeed {
     }
     const j = JSON.parse(raw) as { seq?: unknown; posts?: unknown };
     if (!isNat(j.seq) || !Array.isArray(j.posts)) throw new Error('tavern: unexpected Since() answer');
+    if (j.seq < this.since && !reset) {
+      // The board was reset under us (a fresh chain): start over, flagged as a gap.
+      this.since = 0;
+      return this.pollNow(true);
+    }
     const from = this.since;
     const posts = j.posts
       .map(readPost)
       .filter((p): p is TavernPost => !!p && p.seq > from)
       .sort((a, b) => a.seq - b.seq)
       .filter((p, i, all) => i === 0 || p.seq !== all[i - 1]!.seq);
-    const gap = from > 0 && posts.length > 0 && posts[0]!.seq > from + 1;
+    const gap = reset || (from > 0 && posts.length > 0 && posts[0]!.seq > from + 1);
     if (posts.length) this.since = posts.at(-1)!.seq;
     this.setOnline(true);
-    if (posts.length) this.d.onPosts?.({ posts, gap });
+    if (posts.length || reset) this.d.onPosts?.({ posts, gap });
     return posts;
   }
 
@@ -168,12 +181,19 @@ export class TavernFeed {
     if (!validPost(msg)) return this.refused('message');
     const signer = this.d.signer();
     if (!signer) return this.refused('no-signer');
+    let hash: string;
     try {
-      const { hash } = await signer.send({ pkg: this.d.pkg, func: 'Post', args: [msg] });
-      const out = await this.d.waitTx?.(hash);
-      if (out?.error) throw out.error;
+      ({ hash } = await signer.send({ pkg: this.d.pkg, func: 'Post', args: [msg] }));
     } catch (e) {
       return this.refused(postReason(e));
+    }
+    try {
+      const out = await this.d.waitTx?.(hash);
+      if (out?.error) return this.refused(postReason(out.error));
+    } catch {
+      // Sent, but its block was not seen: it may well have landed. The next read shows it either way.
+      await this.poll().catch(() => undefined);
+      return this.refused('unknown');
     }
     await this.poll().catch(() => undefined);
     return { ok: true };
@@ -188,8 +208,9 @@ export class TavernFeed {
     if (this.mode !== 'stopped') return;
     this.mode = 'poll';
     void this.poll().catch(() => undefined);
+    // Poll until a socket confirms its subscription.
+    this.schedulePoll();
     if (this.Socket) this.openSocket();
-    else this.schedulePoll();
   }
 
   stop(): void {
@@ -232,6 +253,7 @@ export class TavernFeed {
     try {
       s = new this.Socket!(this.d.socketUrl!);
     } catch {
+      if (++this.deadSockets >= MAX_DEAD_SOCKETS) this.noSubscribe = true;
       return this.socketLost();
     }
     this.socket = s;
@@ -256,6 +278,7 @@ export class TavernFeed {
         }
         subscribed = true;
         this.socketTries = 0;
+        this.deadSockets = 0;
         this.setMode('socket');
         this.schedulePoll(); // now only the safety read
         return;
@@ -268,6 +291,7 @@ export class TavernFeed {
     s.onclose = () => {
       if (this.socket !== s) return; // closed on purpose
       this.socket = null;
+      if (!subscribed && ++this.deadSockets >= MAX_DEAD_SOCKETS) this.noSubscribe = true; // no usable /websocket here
       this.socketLost();
     };
   }

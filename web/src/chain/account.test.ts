@@ -3,6 +3,9 @@ import { Account } from './account';
 import { chainConfig } from './config';
 import { Rpc } from './rpc';
 import { KeyHubSigner, newSessionKey, sessionPaths } from './session';
+import { SessionError } from './rpc';
+import type { HubSigner } from './queue';
+import { FakeDescent, floorsRevealed, memStorage as fakeStorage, run } from '../test/fakedescent';
 
 const cfg = chainConfig({ network: 'local' });
 const MASTER = 'g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5';
@@ -27,8 +30,7 @@ describe('Account and the descent', () => {
     expect(old.needsRenew).toBe(true);
     expect(old.chatSigner()).toBeNull();
     // The descent waits for the new key without touching the chain.
-    const run = { day: 20784, attempt: 1, clears: [{ floor: 1, relic: 0, hp: 3, beats: 11, damage: 0, log: '2'.repeat(11) }] };
-    expect(await old.submitDescent(run)).toMatchObject({ status: 'needs-session' });
+    expect(await old.submitDescent(run(1))).toMatchObject({ status: 'needs-session' });
   });
 
   it('sends the descent and chat with a play key that covers them, or the dev key', async () => {
@@ -38,5 +40,57 @@ describe('Account and the descent', () => {
     const dev = await account(null);
     expect(dev.needsRenew).toBe(false);
     expect(dev.chatSigner()?.mode).toBe('direct');
+  });
+});
+
+describe('Account renewal and hand-over (fix round 1)', () => {
+  function withFake(fake: FakeDescent, signer: HubSigner, made: HubSigner[]) {
+    return Account.withSigner(
+      {
+        cfg,
+        rpc: offline,
+        storage: fakeStorage(),
+        events: new EventTarget(),
+        adena: () => null,
+        descentChain: fake,
+        makeSession: async () => {
+          const s = fake.signer();
+          made.push(s);
+          return s;
+        },
+      },
+      signer,
+    );
+  }
+
+  it('an expired play key that still covers every path can be renewed in the same page; the descent then resumes without repeating floors (I1)', async () => {
+    const fake = new FakeDescent();
+    const made: HubSigner[] = [];
+    // Start and floors 1-3 go through; the key expires at floor 4's Commit.
+    fake.failSend = (_c, i) => (i === 8 ? new SessionError('session expired at 123') : null);
+    const acct = withFake(fake, fake.signer(), made);
+    expect(acct.needsRenew).toBe(false);
+    expect(await acct.submitDescent(run(5))).toMatchObject({ status: 'needs-session', onChain: 3 });
+    expect(acct.needsRenew).toBe(true); // the panel offers "Sign once more"
+    expect(acct.chatSigner()).toBeNull();
+    fake.failSend = () => null;
+    await acct.createSession();
+    expect(made).toHaveLength(1);
+    expect(acct.needsRenew).toBe(false);
+    expect(await acct.resumeDescent()).toMatchObject({ status: 'caught-up', onChain: 5 });
+    expect(fake.story().filter((x) => x === 'Start')).toHaveLength(1);
+    expect(floorsRevealed(fake.story())).toEqual(['Reveal:1', 'Reveal:2', 'Reveal:3', 'Reveal:4', 'Reveal:5']);
+  });
+
+  it('hands over the best local run once after sign-in, when it beats the chain best (M7)', async () => {
+    const fake = new FakeDescent();
+    const acct = withFake(fake, fake.signer(), []);
+    expect(await acct.handOverLocal(run(3))).toMatchObject({ status: 'caught-up', onChain: 3 });
+    expect(acct.handOverLocal(run(3))).toBeNull(); // once per sign-in
+    expect(fake.story().filter((x) => x === 'Start')).toHaveLength(1);
+    // Nothing better than the chain: nothing sent.
+    const other = withFake(fake, fake.signer(), []);
+    expect(await other.handOverLocal(run(2, 9))).toMatchObject({ status: 'not-better' });
+    expect(acct.handOverLocal(null)).toBeNull();
   });
 });
