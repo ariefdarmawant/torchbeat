@@ -92,10 +92,11 @@ func TestRevealHappyPath(cur realm, t *testing.T) {
 	uassert.Equal(t, 8, len(route))
 	uassert.True(t, strings.HasSuffix(RoomData(launchA), `"clears":1,"uniques":1,"chest":0}`))
 
-	// The world's next room unlocks: cellar is next to a cleared room.
+	// The world's next room unlocks: cellar is next to a cleared room. alice
+	// authored it, so her own clear earns no renown.
 	clearRun(cross(cur), alice, cellar, walk(1), 0)
 	uassert.Equal(t, 2, RoomsCleared(alice))
-	uassert.Equal(t, 1, Renown(alice))
+	uassert.Equal(t, 0, Renown(alice))
 }
 
 func TestRevealTiming(cur realm, t *testing.T) {
@@ -233,8 +234,8 @@ func TestRelicOwnership(cur realm, t *testing.T) {
 		revealAborts(cross(cur), t, alice, "relic", launchB, walk(1), relic, salt1)
 	}
 
-	// Clearing the chest room grants its relic (bit 2) on the first clear.
-	clearRun(cross(cur), alice, launchA, walk(1), 0)
+	// Opening the chest room's chest grants its relic (bit 2).
+	clearRun(cross(cur), alice, launchA, chestRun, 0)
 	uassert.True(t, strings.HasPrefix(PlayerData(alice.String()), `{"renown":0,"relics":4,`))
 	clearRun(cross(cur), alice, launchB, walk(1), 2)
 	uassert.True(t, HasCleared(alice, launchB))
@@ -282,7 +283,7 @@ func TestSecondClearNoDoubleRewards(cur realm, t *testing.T) {
 
 	clearRun(cross(cur), alice, launchA, "0"+walk(1), 0)
 	before := PlayerData(alice.String())
-	uassert.Equal(t, `{"renown":0,"relics":2,"stars":2,"cleared":1,"rooms":[{"id":"gno.land/r/admin/launch_a","best":13,"damage":0,"stars":3}]}`, before)
+	uassert.Equal(t, `{"renown":0,"relics":0,"stars":2,"cleared":1,"rooms":[{"id":"gno.land/r/admin/launch_a","best":13,"damage":0,"stars":3}]}`, before)
 	clearRun(cross(cur), alice, launchA, "0"+walk(1), 0)
 	uassert.Equal(t, before, PlayerData(alice.String()))
 	r := rooms.Get(launchA).(*Room)
@@ -293,8 +294,54 @@ func TestSecondClearNoDoubleRewards(cur realm, t *testing.T) {
 
 	// A better run improves best and adds the par star, nothing else.
 	clearRun(cross(cur), alice, launchA, walk(1), 0)
-	uassert.Equal(t, `{"renown":0,"relics":2,"stars":3,"cleared":1,"rooms":[{"id":"gno.land/r/admin/launch_a","best":12,"damage":0,"stars":7}]}`, PlayerData(alice.String()))
+	uassert.Equal(t, `{"renown":0,"relics":0,"stars":3,"cleared":1,"rooms":[{"id":"gno.land/r/admin/launch_a","best":12,"damage":0,"stars":7}]}`, PlayerData(alice.String()))
 	uassert.Equal(t, 1, Renown(admin))
+}
+
+// chestRun clears room(1, _, true) through the chest at (7,3) in 16 beats.
+const chestRun = "33" + "222222222222" + "11"
+
+func TestChestNeedsPickup(cur realm, t *testing.T) {
+	reset()
+	p := valid(admin, launchA, 1, 0, 1)
+	p.grid = room(1, 1, true)
+	p.chest = 1
+	mustPublish(t, p)
+
+	// The first clear walks past the chest: no relic.
+	clearRun(cross(cur), alice, launchA, walk(1), 0)
+	uassert.Equal(t, 0, players.Get(alice.String()).(*Player).Relics)
+	// A later clear that opens the chest grants relic 1 (bit 1).
+	clearRun(cross(cur), alice, launchA, chestRun, 0)
+	uassert.Equal(t, 2, players.Get(alice.String()).(*Player).Relics)
+	// Opening it again changes nothing, and the relic is usable.
+	clearRun(cross(cur), alice, launchA, chestRun, 1)
+	uassert.Equal(t, 2, players.Get(alice.String()).(*Player).Relics)
+	uassert.Equal(t, 1, RoomsCleared(alice))
+	uassert.Equal(t, 1, Renown(admin))
+
+	// A first clear that opens the chest grants it at once.
+	clearRun(cross(cur), bob, launchA, chestRun, 0)
+	uassert.Equal(t, 2, players.Get(bob.String()).(*Player).Relics)
+}
+
+func TestAuthorSelfClear(cur realm, t *testing.T) {
+	world1(t)
+	clearRun(cross(cur), admin, launchA, walk(1), 0)
+	uassert.Equal(t, 0, Renown(admin))
+	uassert.True(t, HasCleared(admin, launchA))
+	uassert.Equal(t, 1, RoomsCleared(admin))
+	uassert.Equal(t, `{"renown":0,"relics":0,"stars":3,"cleared":1,"rooms":[{"id":"gno.land/r/admin/launch_a","best":12,"damage":0,"stars":7}]}`, PlayerData(admin.String()))
+	r := rooms.Get(launchA).(*Room)
+	uassert.Equal(t, 1, r.Uniques)
+	uassert.Equal(t, 1, r.Clears)
+	urequire.Equal(t, 1, len(boardOf(launchA)))
+	uassert.Equal(t, admin, boardOf(launchA)[0].Owner)
+
+	// Another player's first clear still pays the author.
+	clearRun(cross(cur), bob, launchA, "0"+walk(1), 0)
+	uassert.Equal(t, 1, Renown(admin))
+	uassert.Equal(t, 2, r.Uniques)
 }
 
 // spikeRoom is launch_a with par 21 (nine waits, then the walk). spikeRun steps

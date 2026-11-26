@@ -128,7 +128,8 @@ func RoomsCleared(addr address) int {
 	return 0
 }
 
-// Renown returns the number of unique clearers over the rooms addr authored.
+// Renown returns the number of unique clearers, addr itself excluded, over the
+// rooms addr authored.
 func Renown(addr address) int {
 	if p := playerOf(addr.String(), false); p != nil {
 		return p.Renown

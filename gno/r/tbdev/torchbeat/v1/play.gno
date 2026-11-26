@@ -30,7 +30,7 @@ type Pending struct {
 
 // Player is a player's (or author's) totals.
 type Player struct {
-	Renown  int // unique clearers of rooms this address authored
+	Renown  int // unique clearers, other than itself, of rooms this address authored
 	Relics  int // bitmask: bit r set when relic r is owned
 	Cleared int // rooms cleared at least once
 	Stars   int // sum of star bits over every room
@@ -170,21 +170,24 @@ func reached(who string, x, y int) bool {
 }
 
 // record applies a cleared run's rewards and reports whether it was who's
-// first clear of r.
+// first clear of r. A first clear counts toward Uniques and, unless who is the
+// author, the author's renown. Opening the chest grants its relic on any clear.
 func record(r *Room, who string, res sim.Result) bool {
 	r.Clears++
+	p := playerOf(who, true)
+	if c := r.Static.Chest; c != 0 && res.Chest {
+		p.Relics |= 1 << uint(c)
+	}
 	earned := starsFor(r, res)
 	key := progressKey(who, r.ID)
-	p := playerOf(who, true)
 	v := progress.Get(key)
 	if v == nil {
 		progress.Set(key, &Progress{Best: res.Beats, Damage: res.Damage, Stars: earned})
 		p.Cleared++
 		p.Stars += popcount(earned)
 		r.Uniques++
-		playerOf(r.Author.String(), true).Renown++
-		if c := r.Static.Chest; c != 0 {
-			p.Relics |= 1 << uint(c)
+		if author := r.Author.String(); author != who {
+			playerOf(author, true).Renown++
 		}
 		return true
 	}
