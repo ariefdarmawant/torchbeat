@@ -145,11 +145,18 @@ describe('sessionSigner', () => {
     return { key, store };
   }
 
-  it('drops a key that has expired locally without asking the chain', async () => {
-    const { store } = await stored('active', nowS() - 10);
+  /** What is kept of a dead play key: enough to revoke it later (tm2 never prunes expired sessions), never its private key. */
+  const deadRecord = (key: { address: string; publicKey: Uint8Array }) =>
+    expect.objectContaining({ master: MASTER, address: key.address, status: 'dead', privateKey: '', publicKey: Buffer.from(key.publicKey).toString('hex') });
+
+  it('keeps a key that has expired locally as dead (to revoke it at the next sign-in), without asking the chain', async () => {
+    const { key, store } = await stored('active', nowS() - 10);
     const n = fakeNode();
     expect(await sessionSigner(n.rpc, cfg, MASTER, store)).toBeNull();
-    expect(store.get(MASTER)).toBeNull();
+    expect(store.get(MASTER)).toEqual(deadRecord(key));
+    expect(n.calls).toEqual([]);
+    // A dead key is not tried again.
+    expect(await sessionSigner(n.rpc, cfg, MASTER, store)).toBeNull();
     expect(n.calls).toEqual([]);
   });
 
@@ -162,20 +169,20 @@ describe('sessionSigner', () => {
     expect(p.store.get(MASTER)).not.toBeNull();
   });
 
-  it('drops a session expired on chain or with its spend used up', async () => {
+  it('keeps a session expired on chain or with its spend used up as dead', async () => {
     const e = await stored('active');
     expect(await sessionSigner(fakeNode({ sessions: [{ address: e.key.address, expires_at: nowS() - 1 }] }).rpc, cfg, MASTER, e.store)).toBeNull();
-    expect(e.store.get(MASTER)).toBeNull();
+    expect(e.store.get(MASTER)).toEqual(deadRecord(e.key));
     const s = await stored('active');
     const spent = fakeNode({ sessions: [{ address: s.key.address, spend_used: '49000000ugnot' }] });
     expect(await sessionSigner(spent.rpc, cfg, MASTER, s.store)).toBeNull();
-    expect(s.store.get(MASTER)).toBeNull();
+    expect(s.store.get(MASTER)).toEqual(deadRecord(s.key));
   });
 
-  it('drops a session with an empty spend limit: the chain lets it spend nothing (auth/spend.go)', async () => {
+  it('keeps a session with an empty spend limit as dead: the chain lets it spend nothing (auth/spend.go)', async () => {
     const s = await stored('active');
     expect(await sessionSigner(fakeNode({ sessions: [{ address: s.key.address, spend_limit: '' }] }).rpc, cfg, MASTER, s.store)).toBeNull();
-    expect(s.store.get(MASTER)).toBeNull();
+    expect(s.store.get(MASTER)).toEqual(deadRecord(s.key));
   });
 
   it('activates a pending key the chain has and returns its signer', async () => {
@@ -363,8 +370,9 @@ describe('createSessionWithAdena', () => {
         : null;
     await createSessionWithAdena(adena, rpc, cfg, MASTER, store, { pollMs: 1, timeoutMs: 1000 });
     const msgs = requests[0]!.messages;
-    expect(msgs.map((m) => m.type)).toEqual(['/auth.m_create_session', '/auth.m_revoke_session']);
-    const revoked = (msgs[1]!.value as { session_key: { value: string } }).session_key.value;
+    // Revoke first: an account at tm2's 16-session cap can still renew.
+    expect(msgs.map((m) => m.type)).toEqual(['/auth.m_revoke_session', '/auth.m_create_session']);
+    const revoked = (msgs[0]!.value as { session_key: { value: string } }).session_key.value;
     expect(PubKeySecp256k1.decode(base64ToBytes(revoked)).key).toEqual(old.publicKey);
 
     // A key the chain no longer has (expired, revoked) is not named: revoking it would fail the whole tx.
@@ -377,6 +385,23 @@ describe('createSessionWithAdena', () => {
         : null;
     await createSessionWithAdena(adena, rpc, cfg, MASTER, store2, { pollMs: 1, timeoutMs: 1000 });
     expect(requests[1]!.messages.map((m) => m.type)).toEqual(['/auth.m_create_session']);
+  });
+
+  it('revokes a dead play key kept from an earlier visit, by its public key (S1)', async () => {
+    const old = await newSessionKey();
+    const store = new SessionStore(memStorage(), cfg.chainId);
+    store.put({ master: MASTER, address: old.address, privateKey: '', publicKey: Buffer.from(old.publicKey).toString('hex'), expiresAt: nowS() - 86400, status: 'dead' });
+    const { adena, requests } = fakeAdena({ code: 0, status: 'success', type: 'TRANSACTION_SUCCESS', message: '', data: { hash: 'ab'.repeat(32) } });
+    const { rpc } = fakeNode();
+    rpc.session = async (_m, a) =>
+      a === old.address || a === store.get(MASTER)?.address
+        ? { address: a, master: MASTER, accountNumber: '1', sequence: '0', hasPubKey: true, expiresAt: nowS() - 86400, spendLimit: SESSION_SPEND_LIMIT, spendUsed: '', spendPeriod: 0, allowPaths: [] }
+        : null;
+    await createSessionWithAdena(adena, rpc, cfg, MASTER, store, { pollMs: 1, timeoutMs: 1000 });
+    const msgs = requests[0]!.messages;
+    expect(msgs.map((m) => m.type)).toEqual(['/auth.m_revoke_session', '/auth.m_create_session']);
+    expect(PubKeySecp256k1.decode(base64ToBytes((msgs[0]!.value as { session_key: { value: string } }).session_key.value)).key).toEqual(old.publicKey);
+    expect(store.get(MASTER)).toMatchObject({ status: 'active' });
   });
 
   it('keeps the old play key when the new one is declined', async () => {
@@ -472,6 +497,16 @@ describe('signOut', () => {
   it('forgets the key without Adena', async () => {
     const { store } = await stored();
     expect(await signOut(null, fakeNode().rpc, store, MASTER, null, opts)).toBe('forgotten');
+    expect(store.get(MASTER)).toBeNull();
+  });
+
+  it('forgets a dead play key at sign-out without asking Adena', async () => {
+    const old = await newSessionKey();
+    const store = new SessionStore(memStorage(), cfg.chainId);
+    store.put({ master: MASTER, address: old.address, privateKey: '', publicKey: Buffer.from(old.publicKey).toString('hex'), expiresAt: 1, status: 'dead' });
+    const { adena, requests } = adenaReplying(OK);
+    expect(await signOut(adena, fakeNode().rpc, store, MASTER, null, opts)).toBe('none');
+    expect(requests).toHaveLength(0);
     expect(store.get(MASTER)).toBeNull();
   });
 

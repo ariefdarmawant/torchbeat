@@ -796,7 +796,7 @@ export class Shell {
     const a = this.account;
     if (!a?.canSign || this.needsSignin) return;
     const { day, attempt, id, clears } = s.run;
-    const p = a.submitDescent({ day, attempt, id, clears });
+    const p = a.submitDescent({ day, attempt, id, ended: s.run.ended !== '', clears });
     if (!p) return;
     const prev = this.descentSubmit;
     this.descentSubmit = { status: 'submitting', day, attempt, id, onChain: prev?.id === id ? prev.onChain : 0, floors: clears.length };
@@ -808,7 +808,12 @@ export class Shell {
 
   /** After sign-in or a new play key: today's best run played signed out, if it beats the chain best. */
   private handOverDescent(): void {
-    void this.account?.handOverLocal(this.descents.bestRun(todayUTC()));
+    const best = this.descents.bestRun(todayUTC());
+    if (!best) return;
+    // A stored run is over, unless it is the attempt still being played in this tab.
+    const live = this.descent?.run;
+    const ended = !(live && live.id === best.id && !live.ended);
+    void this.account?.handOverLocal({ ...best, ended });
   }
 
   /** The submitter moved: if it is about the attempt in play, its card line follows. */
@@ -837,6 +842,8 @@ export class Shell {
     const s = this.activeDescent();
     const card = s?.died(this.app.room.id, this.app.runLog);
     if (!card) return false;
+    // The floors cleared before it are final now: the submitter may take this run up again later (another tab).
+    if (s!.run.cleared > 0) this.sendDescent(s!);
     this.descentCard(card);
     return true;
   }

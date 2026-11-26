@@ -351,10 +351,17 @@ export function createSessionMessage(master: string, publicKey: Uint8Array, t: S
 export interface StoredSession {
   master: string;
   address: string;
+  /** Hex; '' once the key is dead (it can no longer sign, so it is not kept). */
   privateKey: string;
+  /** Hex of the compressed public key: kept for a dead key, so the next sign-in can revoke it. */
+  publicKey?: string;
   expiresAt: number;
-  /** pending: submitted, not yet seen on chain. */
-  status: 'pending' | 'active';
+  /**
+   * pending: submitted, not yet seen on chain. dead: expired or out of spend.
+   * tm2 never prunes such a session and counts it toward the 16 an account
+   * may hold, so it is remembered until a new play key's tx revokes it.
+   */
+  status: 'pending' | 'active' | 'dead';
 }
 
 const hexOf = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
@@ -390,6 +397,19 @@ export class SessionStore {
       // nothing to clean up
     }
   }
+}
+
+/** The record of a key that can no longer sign: its address and public key, without the private key. */
+async function deadRecord(rec: StoredSession): Promise<StoredSession> {
+  if (rec.status === 'dead') return rec;
+  const w = await Wallet.fromPrivateKey(bytesOfHex(rec.privateKey));
+  return { master: rec.master, address: rec.address, privateKey: '', publicKey: hexOf(await w.getSigner().getPublicKey()), expiresAt: rec.expiresAt, status: 'dead' };
+}
+
+/** A stored key's public key, from the record (dead) or its private key. */
+async function publicKeyOf(rec: StoredSession): Promise<Uint8Array> {
+  if (rec.publicKey) return bytesOfHex(rec.publicKey);
+  return (await Wallet.fromPrivateKey(bytesOfHex(rec.privateKey))).getSigner().getPublicKey();
 }
 
 /** Waits (up to ~timeoutMs) for the session to show in chain state; reads can trail inclusion by a block. */
@@ -442,12 +462,13 @@ export async function createSessionWithAdena(
   const key = await newSessionKey();
   const terms = sessionTerms(cfg);
   const prev = store.get(master);
-  const messages: AdenaMessage[] = [createSessionMessage(master, key.publicKey, terms)];
+  const messages: AdenaMessage[] = [];
   if (prev && (await rpc.session(master, prev.address).catch(() => null))) {
-    // Revoking a key the chain no longer has would fail the whole tx, so it is named only while live.
-    const w = await Wallet.fromPrivateKey(bytesOfHex(prev.privateKey));
-    messages.push(revokeSessionMessage(master, await w.getSigner().getPublicKey()));
+    // Revoking a key the chain no longer has would fail the whole tx, so it is named only while the
+    // chain holds it (expired ones stay until revoked). Revoke first: an account at the cap can renew.
+    messages.push(revokeSessionMessage(master, await publicKeyOf(prev)));
   }
+  messages.push(createSessionMessage(master, key.publicKey, terms));
   const rec: StoredSession = { master, address: key.address, privateKey: hexOf(key.privateKey), expiresAt: terms.expiresAt, status: 'pending' };
   store.put(rec);
   try {
@@ -481,10 +502,10 @@ const ugnot = (coins: string) => BigInt(/(?:^|,)(\d+)ugnot(?:,|$)/.exec(coins)?.
  */
 export async function sessionSigner(rpc: Rpc, cfg: ChainConfig, master: string, store: SessionStore): Promise<KeyHubSigner | null> {
   const rec = store.get(master);
-  if (!rec) return null;
+  if (!rec || rec.status === 'dead') return null;
   const now = Date.now() / 1000;
   if (rec.expiresAt <= now + 60) {
-    store.remove(master);
+    store.put(await deadRecord(rec));
     return null;
   }
   const onChain = await rpc.session(master, rec.address);
@@ -495,7 +516,7 @@ export async function sessionSigner(rpc: Rpc, cfg: ChainConfig, master: string, 
   const expired = onChain.expiresAt > 0 && onChain.expiresAt <= now + 60;
   const spent = onChain.spendPeriod === 0 && ugnot(onChain.spendLimit) - ugnot(onChain.spendUsed) < SESSION_MIN_SPEND;
   if (expired || spent) {
-    store.remove(master);
+    store.put(await deadRecord(rec));
     return null;
   }
   if (rec.status === 'pending') store.put({ ...rec, status: 'active' });
@@ -533,6 +554,10 @@ export async function signOut(
   queue?.setSigner(null);
   const rec = store.get(master);
   if (!rec) return 'none';
+  if (rec.status === 'dead') {
+    store.remove(master); // it cannot sign; a later sign-in here would have revoked it
+    return 'none';
+  }
   try {
     if (!adena) return 'forgotten';
     const w = await Wallet.fromPrivateKey(bytesOfHex(rec.privateKey));

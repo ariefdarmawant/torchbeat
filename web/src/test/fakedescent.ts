@@ -177,11 +177,19 @@ export class FakeDescent implements DescentChain {
 
 /** Floor f's clear: 10 + f beats, no damage, from 3 HP and no relic. */
 export const clear = (f: number): FloorClear => ({ floor: f, relic: 0, hp: 3, beats: 10 + f, damage: 0, log: '2'.repeat(10 + f) });
-/** A local attempt: `floors` clears of `clear`, with an id per attempt number unless given. */
-export const run = (floors: number, attempt = 1, day = DAY, id = `run-${day}-${attempt}`, of: (f: number) => FloorClear = clear): LocalAttempt => ({
+/** A local attempt: `floors` clears of `clear`, with an id per attempt number unless given; ended once all ten are cleared. */
+export const run = (
+  floors: number,
+  attempt = 1,
+  day = DAY,
+  id = `run-${day}-${attempt}`,
+  of: (f: number) => FloorClear = clear,
+  ended = floors >= 10,
+): LocalAttempt => ({
   day,
   attempt,
   id,
+  ended,
   clears: Array.from({ length: floors }, (_, i) => of(i + 1)),
 });
 export const floorsRevealed = (story: string[]) => story.filter((s) => s.startsWith('Reveal'));

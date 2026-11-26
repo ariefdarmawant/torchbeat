@@ -315,14 +315,14 @@ describe.skipIf(!RUN)('chain layer on gnodev', () => {
     const spentBefore = Number.parseInt((await rpc.session(alice.address, sess.address))!.spendUsed) || 0;
     const h0 = await rpc.height();
     const t0 = Date.now();
-    const three: SubmitState = await submitter.submitAttempt({ day, attempt: 1, id: run.id, clears: run.clears.slice(0, 3) });
+    const three: SubmitState = await submitter.submitAttempt({ day, attempt: 1, id: run.id, ended: false, clears: run.clears.slice(0, 3) });
     expect(three, three.reason).toMatchObject({ status: 'caught-up', onChain: 3 });
     const attempt3 = (await reader.attempt(alice.address))!;
     expect(attempt3).toMatchObject({ day, floors: 3, beats: run.clears.slice(0, 3).reduce((t, c) => t + c.beats, 0), pending: null });
     expect(await reader.dayBest(alice.address, day)).toMatchObject({ floors: 3 });
 
     // The same attempt, all ten floors: it carries on from floor 4 on the same chain attempt.
-    const all = await submitter.submitAttempt({ day, attempt: 1, id: run.id, clears: run.clears });
+    const all = await submitter.submitAttempt({ day, attempt: 1, id: run.id, ended: true, clears: run.clears });
     expect(all, all.reason).toMatchObject({ status: 'done', onChain: 10 });
     const seconds = (Date.now() - t0) / 1000;
     const blocks = (await rpc.height()) - h0;
@@ -330,7 +330,7 @@ describe.skipIf(!RUN)('chain layer on gnodev', () => {
     expect(sent.filter((x) => x.func === 'Start')).toHaveLength(1);
     expect(sent.filter((x) => x.func === 'Reveal')).toHaveLength(10);
     // Handing it over again sends nothing: the chain holds it.
-    expect(await submitter.submitAttempt({ day, attempt: 1, id: run.id, clears: run.clears })).toMatchObject({ status: 'done' });
+    expect(await submitter.submitAttempt({ day, attempt: 1, id: run.id, ended: true, clears: run.clears })).toMatchObject({ status: 'done' });
     expect(sent).toHaveLength(21);
 
     // The chain's floor best is the ghost and the dare.
@@ -355,4 +355,37 @@ describe.skipIf(!RUN)('chain layer on gnodev', () => {
     gas.tavernFollow = feed.mode;
     feed.stop();
   }, 300_000);
+
+  it('tm2 keeps expired play keys toward the 16-session cap; revoke-then-create still renews at the cap', async () => {
+    const createAny = (k: SessionKey, expiresAt?: number) =>
+      createSessionAny(bob.address, k.publicKey, { ...sessionTerms(cfg), ...(expiresAt ? { expiresAt } : {}) });
+    const revokeAny = (k: SessionKey) => ({
+      type_url: '/auth.m_revoke_session',
+      value: MsgRevokeSession.encode({ creator: bob.address, session_key: secp256k1PubKeyToAny(k.publicKey) }).finish(),
+    });
+    /** The tx's failure (CheckTx or DeliverTx), or '' when it landed cleanly. */
+    const attempt = async (msgs: Parameters<typeof sendSigned>[3]) => {
+      try {
+        const out = await land(bob.privateKey, msgs, 60_000_000n);
+        return out.error ? `${out.error.message} ${(out.error as { log?: string }).log ?? ''}` : '';
+      } catch (e) {
+        return `${(e as Error).message} ${(e as { log?: string }).log ?? ''}`;
+      }
+    };
+    const keys = await Promise.all(Array.from({ length: 16 }, () => newSessionKey()));
+    const soon = Math.floor(Date.now() / 1000) + 4;
+    expect(await attempt(keys.map((k, i) => createAny(k, i === 0 ? soon : undefined)))).toBe('');
+    while (Date.now() / 1000 < soon + 2) await sleep(500);
+    await nextBlock();
+    // Expired, and still there: tm2 does not prune it, so it still counts.
+    const expired = (await rpc.session(bob.address, keys[0]!.address))!;
+    expect(expired.expiresAt).toBeLessThan(Date.now() / 1000);
+    const fresh = await newSessionKey();
+    expect(await attempt([createAny(fresh)])).toMatch(/too many sessions/);
+    // Create first fails at the cap; revoke first (what the client sends) renews.
+    expect(await attempt([createAny(fresh), revokeAny(keys[0]!)])).toMatch(/too many sessions/);
+    expect(await attempt([revokeAny(keys[0]!), createAny(fresh)])).toBe('');
+    expect(await rpc.session(bob.address, keys[0]!.address)).toBeNull();
+    expect(await rpc.session(bob.address, fresh.address)).not.toBeNull();
+  }, 120_000);
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BUSY, DESCENT_EVENT, DescentSubmitter, exclusive, type SubmitState } from './descentq';
+import { BUSY, DESCENT_EVENT, DescentSubmitter, NOT_SENT, exclusive, type Exclusive, type SubmitState } from './descentq';
 import type { HubSigner } from './queue';
 import { NetError, SessionError, TxError } from './rpc';
 import { DAY, DESCENT, FakeDescent, ME, WINDOW, clear, floorsRevealed, memStorage, run } from '../test/fakedescent';
@@ -372,11 +372,121 @@ describe('DescentSubmitter', () => {
     });
   });
 
+  describe('fix round 2', () => {
+    it('a run replaced while live is sent once it ends better: leapfrog (I2, the reviewer scenario)', async () => {
+      const fake = new FakeDescent();
+      const storage = memStorage();
+      const A = submitter(fake, { storage }).s;
+      const B = submitter(fake, { storage }).s;
+      const a = (n: number) => run(n, 1, DAY, 'tab-a');
+      const b = (n: number, ended = false) => run(n, 2, DAY, 'tab-b', clear, ended);
+      await A.submitAttempt(a(1));
+      await A.submitAttempt(a(2));
+      expect(await B.submitAttempt(b(3))).toMatchObject({ status: 'caught-up', onChain: 3 }); // B pulls ahead
+      await B.submitAttempt(b(3, true)); // and dies on floor 4
+      for (let n = 3; n <= 9; n++) {
+        // A is still live: not taken up again yet, and the card says why.
+        expect(await A.submitAttempt(a(n))).toMatchObject({ status: 'not-better', reason: NOT_SENT.waiting });
+      }
+      expect(await A.submitAttempt(a(10))).toMatchObject({ status: 'done', onChain: 10 }); // ended, better: sent
+      expect(await fake.dayBest(ME, DAY)).toMatchObject({ floors: 10 });
+      expect(await A.resume()).toMatchObject({ status: 'done' });
+      expect(await submitter(fake, { storage }).s.submitAttempt(a(10))).toMatchObject({ status: 'done' }); // a fresh tab
+      expect(fake.story().filter((x) => x === 'Start')).toHaveLength(3); // A while live, B, A once ended: 2 for A
+      // A finished run that is then replaced (by C, one beat faster a floor) is never taken up again.
+      const C = submitter(fake, { storage }).s;
+      expect(await C.submitAttempt({ ...run(10, 3, DAY, 'tab-c'), clears: run(10).clears.map((c) => ({ ...c, beats: c.beats - 1, log: c.log.slice(1) })) })).toMatchObject({ status: 'done' });
+      expect(await A.submitAttempt(a(10))).toMatchObject({ status: 'not-better', reason: NOT_SENT.replaced });
+      expect(fake.story().filter((x) => x === 'Start')).toHaveLength(4);
+    });
+
+    it('a job replaced by another tab just before a Start is not started: no orphan Start (NB2, the reviewer scenario)', async () => {
+      const fake = new FakeDescent();
+      const storage = memStorage();
+      const lock = simpleLock();
+      const A = submitter(fake, { storage, lock }).s;
+      const B = submitter(fake, { storage, lock }).s;
+      const today = fake.today.bind(fake);
+      let n = 0;
+      let fromB: Promise<SubmitState> | null = null;
+      fake.today = async () => {
+        if (++n === 2) fromB = B.submitAttempt(run(2, 2, DAY, 'tab-b')); // right before A's Start
+        return today();
+      };
+      await A.submitAttempt(run(1, 1, DAY, 'tab-a'));
+      expect(await fromB!).toMatchObject({ status: 'busy' });
+      await A.idle();
+      await B.idle();
+      expect(fake.story()).toEqual(['Start', 'Commit', 'Reveal:1', 'Commit', 'Reveal:2']);
+      expect(B.state()).toMatchObject({ id: 'tab-b', onChain: 2 });
+    });
+
+    it("the after-busy check never runs a finished job, and runs through the tab's own run (NB3)", async () => {
+      const fake = new FakeDescent();
+      const storage = memStorage();
+      const lock = simpleLock();
+      const A = submitter(fake, { storage, lock }).s;
+      const B = submitter(fake, { storage, lock }).s;
+      fake.failSend = (c) => (c.func === 'Reveal' ? new TxError('mismatch', true) : null);
+      let fromB: Promise<SubmitState> | null = null;
+      fake.onBlock = () => {
+        fromB ??= B.submitAttempt(run(1)); // the same run, from a reloaded tab
+      };
+      expect(await A.submitAttempt(run(1))).toMatchObject({ status: 'stopped' });
+      expect(await fromB!).toMatchObject({ status: 'busy' });
+      const calls = fake.calls.length;
+      await B.idle();
+      expect(fake.calls.length).toBe(calls);
+      expect(B.state()).toMatchObject({ status: 'stopped' });
+    });
+
+    it("a lease is not re-entered by its own submitter's second run (NB3)", async () => {
+      const storage = memStorage();
+      const ex = exclusive('torchbeat-descent:w', storage, { locks: null, sleep: async () => undefined });
+      let release!: () => void;
+      const held = ex(() => new Promise<string>((r) => (release = () => r('first'))));
+      await Promise.resolve();
+      expect(await ex(async () => 'second')).toBe(BUSY);
+      release();
+      expect(await held).toBe('first');
+      expect(await ex(async () => 'third')).toBe('third');
+    });
+
+    it('tells listeners when a paused run is sending again, so a stale "sign once more" goes away (NB4)', async () => {
+      const fake = new FakeDescent();
+      const storage = memStorage();
+      fake.failSend = (_c, i) => (i === 4 ? new SessionError('expired') : null);
+      await submitter(fake, { storage }).s.submitAttempt(run(2));
+      fake.failSend = () => null;
+      const events = new EventTarget();
+      const seen: string[] = [];
+      events.addEventListener(DESCENT_EVENT, (e) => seen.push((e as CustomEvent<SubmitState>).detail.status));
+      const s = submitter(fake, { storage, events }).s;
+      expect(s.state().status).toBe('needs-session');
+      const done = s.resume();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(seen[0]).toBe('submitting');
+      expect(await done).toMatchObject({ status: 'caught-up', onChain: 2 });
+    });
+
+    it('says why a run is not sent: the chain best, a better run of the day, or a run waiting to end', async () => {
+      const fake = new FakeDescent();
+      fake.best = { day: DAY, floors: 3, beats: 36, damage: 0, height: 5 };
+      const { s } = submitter(fake);
+      expect(await s.submitAttempt(run(3))).toMatchObject({ status: 'not-better', reason: NOT_SENT.chainBest });
+      fake.best = null;
+      await s.submitAttempt(run(3, 2));
+      expect(await s.submitAttempt(run(2, 3))).toMatchObject({ status: 'not-better', reason: NOT_SENT.betterRun });
+    });
+  });
+
   it('refuses an attempt that is not a run of cleared floors 1..n', async () => {
     const { s } = submitter(new FakeDescent());
-    await expect(s.submitAttempt({ day: DAY, attempt: 1, id: 'x', clears: [clear(2)] })).rejects.toThrow();
-    await expect(s.submitAttempt({ day: DAY, attempt: 1, id: 'x', clears: [{ ...clear(1), log: '29' }] })).rejects.toThrow();
-    await expect(s.submitAttempt({ day: DAY, attempt: 1, id: 'bad id!', clears: [clear(1)] })).rejects.toThrow(/id/);
+    await expect(s.submitAttempt({ day: DAY, attempt: 1, id: 'x', ended: false, clears: [clear(2)] })).rejects.toThrow();
+    await expect(s.submitAttempt({ day: DAY, attempt: 1, id: 'x', ended: false, clears: [{ ...clear(1), log: '29' }] })).rejects.toThrow();
+    await expect(s.submitAttempt({ day: DAY, attempt: 1, id: 'bad id!', ended: false, clears: [clear(1)] })).rejects.toThrow(/id/);
+    await expect(s.submitAttempt({ day: DAY, attempt: 1, id: 'x', clears: [clear(1)] } as never)).rejects.toThrow(/ended/);
   });
 });
 
@@ -399,4 +509,22 @@ function fakeLocks() {
       }
     },
   };
+}
+
+/** One holder at a time in this process; a waiting caller waits for the holder (the reviewer's lock). */
+function simpleLock(): Exclusive {
+  let held: Promise<unknown> | null = null;
+  return (async (fn: () => Promise<unknown>, o: { wait?: boolean } = {}) => {
+    if (held) {
+      if (!o.wait) return BUSY;
+      while (held) await held.catch(() => 0);
+    }
+    const p = fn();
+    held = p;
+    try {
+      return await p;
+    } finally {
+      held = null;
+    }
+  }) as Exclusive;
 }
