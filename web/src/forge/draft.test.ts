@@ -13,6 +13,7 @@ import {
   proofState,
   propsOf,
   recordProof,
+  restoreProof,
   resize,
   sanitizeLore,
   sanitizeLine,
@@ -190,6 +191,23 @@ describe('validation messages', () => {
       expect(t, code).toMatch(/^[A-Z].*\.$/);
       expect(t).not.toContain('—');
     }
+  });
+});
+
+describe('restoring a stored proof', () => {
+  it('keeps a proof that still replays, and drops one that does not', async () => {
+    const sim = await loadNodeSim();
+    const base: Draft = { ...newDraft(), map: LONG };
+    const good: Draft = { ...base, proof: { log: LONG_PROOF, key: mapKey(base) } };
+    expect(restoreProof(sim, good)).toEqual(good);
+    // A tampered key that matches the map, with a log that does not clear.
+    expect(restoreProof(sim, { ...base, proof: { log: '000000000000', key: mapKey(base) } }).proof).toBeNull();
+    // A matching key with a clear under 12 beats.
+    const short = newDraft();
+    expect(restoreProof(sim, { ...short, proof: { log: NEW_DRAFT_CLEAR, key: mapKey(short) } }).proof).toBeNull();
+    // A key for another map: no longer provable after a reload, dropped.
+    expect(restoreProof(sim, { ...base, proof: { log: LONG_PROOF, key: 'EXIT|other|' } }).proof).toBeNull();
+    expect(restoreProof(sim, base)).toEqual(base);
   });
 });
 

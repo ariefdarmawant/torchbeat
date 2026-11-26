@@ -388,6 +388,10 @@ async function main() {
     await page.screenshot({ path: OUT + 'forge-export.png' });
     const status0 = await page.$eval('#forge .pkg-status', (e) => [e.dataset.status, e.textContent]);
     check(status0[0] === 'absent', `before upload the status panel reads "${status0[1]}"`);
+    const gate0 = await page.$eval('#forge .publish-gate', (e) => e.textContent);
+    const cmdHidden0 = await page.$eval('#forge .cmd[data-cmd="publish"]', (e) => e.hidden);
+    const pubDisabled0 = await page.$eval('#forge [data-act="publish-dev"]', (e) => e.disabled);
+    check(cmdHidden0 && pubDisabled0 && gate0 === 'Publish opens here once the package is live and checked.', `before upload, Publish is closed and its gnokey command hidden ("${gate0}")`);
     const local = (cmd) => cmd.replace(/^gnokey maketx (\w+) /, `gnokey maketx $1 -home ${keys} -insecure-password-stdin `);
     const dep = spawnSync('sh', ['-c', local(addpkgShown)], { cwd: downloads, env: ENV, encoding: 'utf8', input: `${PW}\n` });
     const depOut = `${dep.stdout}${dep.stderr}`;
@@ -397,6 +401,8 @@ async function main() {
     await page.waitForSelector('#forge .pkg-status[data-status="live"]', { timeout: 20_000 });
     check(true, `the status panel saw the package live after ${((Date.now() - tLive) / 1000).toFixed(1)} s`);
     await page.waitForSelector('#forge [data-act="publish-dev"]:not([disabled])', { timeout: 5000 });
+    const cmdShown = await page.$eval('#forge .cmd[data-cmd="publish"]', (e) => !e.hidden);
+    check(cmdShown, 'once the live room.gno matches the export, Publish opens and the gnokey command shows');
     await sleep(300);
     await page.screenshot({ path: OUT + 'forge-live.png' });
     await page.click('#forge [data-act="publish-dev"]');

@@ -1689,8 +1689,17 @@ body[data-forge] #race {
   }
 }
 
-.publish-result {
+.publish-result,
+.publish-gate {
   margin: 8px 0 0;
+}
+
+.publish-gate {
+  color: var(--dim);
+}
+
+.publish-gate[data-tone='bad'] {
+  color: var(--red);
 }
 
 .publish-result[data-tone='ok'] {

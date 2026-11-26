@@ -74,6 +74,7 @@ const CHECK_TEXT: Record<string, string> = {
   canon: 'This exact map is already on the world. Change something to make it yours.',
   proof: 'Your proof does not clear the room on the hub. Test-play it again.',
   par: 'The proof is shorter than 12 beats. Make the route longer and test-play again.',
+  unchecked: 'A cell beside the hub. The hub could not check the rest of the room just now (the cells it tried are taken). Check again.',
   caller: 'Publish must be called by you directly, with gnokey or Adena, not through another realm.',
 };
 
@@ -130,12 +131,15 @@ export async function checkPlacement(q: HubQuery, hubPath: string, i: PlaceInput
   if (code !== 'cell') return { ok: false, code, text: checkText(code) };
   const problem = cellProblem(ctx.rooms, i.x, i.y, ctx.owner);
   if (!(ctx.owner && inRing(i.x, i.y) && problem === '')) return { ok: false, code, text: checkText('cell', { problem }) };
-  const probe = candidateCells(ctx.rooms, false)[0];
-  const ringOk = 'A cell beside the hub: only the hub admin can publish here.';
-  if (!probe) return { ok: true, code, text: `${ringOk} The hub checks the rest when you publish.` };
-  const rest = await q.qevalString(hubPath, checkRoomExpr({ ...i, x: probe.x, y: probe.y }));
-  if (rest === '' || rest === 'cell') return { ok: true, code, text: `${ringOk} Everything else checks out.` };
-  return { ok: false, code: rest, text: checkText(rest) };
+  // A probe that also answers "cell" (taken meanwhile) checked nothing past the cell:
+  // try the next one, and never call the room ok unless a probe got past the cell check.
+  for (const probe of candidateCells(ctx.rooms, false).slice(0, 3)) {
+    const rest = await q.qevalString(hubPath, checkRoomExpr({ ...i, x: probe.x, y: probe.y }));
+    if (rest === 'cell') continue;
+    if (rest === '') return { ok: true, code, text: 'A cell beside the hub: only the hub admin can publish here. Everything else checks out.' };
+    return { ok: false, code: rest, text: checkText(rest) };
+  }
+  return { ok: false, code: 'unchecked', text: checkText('unchecked') };
 }
 
 /** The hub admin's address, or null when it cannot be read. */
@@ -180,6 +184,8 @@ export class PkgWatch {
   live = false;
   private stopped = true;
   private timer: ReturnType<typeof setTimeout> | undefined;
+  /** Bumped by start() and stop(): a read that answers for an older loop is dropped and schedules nothing. */
+  private gen = 0;
 
   constructor(
     private readonly read: () => Promise<PkgMeta>,
@@ -190,30 +196,32 @@ export class PkgWatch {
   start(): void {
     if (!this.stopped) return;
     this.stopped = false;
-    void this.tick();
+    void this.tick(++this.gen);
   }
 
   stop(): void {
     this.stopped = true;
+    this.gen++;
     clearTimeout(this.timer);
   }
 
-  private async tick(): Promise<void> {
-    if (this.stopped) return;
+  private async tick(gen: number): Promise<void> {
+    if (gen !== this.gen) return;
     try {
       const m = await this.read();
-      if (this.stopped) return;
+      if (gen !== this.gen) return;
       this.onUpdate(m.reason ? { status: m.status, reason: m.reason } : { status: m.status });
       if (m.status === 'live') {
         this.live = true;
         this.stopped = true;
+        this.gen++;
         return;
       }
     } catch (e) {
-      if (this.stopped) return;
+      if (gen !== this.gen) return;
       this.onUpdate({ status: 'error', message: e instanceof Error ? e.message : String(e) });
     }
-    this.timer = setTimeout(() => void this.tick(), this.intervalMs);
+    this.timer = setTimeout(() => void this.tick(gen), this.intervalMs);
   }
 }
 
@@ -230,6 +238,50 @@ export async function deployedSource(readFile: (path: string) => Promise<string>
   } catch {
     return 'unknown';
   }
+}
+
+export type DeployedCheck = 'same' | 'different' | 'unknown';
+
+/** deployedSource, with a failed read ("unknown") tried again up to `attempts` times. */
+export async function confirmDeployed(
+  readFile: (path: string) => Promise<string>,
+  pkgPath: string,
+  roomGno: string,
+  opts: { attempts?: number; delayMs?: number } = {},
+): Promise<DeployedCheck> {
+  const attempts = opts.attempts ?? 3;
+  let v: DeployedCheck = 'unknown';
+  for (let i = 0; i < attempts; i++) {
+    if (i > 0 && opts.delayMs) await new Promise((r) => setTimeout(r, opts.delayMs));
+    v = await deployedSource(readFile, pkgPath, roomGno);
+    if (v !== 'unknown') return v;
+  }
+  return v;
+}
+
+export interface PublishGate {
+  /** The Publish buttons may be pressed. */
+  publish: boolean;
+  /** The gnokey Publish command may be shown. */
+  command: boolean;
+  /** Why not, in plain words (null when open). */
+  message: string | null;
+}
+
+/**
+ * Publish calls whatever code is live at the path. It opens only when the
+ * package is live and its room.gno is known to be this export: never while
+ * that check is pending, failed or found a different version.
+ */
+export function publishGate(pkg: PkgUpdate | null, deployed: DeployedCheck | null): PublishGate {
+  const closed = (message: string): PublishGate => ({ publish: false, command: false, message });
+  if (pkg?.status !== 'live') return closed('Publish opens here once the package is live and checked.');
+  if (deployed === 'same') return { publish: true, command: true, message: null };
+  if (deployed === 'different') {
+    return closed('A different version of this room is live at this path, and packages cannot change. Rename the room to get a new path, then export again.');
+  }
+  if (deployed === 'unknown') return closed('Could not read the uploaded code to check it is this room. Check again.');
+  return closed('Checking that the uploaded code is this room.');
 }
 
 /** The MsgCall that publishes the room at (x, y), for Adena's DoContract. */

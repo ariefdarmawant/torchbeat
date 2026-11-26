@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   PkgWatch,
+  confirmDeployed,
   deployedSource,
+  publishGate,
   candidateCells,
   cellProblem,
   checkPlacement,
@@ -146,6 +148,32 @@ describe('checkRoom through qeval', () => {
     expect(candidateCells(LAUNCH, false).some((p) => p.x === Number(m[1]) && p.y === Number(m[2]))).toBe(true);
   });
 
+  it('for the owner on a ring cell, never calls it ok when no outer probe could check the rest', async () => {
+    // Every probe cell answers "cell" too (taken meanwhile): nothing past the cell was checked.
+    const { q, calls } = fakeQ({ ', 1, -1,': 'cell', '*': 'cell' });
+    const r = await checkPlacement(q, HUB, { ...input, x: 1, y: -1 }, { rooms: LAUNCH, owner: true });
+    expect(r.ok).toBe(false);
+    expect(r.code).toBe('unchecked');
+    expect(r.text).toBe('A cell beside the hub. The hub could not check the rest of the room just now (the cells it tried are taken). Check again.');
+    expect(calls.length).toBe(4); // the ring cell, then up to 3 outer probes
+    // No free outer cell at all: nothing can be checked either.
+    const lone = fakeQ({ ', 1, 0,': 'cell' });
+    const r2 = await checkPlacement(lone.q, HUB, { ...input, x: 1, y: 0 }, { rooms: [], owner: true });
+    expect(r2.ok).toBe(false);
+    expect(r2.code).toBe('unchecked');
+  });
+
+  it('for the owner on a ring cell, uses the next probe when the first is taken', async () => {
+    let n = 0;
+    const q = {
+      async qevalString(_pkg: string, expr: string) {
+        if (expr.includes(', 1, -1,')) return 'cell';
+        return ++n === 1 ? 'cell' : '';
+      },
+    };
+    expect((await checkPlacement(q, HUB, { ...input, x: 1, y: -1 }, { rooms: LAUNCH, owner: true })).ok).toBe(true);
+  });
+
   it('for the owner on a ring cell, still fails on the other checks', async () => {
     const { q } = fakeQ({ ', 1, -1,': 'cell', '*': 'canon' });
     expect(await checkPlacement(q, HUB, { ...input, x: 1, y: -1 }, { rooms: LAUNCH, owner: true })).toEqual({ ok: false, code: 'canon', text: checkText('canon') });
@@ -196,6 +224,29 @@ describe('PkgWatch', () => {
     expect(w.live).toBe(true);
   });
 
+  it('runs a single loop after stop() and start() while a read is in flight', async () => {
+    const resolvers: ((m: PkgMeta) => void)[] = [];
+    const read = vi.fn(() => new Promise<PkgMeta>((r) => resolvers.push(r)));
+    const seen: string[] = [];
+    const w = new PkgWatch(read, (u) => seen.push(u.status));
+    w.start();
+    await vi.advanceTimersByTimeAsync(0);
+    w.stop();
+    w.start(); // a second loop begins while the first read is still out
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read).toHaveBeenCalledTimes(2);
+    resolvers[0]!({ path: 'p', status: 'absent' }); // the old loop's answer: ignored, nothing scheduled
+    resolvers[1]!({ path: 'p', status: 'absent' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(seen).toEqual(['absent']);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(read).toHaveBeenCalledTimes(3);
+    resolvers[2]!({ path: 'p', status: 'absent' });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(read).toHaveBeenCalledTimes(4); // one read per 5 s: one loop
+    w.stop();
+  });
+
   it('stops on request and never overlaps reads', async () => {
     let resolve: (m: PkgMeta) => void = () => undefined;
     const read = vi.fn(() => new Promise<PkgMeta>((r) => (resolve = r)));
@@ -241,5 +292,55 @@ describe('deployedSource', () => {
     expect(await deployedSource(async () => ours.replace(/\n/g, '\r\n'), 'gno.land/r/a/x', ours)).toBe('same');
     expect(await deployedSource(async () => 'package x\n\nconst a = 2\n', 'gno.land/r/a/x', ours)).toBe('different');
     expect(await deployedSource(async () => Promise.reject(new Error('down')), 'gno.land/r/a/x', ours)).toBe('unknown');
+  });
+});
+
+describe('confirmDeployed', () => {
+  const ours = 'package x\n';
+  it('retries a failed read, then gives its answer', async () => {
+    const answers = [new Error('down'), new Error('down'), ours];
+    const read = vi.fn(async () => {
+      const a = answers.shift()!;
+      if (a instanceof Error) throw a;
+      return a;
+    });
+    expect(await confirmDeployed(read, 'gno.land/r/a/x', ours, { attempts: 3, delayMs: 0 })).toBe('same');
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+
+  it('stays unknown when every read fails, and does not retry a real answer', async () => {
+    const fail = vi.fn(async () => Promise.reject(new Error('down')));
+    expect(await confirmDeployed(fail, 'p', ours, { attempts: 3, delayMs: 0 })).toBe('unknown');
+    expect(fail).toHaveBeenCalledTimes(3);
+    const other = vi.fn(async () => 'package y\n');
+    expect(await confirmDeployed(other, 'p', ours, { attempts: 3, delayMs: 0 })).toBe('different');
+    expect(other).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('publishGate', () => {
+  const live = { status: 'live' as const };
+  it('allows Publish (button and gnokey command) only once the live code is this room', () => {
+    expect(publishGate(live, 'same')).toEqual({ publish: true, command: true, message: null });
+    for (const d of [null, 'unknown', 'different'] as const) {
+      const g = publishGate(live, d);
+      expect(g.publish, String(d)).toBe(false);
+      expect(g.command, String(d)).toBe(false);
+      expect(g.message, String(d)).toMatch(/^[A-Z].*\.$/);
+    }
+    expect(publishGate(live, null).message).toBe('Checking that the uploaded code is this room...'.replace('...', '.'));
+    expect(publishGate(live, 'unknown').message).toBe('Could not read the uploaded code to check it is this room. Check again.');
+    expect(publishGate(live, 'different').message).toBe(
+      'A different version of this room is live at this path, and packages cannot change. Rename the room to get a new path, then export again.',
+    );
+  });
+
+  it('keeps Publish closed until the package is live', () => {
+    for (const u of [null, { status: 'absent' as const }, { status: 'inert' as const }, { status: 'error' as const, message: 'x' }]) {
+      const g = publishGate(u, 'same');
+      expect(g.publish).toBe(false);
+      expect(g.command).toBe(false);
+      expect(g.message).toBe('Publish opens here once the package is live and checked.');
+    }
   });
 });

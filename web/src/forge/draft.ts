@@ -380,6 +380,17 @@ export function recordProof(sim: SimApi, d: Draft, log: string): ProofResult {
   return { ok: true, draft: { ...d, proof: { log, key: mapKey(d) } } };
 }
 
+/**
+ * A proof read back from storage is not trusted: it is kept only if its key
+ * is this map's and its log still clears it in 12+ beats on replay. Anything
+ * else is dropped (a proof for another map cannot be checked after a reload).
+ */
+export function restoreProof(sim: SimApi, d: Draft): Draft {
+  if (!d.proof) return d;
+  if (d.proof.key !== mapKey(d)) return { ...d, proof: null };
+  return recordProof(sim, { ...d, proof: null }, d.proof.log).ok ? d : { ...d, proof: null };
+}
+
 // ----- text fields -----
 
 /** Keeps a name to the hub charset and length. Spaces at the ends are left for validation to flag (the author may be typing). */

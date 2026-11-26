@@ -24,6 +24,7 @@ import {
   propsOf,
   recordProof,
   resize,
+  restoreProof,
   SEALED_AT,
   sanitizeLine,
   sanitizeLore,
@@ -43,9 +44,10 @@ import {
   cellProblem,
   checkPlacement,
   checkText,
-  deployedSource,
+  confirmDeployed,
   hubOwner,
   pkgStatusText,
+  publishGate,
   publishMessage,
   type Cell,
   type Placement,
@@ -221,7 +223,8 @@ export class Forge {
   private fileTab: 'room' | 'mod' = 'room';
 
   constructor(private readonly d: ForgeDeps) {
-    this.draft = deserialize(d.storage.getItem(DRAFT_KEY)) ?? newDraft();
+    // A stored proof is replayed before it is trusted (storage can be edited by hand).
+    this.draft = restoreProof(d.sim, deserialize(d.storage.getItem(DRAFT_KEY)) ?? newDraft());
     this.history = new History(this.draft.map);
     this.meta = readMeta(d.storage);
 
@@ -705,6 +708,9 @@ export class Forge {
       case 'tab':
         this.fileTab = b.dataset.tab === 'mod' ? 'mod' : 'room';
         return this.renderExport();
+      case 'recheck-code':
+        this.checkDeployed();
+        return this.renderExportStatus();
       case 'publish-adena':
         return void this.publishWithAdena();
       case 'publish-dev':
@@ -1178,16 +1184,26 @@ export class Forge {
       () => this.d.rpc.pkgMeta(r.pkgPath),
       (u) => {
         this.pkg = u;
-        if (u.status === 'live') {
-          void deployedSource((p) => this.d.rpc.qfile(p), r.pkgPath, r.roomGno).then((v) => {
-            this.deployed = v;
-            this.renderExportStatus();
-          });
-        }
+        if (u.status === 'live') this.checkDeployed();
         this.renderExportStatus();
       },
     );
     this.watch.start();
+  }
+
+  /**
+   * Publish runs whatever code is live at the path, so it opens only once the
+   * live room.gno is known to be this export (publishGate). Failed reads are
+   * retried; an answer for an older export is dropped.
+   */
+  private checkDeployed(): void {
+    const r = this.exported!;
+    this.deployed = null;
+    void confirmDeployed((p) => this.d.rpc.qfile(p), r.pkgPath, r.roomGno, { attempts: 3, delayMs: 2000 }).then((v) => {
+      if (this.exported !== r) return;
+      this.deployed = v;
+      this.renderExportStatus();
+    });
   }
 
   private renderExport(): void {
@@ -1240,7 +1256,8 @@ export class Forge {
           {},
           h('p', {}, `Publish it at cell ${c.x}, ${c.y}. Adena will ask you to approve the call.`),
           h('div', { cls: 'row publish-row' }),
-          h('p', { cls: 'quiet' }, 'Or with gnokey:'),
+          h('p', { cls: 'publish-gate' }),
+          h('p', { cls: 'quiet publish-cmd-label' }, 'Or with gnokey:'),
           h('div', { cls: 'cmd', data: { cmd: 'publish' } }),
           h('p', { cls: 'publish-result', hidden: true }),
         ),
@@ -1273,14 +1290,21 @@ export class Forge {
     if (st) {
       st.dataset.status = u?.status ?? 'waiting';
       st.textContent = u ? pkgStatusText(u) : 'Checking...';
-      if (u?.status === 'live' && this.deployed === 'different') {
-        st.dataset.status = 'error';
-        st.textContent = 'A different version of this room is already live at this path, and packages cannot change. Rename the room to get a new path, then export again.';
-      }
+      if (u?.status === 'live' && this.deployed === 'different') st.dataset.status = 'error';
     }
+    const gate = publishGate(u, this.deployed);
+    const note = box.querySelector<HTMLElement>('.publish-gate');
+    if (note) {
+      note.hidden = !gate.message || !!this.meta.published;
+      note.dataset.tone = this.deployed === 'different' ? 'bad' : '';
+      note.replaceChildren(gate.message ?? '');
+      if (u?.status === 'live' && this.deployed === 'unknown') note.append(' ', btn(['Check again'], 'recheck-code', 'link'));
+    }
+    // The gnokey Publish command would run the live code too: shown only when the gate is open.
+    for (const e of box.querySelectorAll<HTMLElement>('.cmd[data-cmd="publish"], .publish-cmd-label')) e.hidden = !gate.command;
     const row = box.querySelector<HTMLElement>('.publish-row');
     if (row) {
-      const live = u?.status === 'live' && this.deployed !== 'different';
+      const live = gate.publish;
       const done = !!this.meta.published;
       const adena = btn([this.publishing ? 'Waiting for Adena...' : 'Publish with Adena'], 'publish-adena', 'primary');
       (adena as HTMLButtonElement).disabled = !live || this.publishing || done;
@@ -1360,6 +1384,8 @@ export class Forge {
   private async publishWith(send: () => Promise<string>): Promise<void> {
     const r = this.exported!;
     const c = this.meta.cell!;
+    // Never call Publish unless the live code is known to be this export.
+    if (!publishGate(this.pkg, this.deployed).publish) return;
     this.publishing = true;
     this.publishErr = null;
     this.publishErrCell = false;
