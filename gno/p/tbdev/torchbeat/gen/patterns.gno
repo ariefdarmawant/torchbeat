@@ -46,14 +46,14 @@ const (
 )
 
 var patFlags = [NumPatterns]uint8{
-	PatSpikes:    fWarm,
+	PatSpikes:    fWarm | fSlay, // the arena: stepping stones among spikes, slimes closing in
 	PatGap:       fWarm,
 	PatCrumble:   fWarm,
 	PatGate:      fWarm,
 	PatArchers:   fWarm | fSlay,
 	PatSlimes:    fWarm | fSlay,
 	PatBrute:     0,
-	PatGargoyle:  fWarm,
+	PatGargoyle:  fWarm | fSlay, // the arena's foes are its slimes; gargoyles never count for SLAY
 	PatFireRun:   0,
 	PatShove:     fWarm | fSlay,
 	PatChase:     0, // a collapsing trail can strand a slime, so never a SLAY arena
@@ -155,17 +155,29 @@ func (b *builder) placePatterns() bool {
 		// then hunt down what is left, then take the exit.
 		r := &b.rooms[main]
 		b.cur = r
-		// The pattern's route stops inside, on B, not in the exit's doorway.
+		// The hunt starts where the pattern's route ends, short of its walk to
+		// the exit: crossing the arena first only to come back for the foes
+		// wastes beats.
 		if l := &r.steps[r.ns-1]; l.op == opGoto && l.at == r.out {
-			l.at = r.at(b, r.bx, r.by)
+			r.ns--
 		}
 		// Every arena tile, from a random one on, until the arena has its foes.
 		n := r.w * r.h
 		o := b.r.intn(n)
 		for k := 0; k < n && b.foes() < finaleFoes; k++ {
 			x, y := (o+k)%n%r.w, (o+k)%n/r.w
-			if r.fromA(x, y) >= 4 && !b.inArcherLine(r.at(b, x, y)) {
-				b.monL(r, sim.KSlime, x, y, 3, uint8(b.r.intn(4)))
+			i := r.at(b, x, y)
+			if r.fromA(x, y) < 4 || b.inArcherLine(i) {
+				continue
+			}
+			// A spike arena has little plain floor: a slime may start on a
+			// spike tile off the route, which becomes floor under it.
+			spiked := b.tiles[i] == tileSpike && !b.onRoute(x, y)
+			if spiked {
+				b.tiles[i] = tileFloor
+			}
+			if !b.monL(r, sim.KSlime, x, y, 3, uint8(b.r.intn(4))) && spiked {
+				b.tiles[i] = tileSpike
 			}
 		}
 		r.addStep(opHunt, 0, 0)
@@ -179,7 +191,9 @@ func (b *builder) placePatterns() bool {
 		mlv = 1
 	}
 	pool := minorPool[b.lvl] &^ (uint32(1) << b.pat)
-	if b.n == 1 {
+	// Floor 1 is one pattern, or two half the time (its layouts are few, and
+	// a second pattern keeps them from repeating).
+	if b.n == 1 && b.r.coin() {
 		pool = 0
 	}
 	if b.fallback {
@@ -380,7 +394,8 @@ func (b *builder) cornerSteps(r *room) {
 	for i := 1; i+1 < b.rn; i++ {
 		dx0, dy0 := b.rtx[i]-b.rtx[i-1], b.rty[i]-b.rty[i-1]
 		dx1, dy1 := b.rtx[i+1]-b.rtx[i], b.rty[i+1]-b.rty[i]
-		if (dx0 != dx1 || dy0 != dy1) && r.ns < maxSteps-1 {
+		// Leave room for the exit goto and the finale's hunt and goto.
+		if (dx0 != dx1 || dy0 != dy1) && r.ns < maxSteps-3 {
 			b.gotoL(r, b.rtx[i], b.rty[i])
 		}
 	}
@@ -486,11 +501,13 @@ func (b *builder) patArchers(r *room, lv int) bool {
 	if b.slay {
 		n++
 	}
-	placed := 0
-	for try := 0; try < 24 && placed < n; try++ {
-		x, y := b.r.intn(r.w), b.r.intn(r.h)
+	// Every tile, from a random one on, until the gallery has its archers.
+	placed, cells := 0, r.w*r.h
+	o := b.r.intn(cells)
+	for k := 0; k < cells && placed < n; k++ {
+		x, y := (o+k)%cells%r.w, (o+k)%cells/r.w
 		i := r.at(b, x, y)
-		if y == r.ay || r.fromA(x, y) < 3 || b.nearRoute(x, y) || !b.seesRoute(i) ||
+		if y == r.ay || r.fromA(x, y) < 2 || b.onRoute(x, y) || !b.seesRoute(i) ||
 			b.line(i, r.cp) || b.line(i, r.out) || b.nearArcher(i) {
 			continue
 		}
@@ -546,7 +563,8 @@ func (b *builder) patSlimes(r *room, lv int) bool {
 // patBrute: a trench splits the room and a brute paces the far bank. It
 // cannot cross pits, so it keeps opposite the hero; walk along the near bank to
 // draw it off the landing, then dash across and keep moving while it winds up
-// (two beats) before its blow. Full: a second brute on the far bank.
+// (two beats) before its blow. Full: a second brute on the far bank (not in
+// the finale's arena).
 func (b *builder) patBrute(r *room, lv int) bool {
 	gx, ok := b.trench(r, 2)
 	if !ok || r.h < 3 || b.spare() < 1 {
@@ -563,7 +581,9 @@ func (b *builder) patBrute(r *room, lv int) bool {
 	for y := 0; y < r.h; y++ {
 		b.put(r, gx, y, tilePit)
 	}
-	if lv >= 1 {
+	// Full: a second brute. Not in the finale's arena, where every brute must
+	// be killed; slimes fill it instead.
+	if lv >= 1 && !b.slay {
 		b.monL(r, sim.KBrute, r.w-1, r.h-1-by, 3, uint8(b.r.intn(2)))
 	}
 	b.gotoL(r, gx-1, r.ay)
@@ -798,10 +818,9 @@ func (b *builder) patCrossfire(r *room, lv int) bool {
 	return true
 }
 
-// nearArcher reports whether an archer already placed is within one row or
-// one column of tile i. Then neither archer's lines cross the other's row,
-// column or diagonal tiles, so each can be walked up to from a diagonal and
-// struck without stepping into the other's line.
+// nearArcher reports whether an archer already placed shares a row or column
+// with tile i (they would only shoot each other, and their lines would cover
+// each other's approach), or touches it.
 func (b *builder) nearArcher(i int) bool {
 	x, y := i%b.w, i/b.w
 	for j := 0; j < b.nmons; j++ {
@@ -809,7 +828,7 @@ func (b *builder) nearArcher(i int) bool {
 			continue
 		}
 		ax, ay := b.mons[j].at%b.w, b.mons[j].at/b.w
-		if abs(ax-x) <= 1 || abs(ay-y) <= 1 {
+		if ax == x || ay == y || abs(ax-x) <= 1 && abs(ay-y) <= 1 {
 			return true
 		}
 	}
@@ -837,10 +856,18 @@ func (b *builder) shield(r *room, x, y int) {
 // placed.
 func (b *builder) laneGargoyles(r *room, n int, onPit bool) int {
 	placed := 0
-	lastX := -9
+	var lanes [4]int
 	for try := 0; try < 16 && placed < n && b.spare() > 0; try++ {
 		x := 1 + b.r.intn(r.w-1)
-		if r.turn && x == r.bx || x-lastX < 2 && lastX-x < 2 {
+		if r.turn && x == r.bx {
+			continue
+		}
+		// A tile between lanes, or they are one wall of fire.
+		apart := true
+		for k := 0; k < placed; k++ {
+			apart = apart && abs(x-lanes[k]) >= 2
+		}
+		if !apart {
 			continue
 		}
 		// The lane must cross the route at exactly one tile: a lane running
@@ -859,20 +886,31 @@ func (b *builder) laneGargoyles(r *room, n int, onPit bool) int {
 		if ry < r.h/2 {
 			gy, face = r.h-1, 0
 		}
-		if b.onRoute(x, gy) || gy-ry < 2 && ry-gy < 2 {
+		if b.onRoute(x, gy) || gy-ry < 2 && ry-gy < 2 || b.gargoyleNear(r.at(b, x, gy)) {
 			continue
 		}
 		if onPit {
 			b.put(r, x, gy, tileFloor)
 		}
 		if b.monL(r, sim.KGargoyle, x, gy, face, uint8(b.r.intn(4))) {
+			lanes[placed] = x
 			placed++
-			lastX = x
 		} else if onPit {
 			b.put(r, x, gy, tilePit)
 		}
 	}
 	return placed
+}
+
+// gargoyleNear reports a gargoyle on a tile touching tile i (diagonals too).
+func (b *builder) gargoyleNear(i int) bool {
+	for j := 0; j < b.nmons; j++ {
+		g := b.mons[j]
+		if g.kind == sim.KGargoyle && abs(g.at%b.w-i%b.w) <= 1 && abs(g.at/b.w-i/b.w) <= 1 {
+			return true
+		}
+	}
+	return false
 }
 
 // pillars walls a few tiles off the route, away from the doors.

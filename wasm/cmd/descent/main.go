@@ -10,8 +10,11 @@
 //	go run ./cmd/descent -heavy 12                         the floors whose replay costs most
 //
 // -prove replays every floor's witness under relics 0, 1 and 2 from 1 HP and
-// checks it clears with zero damage, and that the witness length and monster
-// count sit inside the floor band's ranges; it stops at the first bad floor.
+// checks it clears with zero damage, that the witness length and monster
+// count sit inside the floor band's ranges, that no monster starts within two
+// tiles of the start and no gargoyles touch, that the floor names a main
+// pattern it holds and one chest per day, and that a route taking the chest
+// (gen.ChestWitness) also clears under every relic. It counts every failure.
 // -variety checks a span of days: consecutive days play different main-pattern
 // sets, and no floor repeats (canonical hash). -beam-sample runs cmd/solve's
 // beam search on a spread of floors and compares its best route with the
@@ -108,52 +111,61 @@ func check(day uint32, n int, f gen.Floor) error {
 	if (f.Objective == "SLAY") != (n == gen.Floors) {
 		return fmt.Errorf("objective %s on floor %d", f.Objective, n)
 	}
-	if f.HasChest && !chestReachable(&m) {
-		return fmt.Errorf("chest cannot be walked to")
+	if f.Pattern >= gen.NumPatterns {
+		return fmt.Errorf("pattern %d: the main pattern was never placed", f.Pattern)
+	}
+	if f.HasChest != strings.Contains(f.Grid, "C") {
+		return fmt.Errorf("HasChest %v disagrees with the grid", f.HasChest)
+	}
+	if err := spacing(&m); err != nil {
+		return err
+	}
+	if f.HasChest {
+		// The chest must not strand the hero: a route that opens it must
+		// still clear, checked on the engine.
+		w := gen.ChestWitness(day, uint8(n))
+		if w == "" {
+			return fmt.Errorf("no route takes the chest and clears")
+		}
+		for relic := uint8(0); relic <= 2; relic++ {
+			r := sim.RunFrom(&m, relic, 1, w)
+			if !r.Cleared || r.Damage != 0 || !r.Chest {
+				return fmt.Errorf("relic %d: chest route %s, damage %d, chest %v", relic, r.Reason, r.Damage, r.Chest)
+			}
+		}
 	}
 	return nil
 }
 
-// chestReachable reports whether the chest can be reached from the start by
-// steps over tiles that are not walls or pits, and dashes over one pit tile
-// (gates count as open: the route's own plate opens them).
-func chestReachable(m *sim.Map) bool {
-	w, h := int(m.W), int(m.H)
-	open := func(x, y int) bool {
-		if x < 0 || y < 0 || x >= w || y >= h {
-			return false
+// spacing checks that no monster starts within two tiles (Chebyshev) of the
+// start and no two gargoyles touch.
+func spacing(m *sim.Map) error {
+	cheb := func(x0, y0, x1, y1 int8) int {
+		dx, dy := int(x0-x1), int(y0-y1)
+		if dx < 0 {
+			dx = -dx
 		}
-		t := m.Tiles[y*w+x]
-		return t != sim.TWall && t != sim.TPit
+		if dy < 0 {
+			dy = -dy
+		}
+		if dx > dy {
+			return dx
+		}
+		return dy
 	}
-	seen := make([]bool, w*h)
-	q := []int{int(m.StartY)*w + int(m.StartX)}
-	seen[q[0]] = true
-	for len(q) > 0 {
-		i := q[0]
-		q = q[1:]
-		if m.Tiles[i] == sim.TChest {
-			return true
+	for i := 0; i < int(m.NMons); i++ {
+		a := m.Mons[i]
+		if cheb(a.X, a.Y, m.StartX, m.StartY) <= 2 {
+			return fmt.Errorf("monster at (%d,%d) within 2 of the start", a.X, a.Y)
 		}
-		x, y := i%w, i/w
-		for _, d := range [4][2]int{{0, -1}, {1, 0}, {0, 1}, {-1, 0}} {
-			nx, ny := x+d[0], y+d[1]
-			if !open(nx, ny) {
-				if nx < 0 || ny < 0 || nx >= w || ny >= h || m.Tiles[ny*w+nx] != sim.TPit {
-					continue
-				}
-				nx, ny = nx+d[0], ny+d[1] // dash over the pit
-				if !open(nx, ny) {
-					continue
-				}
-			}
-			if j := ny*w + nx; !seen[j] {
-				seen[j] = true
-				q = append(q, j)
+		for j := i + 1; j < int(m.NMons); j++ {
+			b := m.Mons[j]
+			if a.Kind == sim.KGargoyle && b.Kind == sim.KGargoyle && cheb(a.X, a.Y, b.X, b.Y) <= 1 {
+				return fmt.Errorf("gargoyles touch at (%d,%d) and (%d,%d)", a.X, a.Y, b.X, b.Y)
 			}
 		}
 	}
-	return false
+	return nil
 }
 
 func prove(from, to uint32) bool {
@@ -166,15 +178,31 @@ func prove(from, to uint32) bool {
 	for b := range mons {
 		mons[b][0] = 99
 	}
+	failures := 0
+	fail := func(day uint32, n int, f gen.Floor, err error) {
+		failures++
+		if failures <= 5 {
+			fmt.Printf("FAIL day %d (%s) floor %d [%s]: %v\n%s\nprops %q witness %s\n",
+				day, dateOf(day), n, gen.PatternName(f.Pattern), err, f.Grid, f.Props, f.Witness)
+		} else {
+			fmt.Printf("FAIL day %d (%s) floor %d [%s]: %v\n", day, dateOf(day), n, gen.PatternName(f.Pattern), err)
+		}
+	}
 	for day := from; day <= to; day++ {
+		chests := 0
 		for n := 1; n <= gen.Floors; n++ {
 			f := gen.Make(day, uint8(n))
-			if err := check(day, n, f); err != nil {
-				fmt.Printf("FAIL day %d (%s) floor %d [%s]: %v\n%s\nprops %q witness %s\n",
-					day, dateOf(day), n, gen.PatternName(f.Pattern), err, f.Grid, f.Props, f.Witness)
-				return false
-			}
 			floors++
+			if f.HasChest {
+				chests++
+				if n < 4 || n > 7 {
+					fail(day, n, f, fmt.Errorf("chest on floor %d", n))
+				}
+			}
+			if err := check(day, n, f); err != nil {
+				fail(day, n, f, err)
+				continue
+			}
 			b := bandOf(n)
 			if len(f.Witness) > longest[b] {
 				longest[b] = len(f.Witness)
@@ -192,10 +220,14 @@ func prove(from, to uint32) bool {
 				mons[b][1] = k
 			}
 		}
+		if chests != 1 {
+			failures++
+			fmt.Printf("FAIL day %d (%s): %d chests, want 1\n", day, dateOf(day), chests)
+		}
 	}
-	fmt.Printf("prove: %d floors (%d days, %s to %s) x 3 relics, failures 0, %s\n",
-		floors, to-from+1, dateOf(from), dateOf(to), time.Since(start).Round(time.Millisecond))
-	ok := true
+	fmt.Printf("prove: %d floors (%d days, %s to %s) x 3 relics, failures %d, %s\n",
+		floors, to-from+1, dateOf(from), dateOf(to), failures, time.Since(start).Round(time.Millisecond))
+	ok := failures == 0
 	for b, br := range bandRanges {
 		mean := float64(monSum[b]) / float64(monN[b])
 		fmt.Printf("  %-11s witness %d-%d beats, monsters %d-%d (mean %.2f)\n", br.name, shortest[b], longest[b], mons[b][0], mons[b][1], mean)

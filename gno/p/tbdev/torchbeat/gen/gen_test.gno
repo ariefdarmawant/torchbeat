@@ -42,10 +42,17 @@ func parseFloor(t *testing.T, f Floor, day uint32, n int) sim.Map {
 }
 
 func TestDeterministic(t *testing.T) {
-	for _, d := range []uint32{0, testDay0, testDay0 + 400, 22279} {
-		for n := 1; n <= Floors; n += 3 {
-			a, b := Make(d, uint8(n)), Make(d, uint8(n))
-			if a != b {
+	// Make again on a sample day equals the sample built at init; Layout,
+	// which Make starts from, on far-off days (it never runs the engine).
+	fs := floors(t)
+	for n := 1; n <= Floors; n += 3 {
+		if Make(testDay0+5, uint8(n)) != fs[5][n-1] {
+			t.Fatalf("day %d floor %d: two calls differ", testDay0+5, n)
+		}
+	}
+	for _, d := range []uint32{0, testDay0 + 400, 22279} {
+		for n := 1; n <= Floors; n++ {
+			if Layout(d, uint8(n)) != Layout(d, uint8(n)) {
 				t.Fatalf("day %d floor %d: two calls differ", d, n)
 			}
 		}
@@ -207,6 +214,142 @@ func TestLayoutIsMakeWithoutWitness(t *testing.T) {
 				t.Fatalf("day %d floor %d: Layout differs from Make", testDay0+uint32(d), n)
 			}
 		}
+	}
+}
+
+// checkChestRoute replays ChestWitness for a chest floor: it must open the
+// chest and still clear with zero damage under every relic.
+func checkChestRoute(t *testing.T, day uint32, n int) {
+	t.Helper()
+	f := Make(day, uint8(n))
+	if !f.HasChest {
+		t.Fatalf("day %d floor %d: no chest", day, n)
+	}
+	w := ChestWitness(day, uint8(n))
+	if w == "" {
+		t.Fatalf("day %d floor %d: no route takes the chest and clears\n%s", day, n, f.Grid)
+	}
+	m := parseFloor(t, f, day, n)
+	for relic := uint8(0); relic <= 2; relic++ {
+		r := sim.RunFrom(&m, relic, 1, w)
+		if !r.Cleared || r.Damage != 0 || !r.Chest {
+			t.Fatalf("day %d floor %d relic %d: chest route %q gives %s, damage %d, chest %v\n%s",
+				day, n, relic, w, r.Reason, r.Damage, r.Chest, f.Grid)
+		}
+	}
+}
+
+// A chest must never strand the hero: on every chest floor of the sample a
+// route that takes it still clears.
+func TestChestRouteClears(t *testing.T) {
+	fs := floors(t)
+	for d := 0; d < testDays; d++ {
+		for n := 1; n <= Floors; n++ {
+			if fs[d][n-1].HasChest {
+				checkChestRoute(t, testDay0+uint32(d), n)
+			}
+		}
+	}
+}
+
+// Floors whose chest room was a trap before fix round 1 (crumble outside the
+// door, a pit beyond it): 2026-12-21 floor 6 and 2027-11-17 floor 4.
+func TestFormerChestTraps(t *testing.T) {
+	checkChestRoute(t, 20808, 6)
+	checkChestRoute(t, 21139, 4)
+}
+
+// Archer galleries from floor 4 on mostly hold two archers or more.
+func TestArcherGalleriesHoldSeveral(t *testing.T) {
+	fs := floors(t)
+	total, several := 0, 0
+	for d := 0; d < testDays; d++ {
+		for n := 4; n <= Floors; n++ {
+			f := fs[d][n-1]
+			if f.Pattern != PatArchers {
+				continue
+			}
+			total++
+			if strings.Count(f.Grid, "a") >= 2 {
+				several++
+			}
+		}
+	}
+	if total == 0 || several*10 < total*8 {
+		t.Fatalf("%d of %d archer galleries on floors 4+ hold two archers or more, want 80%%", several, total)
+	}
+}
+
+// No two gargoyles stand next to each other (a wall of fire), and no monster
+// of any kind starts within two tiles (Chebyshev) of the start.
+func TestMonsterSpacing(t *testing.T) {
+	fs := floors(t)
+	for d := 0; d < testDays; d++ {
+		for n := 1; n <= Floors; n++ {
+			f := fs[d][n-1]
+			m := parseFloor(t, f, testDay0+uint32(d), n)
+			for i := 0; i < int(m.NMons); i++ {
+				a := m.Mons[i]
+				if cheb(int(a.X), int(a.Y), int(m.StartX), int(m.StartY)) <= 2 {
+					t.Fatalf("day %d floor %d: monster %d at (%d,%d) next to the start\n%s",
+						testDay0+uint32(d), n, i, a.X, a.Y, f.Grid)
+				}
+				for j := i + 1; j < int(m.NMons); j++ {
+					b := m.Mons[j]
+					if a.Kind == sim.KGargoyle && b.Kind == sim.KGargoyle && cheb(int(a.X), int(a.Y), int(b.X), int(b.Y)) <= 1 {
+						t.Fatalf("day %d floor %d: gargoyles side by side at (%d,%d) and (%d,%d)\n%s",
+							testDay0+uint32(d), n, a.X, a.Y, b.X, b.Y, f.Grid)
+					}
+				}
+			}
+		}
+	}
+}
+
+func cheb(x0, y0, x1, y1 int) int {
+	dx, dy := x0-x1, y0-y1
+	if dx < 0 {
+		dx = -dx
+	}
+	if dy < 0 {
+		dy = -dy
+	}
+	if dx > dy {
+		return dx
+	}
+	return dy
+}
+
+// The finale draws from at least six patterns over a year.
+func TestFinaleVariety(t *testing.T) {
+	var seen uint32
+	for d := uint32(0); d < 365; d++ {
+		pats, _ := dayPlan(testDay0 + d)
+		seen |= uint32(1) << pats[Floors-1]
+	}
+	n := 0
+	for p := uint8(0); p < NumPatterns; p++ {
+		if seen&(uint32(1)<<p) != 0 {
+			n++
+		}
+	}
+	if n < 6 {
+		t.Fatalf("floor 10 drew %d patterns over a year, want 6 or more", n)
+	}
+}
+
+// A chest that finds no place is not claimed: HasChest stays honest.
+func TestChestWithNoPlaceIsNotClaimed(t *testing.T) {
+	r := newRng(1, 1)
+	b := &builder{}
+	b.init(&r, 5, PatSpikes, true, false)
+	b.w, b.h = 7, 7
+	for i := 0; i < b.w*b.h; i++ {
+		b.tiles[i] = tileWall
+	}
+	b.placeChest()
+	if b.chest {
+		t.Fatal("placeChest found no tile but the floor still claims a chest")
 	}
 }
 

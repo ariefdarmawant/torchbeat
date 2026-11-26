@@ -84,6 +84,37 @@ func Make(day uint32, n uint8) Floor {
 	return f
 }
 
+// ChestWitness returns a log that opens the floor's chest and still clears
+// the floor with zero damage under every relic, or "" when the floor has no
+// chest or the walk finds no such route. The range proof uses it to show no
+// chest strands the hero; it is not the floor's witness.
+func ChestWitness(day uint32, n uint8) string {
+	f, b := layout(day, n)
+	if !f.HasChest {
+		return ""
+	}
+	m := b.simMap()
+	k := &walker{limit: walkTrials, chest: b.roomAt(b.chestOut) + 1}
+	w, ok := k.walk(b, &m)
+	if !ok || !k.cur().Chest {
+		return ""
+	}
+	return w
+}
+
+// roomAt returns the room whose interior or entry door holds tile i (0 if
+// none does).
+func (b *builder) roomAt(i int) int {
+	x, y := i%b.w, i/b.w
+	for ri := 0; ri < b.nrooms; ri++ {
+		r := &b.rooms[ri]
+		if x >= r.x0 && y >= r.y0 && x < r.x0+r.aw && y < r.y0+r.ah || ri > 0 && r.in == i {
+			return ri
+		}
+	}
+	return 0
+}
+
 // layout draws layouts until one places its main pattern, and returns it with
 // its builder (which holds the plan the walk follows).
 func layout(day uint32, n uint8) (Floor, *builder) {
@@ -93,12 +124,16 @@ func layout(day uint32, n uint8) (Floor, *builder) {
 	pats, chest := dayPlan(day)
 	r := newRng(day, n)
 	var b *builder
-	for try := 0; try < maxTries+maxFallbacks; try++ {
+	placed := false
+	for try := 0; try < maxTries+maxFallbacks && !placed; try++ {
 		b = &builder{}
 		b.init(&r, n, pats[n-1], n == chest, try >= maxTries)
-		if b.place() {
-			break
-		}
+		placed = b.place()
+	}
+	if !placed {
+		// Never seen in the proven range. Say so rather than name a main
+		// pattern the floor does not hold: the range proof fails on it.
+		b.pat = patPlain
 	}
 	obj := "EXIT"
 	if b.slay {
@@ -234,7 +269,7 @@ func sideOf(c byte) int {
 const (
 	maxCells  = 6
 	maxRooms  = 6
-	maxSteps  = 5
+	maxSteps  = 8
 	maxRoute  = 40
 	tileFloor = byte('.')
 	tileWall  = byte('#')
@@ -287,6 +322,10 @@ type builder struct {
 	monCap      int
 	gates       int
 	start, exit int
+	// The chest's tile and the tile outside its room's door (both the chest
+	// tile when it sits in a room), for the chest route.
+	chestAt, chestOut int
+	chestBox          [4]int // the chest's side room and door: x0, y0, x1, y1
 
 	cellC, cellR [maxCells]int
 	cellRoom     [maxCells]int
@@ -599,14 +638,16 @@ func (b *builder) props() string {
 const startClear = 6
 
 // addMon places a monster on floor tile i unless the floor's monster budget is
-// spent or the tile is taken. Monsters stay sorted by tile.
+// spent, the tile is taken or it is too near the start. Monsters stay sorted
+// by tile.
 func (b *builder) addMon(kind uint8, i int, facing, phase uint8) bool {
 	if b.nmons >= b.monCap || b.tiles[i] != tileFloor || b.monAt(i) {
 		return false
 	}
-	// Nothing that chases starts within startClear tiles of the start.
-	if (kind == sim.KSlime || kind == sim.KBrute) &&
-		abs(i%b.w-b.start%b.w)+abs(i/b.w-b.start/b.w) < startClear {
+	// No monster starts within two tiles (Chebyshev) of the start, and nothing
+	// that chases within startClear steps of it.
+	dx, dy := abs(i%b.w-b.start%b.w), abs(i/b.w-b.start/b.w)
+	if dx <= 2 && dy <= 2 || (kind == sim.KSlime || kind == sim.KBrute) && dx+dy < startClear {
 		return false
 	}
 	j := b.nmons
@@ -630,10 +671,12 @@ func (b *builder) monAt(i int) bool {
 
 // placeChest opens a spare cell next to the route as a side room with the
 // chest in its far corner, behind one spike tile in the doorway. Every spare
-// cell and side is tried, from a random start, for a door whose inner tile is
-// open floor. If none can take a door, the chest goes in the corner of a room
-// tile that is off the route's straight line: a free floor tile with the most
-// walls around it.
+// cell and side is tried, from a random start, for a door whose outer tile is
+// plain floor with another open, non-crumble tile beside it: the way in must
+// still be there on the way out (a crumble there falls once crossed). If no
+// spare cell can take such a door, the chest goes on a free floor tile of a
+// room with the most walls around it; if there is none, the floor holds no
+// chest and says so.
 func (b *builder) placeChest() {
 	n := b.cols * b.rows * 4
 	o0 := b.r.intn(n)
@@ -655,8 +698,8 @@ func (b *builder) placeChest() {
 		off0 := b.r.intn(span)
 		for k := 0; k < span; k++ {
 			door := b.wallTileAt(c, r, s, (off0+k)%span)
-			beyond := door + dx + dy*b.w
-			if t := b.tiles[beyond]; t != tileFloor && t != tileCrum || b.monAt(beyond) {
+			out := door + dx + dy*b.w
+			if b.tiles[out] != tileFloor || b.monAt(out) || !b.firmNeighbor(out, door) {
 				continue
 			}
 			best, bd := -1, -1
@@ -671,6 +714,24 @@ func (b *builder) placeChest() {
 			}
 			b.tiles[door] = tileSpike
 			b.tiles[best] = tileChest
+			b.chestAt, b.chestOut = best, out
+			// The side room and its door, for the chest route's search.
+			b.chestBox = [4]int{b.xs[c], b.ys[r], b.xs[c] + b.cw[c] - 1, b.ys[r] + b.rh[r] - 1}
+			if dx < 0 || dy < 0 {
+				b.chestBox[0], b.chestBox[1] = door%b.w, door/b.w
+				if dy < 0 {
+					b.chestBox[0] = b.xs[c]
+				} else {
+					b.chestBox[1] = b.ys[r]
+				}
+			} else {
+				b.chestBox[2], b.chestBox[3] = door%b.w, door/b.w
+				if dy > 0 {
+					b.chestBox[2] = b.xs[c] + b.cw[c] - 1
+				} else {
+					b.chestBox[3] = b.ys[r] + b.rh[r] - 1
+				}
+			}
 			return
 		}
 	}
@@ -690,9 +751,31 @@ func (b *builder) placeChest() {
 			best, bw = i, walls
 		}
 	}
-	if best >= 0 {
-		b.tiles[best] = tileChest
+	if best < 0 {
+		b.chest = false
+		return
 	}
+	b.tiles[best] = tileChest
+	b.chestAt, b.chestOut = best, best
+	b.chestBox = [4]int{best % b.w, best / b.w, best % b.w, best / b.w}
+}
+
+// firmNeighbor reports whether tile i has an open tile beside it, other than
+// tile from, that is not a pit, wall or crumble.
+func (b *builder) firmNeighbor(i, from int) bool {
+	for s := 0; s < 4; s++ {
+		dx, dy := sideVec(s)
+		j := i + dx + dy*b.w
+		if j == from || j < 0 || j >= b.w*b.h {
+			continue
+		}
+		switch b.tiles[j] {
+		case tileWall, tilePit, tileCrum, tileGate:
+		default:
+			return true
+		}
+	}
+	return false
 }
 
 func abs(v int) int {

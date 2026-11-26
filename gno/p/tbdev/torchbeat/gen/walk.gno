@@ -60,6 +60,9 @@ type walker struct {
 	// huntLight scores the finale's arena by the exit plus a little per foe
 	// left, as cmd/solve does, instead of by foes and the nearest one.
 	huntLight bool
+	// chest is the room (index+1) whose door leads to the chest, when the walk
+	// must take it (ChestWitness); 0 for the floor's own witness.
+	chest int
 }
 
 const far = uint8(255)
@@ -142,6 +145,13 @@ func (k *walker) restore() {
 }
 
 func (k *walker) steps(r *room) bool {
+	// The chest detour: into the chest room and back out, then the plan.
+	if k.chest > 0 && r == &k.b.rooms[k.chest-1] && !k.cur().Chest {
+		b := k.b
+		if !k.goToBox(0, 0, b.w-1, b.h-1, b.chestAt) || !k.goToBox(0, 0, b.w-1, b.h-1, b.chestOut) {
+			return false
+		}
+	}
 	for i := 0; i < r.ns; i++ {
 		s := r.steps[i]
 		ok := false
@@ -210,8 +220,12 @@ func (k *walker) viable(t *sim.Game) bool {
 	}
 	for a := uint8(0); a <= 4; a++ {
 		skip := -1
+		j := -1
 		if a > 0 {
-			o := int(t.Occ[k.oi(int(t.HIdx)+k.off[a-1])])
+			j = k.neighbor(int(t.HIdx), int(a-1))
+		}
+		if j >= 0 {
+			o := int(t.Occ[k.oi(j)])
 			if o >= 1 && o <= sim.MaxMonsters && t.Mons[o-1].Alive && t.Mons[o-1].HP == 1 {
 				skip = o - 1
 			}
@@ -237,8 +251,11 @@ func (k *walker) safeOn(g *sim.Game, a uint8, skip int) bool {
 	pw := int(g.PW)
 	i := int(g.HIdx)
 	moved := false
+	j := -1
 	if a >= 1 {
-		j := i + k.off[a-1]
+		j = k.neighbor(i, int(a-1))
+	}
+	if j >= 0 {
 		o := g.Occ[k.oi(j)]
 		if o == 0 || o == sim.OccPit || o&0xF8 == sim.OccGate && (g.GatesUp || g.Stuck&(1<<(o&7)) != 0) ||
 			o >= 1 && o <= sim.MaxMonsters && !g.Mons[o-1].Alive {
@@ -361,10 +378,28 @@ func (k *walker) monAt(g *sim.Game, i int) int {
 	return -1
 }
 
-// neighbor returns the tile next to i on side s. Tiles the walk reaches are
-// never on the floor's border (the border is wall, and the walk ends on the
-// exit), so no bounds check is needed.
+// neighbor returns the tile next to i on side s, or -1 past the floor's edge
+// (the walk can stand on the exit, which is in the border wall).
 func (k *walker) neighbor(i, s int) int {
+	w := k.b.w
+	switch s {
+	case 0:
+		if i < w {
+			return -1
+		}
+	case 1:
+		if i%w == w-1 {
+			return -1
+		}
+	case 2:
+		if i >= w*(k.b.h-1) {
+			return -1
+		}
+	default:
+		if i%w == 0 {
+			return -1
+		}
+	}
 	return i + k.off[s]
 }
 
@@ -404,7 +439,12 @@ func (k *walker) strike(s int) bool {
 // goTo walks to tile target along r's distance field.
 func (k *walker) goTo(r *room, target int) bool {
 	x0, y0 := r.x0-1, r.y0-1
-	k.bfs(x0, y0, x0+r.aw+1, y0+r.ah+1, target, nil)
+	return k.goToBox(x0, y0, x0+r.aw+1, y0+r.ah+1, target)
+}
+
+// goToBox is goTo over the box [x0, x1] x [y0, y1].
+func (k *walker) goToBox(x0, y0, x1, y1, target int) bool {
+	k.bfs(x0, y0, x1, y1, target, nil)
 	best, stall := far, 0
 	for beat := 0; beat < roomBeats; beat++ {
 		h := int(k.cur().HIdx)
@@ -436,10 +476,10 @@ func (k *walker) goTo(r *room, target int) bool {
 func (k *walker) stepFast(h int) bool {
 	d := k.dist[h] - 1
 	s := k.side
-	nb := h + k.off[s]
-	if k.dist[nb] != d {
+	nb := k.neighbor(h, s)
+	if nb < 0 || k.dist[nb] != d {
 		for s = 0; s < 4; s++ {
-			if nb = h + k.off[s]; k.dist[nb] == d {
+			if nb = k.neighbor(h, s); nb >= 0 && k.dist[nb] == d {
 				break
 			}
 		}
@@ -720,7 +760,7 @@ func (k *walker) hunt(r *room) bool {
 		struck := false
 		h := int(g.HIdx)
 		for s := 0; s < 4 && !struck; s++ {
-			if mi := k.monAt(g, h+k.off[s]); mi >= 0 && g.Mons[mi].Kind != sim.KGargoyle {
+			if nb := k.neighbor(h, s); nb >= 0 && k.monAt(g, nb) >= 0 && g.Mons[k.monAt(g, nb)].Kind != sim.KGargoyle {
 				struck = k.strike(s)
 			}
 		}
@@ -970,7 +1010,7 @@ func (k *walker) search(from, to, width int) bool {
 				if t.Dead || t.Damage != 0 {
 					continue
 				}
-				done := t.Won || int(t.HIdx) == goal && !last
+				done := (t.Won || int(t.HIdx) == goal && !last) && (k.chest == 0 || to < k.chest-1 || t.Chest)
 				c := t
 				c.Beat &= 3
 				hsh := c.StateHash()
@@ -1044,6 +1084,12 @@ func (k *walker) wayLeft(t *sim.Game, to int) int {
 		}
 		return 100*int(t.Foes) + near
 	}
+	// On the chest route, from the chest's room on and until it is taken, the
+	// way left is the way to the chest.
+	if k.chest > 0 && !t.Chest && ri >= k.chest-1 {
+		c := k.b.chestAt
+		return (to-k.chest+1)*200 + 100 + abs(h%k.b.w-c%k.b.w) + abs(h/k.b.w-c/k.b.w)
+	}
 	d := int(k.rdist[ri][h])
 	if d == int(far) {
 		d = 40
@@ -1074,6 +1120,15 @@ func (k *walker) fields4Search() {
 		x0, y0 := r.x0-1, r.y0-1
 		k.bfs(x0, y0, x0+r.aw+1, y0+r.ah+1, r.out, nil)
 		k.rdist[ri] = *k.dist
+	}
+	// The chest's side room belongs to the room its door opens from.
+	if k.chest > 0 {
+		x0, y0, x1, y1 := b.chestBox[0], b.chestBox[1], b.chestBox[2], b.chestBox[3]
+		for y := y0; y <= y1; y++ {
+			for x := x0; x <= x1; x++ {
+				k.roomOf[y*b.w+x] = int8(k.chest - 1)
+			}
+		}
 	}
 }
 
