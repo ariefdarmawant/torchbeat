@@ -324,7 +324,7 @@ export class ChatPanel {
     this.wait.textContent = '';
     switch (gate) {
       case 'guest':
-        this.say.replaceChildren('Players who cleared a room post here. ', this.action('Sign in to post', () => this.hooks.signin()));
+        this.say.replaceChildren('Players who cleared a room on the world map post here. ', this.action('Sign in to post', () => this.hooks.signin()));
         break;
       case 'renew':
         this.say.replaceChildren(this.action(RENEW_LINE, () => this.hooks.renew()));

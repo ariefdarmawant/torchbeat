@@ -218,12 +218,12 @@ describe('ChatPanel', () => {
     expect(q('chat-list').hidden).toBe(false);
 
     chat.update({ gate: 'guest' });
-    expect(state()).toContain('Players who cleared a room post here.');
+    expect(state()).toContain('Players who cleared a room on the world map post here.');
     act()!.click();
     expect(hooks.signin).toHaveBeenCalled();
 
     chat.update({ gate: 'not-clearer' });
-    expect(state()).toBe('Clear a room to join the conversation.');
+    expect(state()).toBe('Clear a room on the world map to join the conversation. Descent floors do not count.');
     expect(form.hidden).toBe(true);
 
     chat.update({ gate: 'renew' });
