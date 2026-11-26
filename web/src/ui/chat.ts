@@ -339,7 +339,8 @@ export class ChatPanel {
       default:
         this.say.textContent = GATE_TEXT[gate];
     }
-    this.state.hidden = !this.state.textContent;
+    // Collapsed, never hidden: the status span stays a live region while empty.
+    this.state.classList.toggle('quiet', !this.state.textContent);
   }
 
   private row(p: TavernPost): HTMLElement {

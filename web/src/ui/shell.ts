@@ -15,7 +15,8 @@
 // generator in the WASM sim, the attempt (game/descent.ts) carries HP and a
 // chest relic from floor to floor, and this browser keeps the day's bests,
 // which also give each floor its ghost. A death ends the attempt; R starts a
-// new one.
+// new one. Today's board (ui/descentboard.ts) sits under the Tavern and is read
+// from the descent realm while it is in view.
 
 import type { App } from '../main';
 import { chainConfig } from '../chain/config';
@@ -23,7 +24,7 @@ import { NetError, Rpc } from '../chain/rpc';
 import { DESCENT_EVENT, QUEUE_EVENTS } from '../chain/hold';
 import { tavernFeed, type PostResult, type TavernFeed } from '../chain/tavern';
 import { claimErrorText, registerPrice, validNym } from '../chain/names';
-import { DescentReader } from '../chain/descent';
+import { DescentReader, type ChainBoardRow } from '../chain/descent';
 import type { SubmitState } from '../chain/descentq';
 import type { Account, AccountDeps } from '../chain/account';
 import { HubReader, OFFLINE_WORLD, WorldFeed, roomFromData, roomPageUrl, shortAddr, type LoadedWorld, type PlayerInfo } from '../chain/hub';
@@ -54,6 +55,7 @@ import { ChatPanel, chatGate } from './chat';
 import { dareUrl, descentDareUrl, parseDare, parseDescentDare, type Dare, type DescentDare, type DescentDareLimits } from './dare';
 import { SaveDesk, type SaveOutcome } from './saves';
 import { descentNote } from './descentnote';
+import { BoardPanel, BoardRefresh, TOP, type BoardScore, type BoardSource } from './descentboard';
 
 type Store = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
@@ -173,6 +175,16 @@ export class Shell {
   private chat: ChatPanel | null = null;
   private tavern: TavernFeed | null = null;
   private tavernIdle = 0;
+  /** Today's descent board under the Tavern, and when it is read (null refresh: the build has no descent). */
+  private board: BoardPanel | null = null;
+  private boardRefresh: BoardRefresh | null = null;
+  /** The last board read: its day, rows, for whom, and that account's chain best when it is not in the rows. */
+  private boardRead: { day: number; rows: ChainBoardRow[]; me: string | null; mine: BoardScore | null } | null = null;
+  private boardSource: BoardSource = 'loading';
+  /** `@name`s of board rows, once r/sys/users answered with one. */
+  private readonly boardNames = new Map<string, string>();
+  /** The submitter's latest state (any run of this page), for why this device's best is not on the board. */
+  private boardSubmit: SubmitState | null = null;
 
   constructor(
     private readonly app: App,
@@ -236,6 +248,7 @@ export class Shell {
   /** Runs after the first frame: wires the UI, loads the world, resumes a saved account, opens a dare. */
   async start(): Promise<void> {
     this.startChat();
+    this.startBoard();
     this.bind();
     this.updateChips();
     const dare = parseDare(location.hash);
@@ -353,12 +366,11 @@ export class Shell {
     const d = this.activeDescent();
     const day = d?.run.day ?? todayUTC();
     const best = this.descents.best(day);
-    const offline = this.loaded.source === 'offline';
     this.app.panels.update({
       descent: { day, floors: this.rules.floors, live: d && !d.run.ended ? { floor: d.run.floor, attempt: d.run.attempt } : null, bestToday: best ? best.floors : null },
-      board: !this.cfg.descentPath ? 'no-descent' : offline ? 'offline' : 'online',
     });
     this.syncChat();
+    this.syncBoard();
     this.app.syncPanels();
   }
 
@@ -384,6 +396,89 @@ export class Shell {
       clearTimeout(this.tavernIdle);
       if (document.hidden) this.tavernIdle = window.setTimeout(() => this.tavern?.stop(), TAVERN_IDLE_MS);
       else this.tavern?.start(); // a no-op while it runs
+    });
+  }
+
+  // ----- today's descent board -----
+
+  /** The board panel, and its reads when the build has a descent: while the social column is in view and the page is shown. */
+  private startBoard(): void {
+    this.board = new BoardPanel(this.app.panels.boardBody);
+    if (this.descentReader) {
+      this.boardRefresh = new BoardRefresh(() => this.readBoard());
+      const sync = () => this.boardRefresh?.setVisible(this.app.panels.socialShown && !document.hidden);
+      this.app.panels.onSocial = sync;
+      document.addEventListener('visibilitychange', sync);
+    }
+    this.syncBoard();
+  }
+
+  /** Today (block time), its board, and the account's own best when it is past the board's rows. */
+  private async readBoard(): Promise<void> {
+    const r = this.descentReader!;
+    const me = this.account?.master ?? null;
+    try {
+      const day = await r.today();
+      const rows = await r.board(day);
+      let mine: BoardScore | null = null;
+      if (me && !rows.some((x) => x.owner === me)) {
+        const b = await r.dayBest(me, day);
+        if (b) mine = { floors: b.floors, beats: b.beats, damage: b.damage };
+      }
+      this.boardRead = { day, rows, me, mine };
+      this.boardSource = 'online';
+      void this.nameBoard(rows, me);
+    } catch (e) {
+      console.warn('torchbeat: descent board', e);
+      this.boardSource = 'offline';
+    }
+    this.syncBoard();
+  }
+
+  /** Reads the `@name` of each shown row (r/sys/users answers are cached by the hub reader); redraws when one arrives. */
+  private async nameBoard(rows: readonly ChainBoardRow[], me: string | null): Promise<void> {
+    const want = [...new Set([...rows.slice(0, TOP).map((x) => x.owner), ...(me ? [me] : [])])].filter((a) => !this.boardNames.has(a));
+    const names = await Promise.all(want.map((a) => this.hub.displayName(a)));
+    let changed = false;
+    want.forEach((a, i) => {
+      // displayName falls back to the short address (no name, or no answer): only a name is kept, so a failed read is asked again.
+      if (names[i]!.startsWith('@')) {
+        this.boardNames.set(a, names[i]!);
+        changed = true;
+      }
+    });
+    if (changed) this.syncBoard();
+  }
+
+  /** Why this device's best of `day` is not on chain: the submitter's line for that run, else the signed-out line. */
+  private boardNote(day: number): string | null {
+    const a = this.account;
+    const signedIn = !!a?.canSign && !this.needsSignin;
+    const renew = signedIn && !!a?.needsRenew;
+    const run = this.descents.bestRun(day);
+    const st = this.boardSubmit;
+    const s = st && run && st.day === day && st.id === run.id ? st : null;
+    if (signedIn && !renew && !s) return null;
+    return descentNote(s, { signedIn, renew }).text;
+  }
+
+  private syncBoard(): void {
+    if (!this.board) return;
+    const me = this.account?.master ?? null;
+    const read = this.boardRead;
+    // Another account since the last read: read its row and best now.
+    if (read && read.me !== me) this.boardRefresh?.landed();
+    const day = read?.day ?? todayUTC();
+    const local = this.descents.best(day);
+    this.board.update({
+      source: this.cfg.descentPath ? this.boardSource : 'no-descent',
+      day,
+      rows: read?.rows ?? null,
+      me,
+      mine: read && read.me === me ? read.mine : null,
+      local: local && { floors: local.floors, beats: local.beats, damage: local.damage },
+      note: this.boardNote(day),
+      name: (a) => (a === me && this.accountName ? this.accountName : (this.boardNames.get(a) ?? shortAddr(a))),
     });
   }
 
@@ -988,6 +1083,12 @@ export class Shell {
 
   /** The submitter moved: if it is about the attempt in play, its card line follows. */
   private onDescentState(st: SubmitState): void {
+    // A floor landed on chain: the board reads again (it shows the new row or rank).
+    const prev = this.boardSubmit;
+    const landed = st.onChain > 0 && (prev?.id !== st.id || prev.onChain !== st.onChain);
+    this.boardSubmit = st;
+    if (landed) this.boardRefresh?.landed();
+    this.syncBoard();
     const run = this.descent?.run;
     if (!run || st.day !== run.day || st.id !== run.id) return;
     this.descentSubmit = st;

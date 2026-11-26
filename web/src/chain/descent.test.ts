@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { chainConfig } from './config';
-import { DescentReader, floorBestDare } from './descent';
+import { DescentReader } from './descent';
 import { NetError } from './rpc';
 
 const cfg = chainConfig({ network: 'local' });
@@ -75,18 +75,31 @@ describe('DescentReader', () => {
     }
   });
 
+  it("reads a day's board, best first, and refuses a shape it does not know", async () => {
+    const row = (o: Record<string, unknown> = {}) => ({ owner: ME, floors: 4, beats: 91, damage: 1, height: 120, ...o });
+    const q = fakeQuery({
+      [`${D}.Board(20784)`]: JSON.stringify([row(), row({ owner: 'g1other', floors: 2, beats: 40, damage: 0, height: 9 })]),
+      [`${D}.Board(20783)`]: '[]',
+      [`${D}.Board(20782)`]: JSON.stringify([row({ beats: -1 })]),
+      [`${D}.Board(20781)`]: '{"rows":[]}',
+      [`${D}.Board(20780)`]: JSON.stringify(Array.from({ length: 51 }, () => row())),
+    });
+    const r = new DescentReader(q, cfg);
+    expect(await r.board(20784)).toEqual([
+      { owner: ME, floors: 4, beats: 91, damage: 1, height: 120 },
+      { owner: 'g1other', floors: 2, beats: 40, damage: 0, height: 9 },
+    ]);
+    expect(await r.board(20783)).toEqual([]);
+    await expect(r.board(20782)).rejects.toThrow(/Board/);
+    await expect(r.board(20781)).rejects.toThrow(/Board/);
+    await expect(r.board(20780)).rejects.toThrow(/Board/);
+  });
+
   it('reads nothing when the build has no descent', async () => {
     const q = fakeQuery({});
     const r = new DescentReader(q, chainConfig({ network: 'onyx' }));
     await expect(r.today()).rejects.toThrow(/descent/);
     await r.prefetchFloorBest(20784, 1);
     expect(q.asked).toEqual([]);
-  });
-});
-
-describe('floorBestDare', () => {
-  it('makes the chain best of a floor a dare in the local dare shape', () => {
-    const fb = { owner: ME, beats: 2, damage: 0, height: 1, log: '22', relic: 2, hp: 4 };
-    expect(floorBestDare(20784, 6, fb)).toEqual({ day: 20784, floor: 6, relic: 2, hp: 4, log: '22' });
   });
 });

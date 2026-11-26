@@ -359,9 +359,16 @@ describe('ChatPanel', () => {
     expect(list.getAttribute('aria-live')).toBe('polite');
   });
 
-  it('says what went wrong in a status line', () => {
-    const { q } = setup();
+  it('says what went wrong in a status line that stays in the page while empty, so a screen reader hears what lands in it', () => {
+    const { chat, q } = setup();
     expect(q('chat-state').all().some((e) => e.getAttribute('role') === 'status')).toBe(true);
+    chat.update({ gate: 'ready', loaded: true, me: ME });
+    expect(q('chat-state').textContent).toBe('');
+    // Visually collapsed, never hidden: display:none would drop the live region.
+    expect(q('chat-state').hidden).toBe(false);
+    expect(q('chat-state').classList.contains('quiet')).toBe(true);
+    chat.update({ gate: 'offline', loaded: true, me: ME });
+    expect(q('chat-state').classList.contains('quiet')).toBe(false);
   });
 
   it('starts over with an honest line when the board was reset', () => {

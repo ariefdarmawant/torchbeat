@@ -150,19 +150,33 @@ describe('Panels', () => {
     expect(sec().textContent).toContain('Not played today on this device.');
   });
 
-  it('gives the chat and board slots a heading; the chat body is left to the Tavern panel', () => {
+  it('gives the Tavern a heading and leaves both bodies to their panels', () => {
     const { els, panels } = setup();
-    panels.update({ board: 'no-descent', descent: { day: 20784, floors: 10, live: null, bestToday: null } });
-    const text = els.socialPanel.textContent;
     // Headings are title case in the DOM (CSS sets the small caps look).
-    expect(text).toContain('The Tavern');
-    expect(text).toContain("Today's descent · 27 Nov");
-    expect(text).toContain('This build has no descent board.');
-    const body = panels.chatBody as unknown as FakeEl;
-    expect(body.parent).toBe(els.socialPanel.byClass('chat-sec')[0]);
-    expect(body.children).toEqual([]);
-    panels.update({ board: 'offline' });
-    expect(els.socialPanel.textContent).toContain('Offline. The board is on gno.land.');
+    expect(els.socialPanel.textContent).toContain('The Tavern');
+    const chat = panels.chatBody as unknown as FakeEl;
+    expect(chat.parent).toBe(els.socialPanel.byClass('chat-sec')[0]);
+    expect(chat.children).toEqual([]);
+    // The board panel (ui/descentboard.ts) draws its own heading and rows.
+    const board = panels.boardBody as unknown as FakeEl;
+    expect(board.parent).toBe(els.socialPanel.byClass('board-sec')[0]);
+    expect(board.children).toEqual([]);
+    expect(els.socialPanel.children.map((c) => c.className)).toEqual(['sec chat-sec', 'sec board-sec']);
+  });
+
+  it('says when the social column shows or hides, so the board reads only while it is seen', () => {
+    const { els, panels } = setup();
+    const seen: boolean[] = [];
+    panels.onSocial = (v) => seen.push(v);
+    panels.layout(1440, 900);
+    expect(seen).toEqual([true]);
+    panels.layout(1280, 900); // still wide: no change
+    panels.layout(390, 844);
+    els.socialToggle.click();
+    els.runToggle.click();
+    panels.layout(1440, 900);
+    expect(seen).toEqual([true, false, true, false, true]);
+    expect(panels.socialShown).toBe(true);
   });
 
   it('lays out the lane: ticks with the kick and threats, and a chip per warning', () => {

@@ -58,6 +58,30 @@ describe('DescentSession: one attempt as the shell plays it', () => {
     expect(new Set(asked)).toEqual(new Set([`${dayD}:1`, `${dayD}:2`])); // asked for the live floor only
   });
 
+  it("the card's dare is the best known run of the floor: the chain's best when it beats this browser's", async () => {
+    const sim = await loadNodeSim();
+    const owner = 'g1u7y667z64x2h7vc6fmpcprgey4ck233jaww9zq';
+    let chainBest: { owner: string; beats: number; damage: number; log: string; relic: number; hp: number } | null = null;
+    const store = new DescentStore(memStore(), () => dayD * 86_400_000);
+    const play = () => {
+      const s = new DescentSession(sim, store, descentRules(sim), dayD, undefined, (_d, n) => (n === 1 ? chainBest : null));
+      s.cleared(s.play().room.id, d1D1); // 19 beats, 1 damage
+      return s;
+    };
+    // No chain best: this run.
+    expect(play().lastDare).toEqual({ day: dayD, floor: 1, relic: 0, hp: 3, log: d1D1 });
+    // A faster chain best of floor 1: the dare is that run, in the same shape.
+    chainBest = { owner, beats: wD1.length, damage: 0, log: wD1, relic: 0, hp: 3 };
+    expect(play().lastDare).toEqual({ day: dayD, floor: 1, relic: 0, hp: 3, log: wD1 });
+    // This browser's best (an earlier attempt) beats a slower chain best: this browser's.
+    chainBest = { owner, beats: 30, damage: 0, log: '0'.repeat(12) + wD1, relic: 0, hp: 3 };
+    const s = new DescentSession(sim, store, descentRules(sim), dayD, undefined, (_d, n) => (n === 1 ? chainBest : null));
+    s.cleared(s.play().room.id, wD1);
+    s.advance();
+    const again = play(); // a slower clear now: the best known is the earlier wD1
+    expect(again.lastDare).toEqual({ day: dayD, floor: 1, relic: 0, hp: 3, log: wD1 });
+  });
+
   it('records the end of the run (a death, a forfeit) in the store, so another tab knows it is final', async () => {
     const died = await session();
     died.s.cleared(died.s.play().room.id, wD1);

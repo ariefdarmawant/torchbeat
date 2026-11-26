@@ -3,7 +3,9 @@
 What Torchbeat's on-chain code promises, what it does not, and what nobody has
 checked yet. Paths are in the source tree's placeholder namespaces
 (`gno.land/p/tbdev/...`, `gno.land/r/tbdev/...`, `gno.land/r/tbother/tavern`);
-`tools/deploy.sh` rewrites them to yours.
+`tools/deploy.sh` rewrites them to yours. The Daily Descent has its own
+paragraph under [What the chain enforces](#what-the-chain-enforces) and a
+section under [What it does not promise](#the-daily-descent).
 
 ## What the chain enforces
 
@@ -43,6 +45,18 @@ player's gas or pad their storage. Hostile-realm cases are filetests in
 **Pages cannot be injected.** Everything `Render` prints comes from validated
 fields and goes through `p/nt/markdown/sanitize`
 (`z_inject_filetest.gno`).
+
+**A descent floor counts only as a replay.** The Daily Descent realm
+(`gno/r/tbdev/torchbeat/descent/descent.gno`) never takes a result either.
+`Reveal` draws the floor again with `gen.Layout` from the attempt's day and
+floor, parses it, and replays the log with `sim.RunFrom` from the hearts and
+relic the attempt carries; only a replayed clear advances the attempt, and a
+replayed death ends it. The day comes from block time, never from a caller. The
+commit binds everything the replay depends on: the hash is
+`torchbeat/v1|owner|descent:day:floor:attempt|relic|log|salt`, so a commit
+cannot be revealed for another player, another day, another floor, another
+attempt or another relic. `Start`, `Commit`, `Cancel` and `Reveal` take user
+calls only. The realm has no admin and no function that edits a board.
 
 **The admin can do little.** The hub owner (the deployer, set in `init`) can
 hide or show a room (`SetHidden`, which emits `RoomHidden`) and hand the role to
@@ -154,9 +168,10 @@ recorded and only fees are lost, but save from one device at a time.
 ### Sessions allow every hub function
 
 The web client's session key is made in the browser, kept in `localStorage`,
-and allowed `vm/exec:<hub>` only, with a 50 GNOT spend limit and a 7-day expiry
+and allowed `vm/exec` on the hub, the descent realm and the Tavern (those the
+build has), with a 50 GNOT spend limit and a 7-day expiry
 (`web/src/chain/session.ts`). Anyone who can read that browser profile can spend
-up to the limit on hub calls as the player until it expires.
+up to the limit on those realms as the player until it expires.
 
 The allow path covers every hub function, `SetHidden` and `TransferAdmin`
 included. So the client reads the hub's `Admin()` before it makes a session
@@ -194,8 +209,9 @@ bytes cost 2,412,800 ugnot). A clear stores progress, board, player, explorer
 index and commit entries; one clear spent 1,032,400 ugnot from the session in
 `npm run e2e:chain`, mostly deposit. A Forge room locks about 1.3 GNOT at addpkg
 and 2.2 GNOT at `Publish` (12,943 and 22,333 bytes for the largest room built).
-Rooms are never removed, so their deposits are never returned. Trim storage
-before any mainnet launch.
+Rooms are never removed, so their deposits are never returned. The Daily
+Descent's deposits are listed [above](#the-daily-descent). Trim storage before
+any mainnet launch.
 
 ### Gas budgets
 
@@ -206,7 +222,73 @@ chain's. Onyx's block limit is 3B gas (`MaxGas`) and its gas price 1 ugnot per
 of headroom (`gno/p/tbdev/torchbeat/sim/filetests/`). Queries such as `Verify`
 and `Render` run under the node's query ceiling of 3B gas (`DefaultQueryMaxGas`
 in gno.land's `pkg/sdk/vm/keeper.go`). The worst room page costs 255.6M gas to
-render (`render_gas_test.gno` probes).
+render (`render_gas_test.gno` probes). A descent `Reveal` is held to the same
+100M: its worst case, 160 beats on the heaviest floor with a full board, is
+73,518,602 gas for the realm's work, about 74.75M with package loading
+(`z_gas_full_cap` filetests in the descent realm).
+
+### The Daily Descent
+
+These come with the descent's design and with how the
+client sends runs.
+
+**Floors are public in advance.** `gen` draws every floor from the day number
+alone, and it is a public package, so anyone can draw next week's floors today
+and search them for fast routes, with a program if they like
+(`wasm/cmd/descent`, `wasm/cmd/solve`). The board measures who found a fast
+route and played or sent it, not who saw the floor first, and it cannot tell a
+route found by a tool from one found by hand. The same is true of every room.
+
+**The day follows block time.** "Today" is the UTC day of the block's time,
+which validators set within consensus limits, not anyone's wall clock. An
+attempt belongs to the day it started: a floor committed before midnight can
+still be revealed after it, but no new commit is taken for an old day's attempt
+(`old day`). A day's board is final once the day has ended and the last reveal
+window (600 blocks) has closed.
+
+**Deposits grow with players, and pruning keeps them bounded.** Each player
+pays once for a record (2,406 bytes, about 0.24 GNOT) and each day keeps one
+packed board of at most 50 rows plus the ten floor bests. A day's first full
+descent by a new player stores 5,553 bytes (about 0.56 GNOT); an improving
+reveal about 162 bytes (the descent realm's storage filetests). A day more than
+7 days old is cut down to its winner, one day per `Start`. Freeing storage
+returns its deposit to the account whose transaction freed it, so whoever's
+`Start` prunes an old day gets that day's refund, not the players who paid for
+it.
+
+**Play is local; only better runs are sent.** Attempts play in the browser
+against the generator's WebAssembly build. Only an attempt that beats the
+player's best of the day on chain is sent, and only its cleared floors: a death
+or an out-of-time floor is never revealed, so the chain never learns of failed
+tries. Each floor is a `Commit`, then a `Reveal` in a later block, sent by the
+play key in the background (`web/src/chain/descentq.ts`). A run of day D is
+sent only while the chain's day is D; after midnight its remaining floors stay
+on the device.
+
+**The play key's scope.** The session key the client makes at sign-in may call
+the hub, the descent realm and the Tavern (`vm/exec` on those three paths), up
+to 50 GNOT of spend over its life (fees and deposits count), and expires after
+7 days (`web/src/chain/session.ts`). Anyone who can read the browser profile
+can use it within those limits until it expires or is revoked. A key made
+before the descent and the Tavern existed lacks their paths and cannot be
+amended, so the client asks the player to sign once more.
+
+**Two tabs, one player.** Only one tab sends a player's descent at a time: an
+exclusive lock per player (Web Locks, else a lease in `localStorage` that
+lapses after 60 s) makes a second tab report "busy" and send nothing. If two
+tabs play at once, the better run is the one sent; the other is told why it was
+not. Even without the lock, the realm refuses a duplicate `Commit` or `Reveal`
+(`pending`, `none`), and every refusal shows in the signer's simulation before
+broadcast, so it costs no fee. Two devices are not covered by the lock: a
+`Start` on one replaces the other's chain attempt, and the other device's
+sender starts again from its own run, at most three times per run.
+
+**A run cut off may stay unsent.** The sender keeps its place in
+`localStorage` and picks the run up after a reload, sign-in or reconnect. A run
+whose tab closes before its end is recorded may be treated as still live in
+another tab, and a run whose day the chain has left is never sent. Either way
+the floors stay on the device, and the board under the Tavern shows that
+device's best as "not submitted" with the reason.
 
 ## Checked on Onyx
 
@@ -226,7 +308,8 @@ These are readings of a live testnet, which governance can change.
 ## Not verified
 
 - **Onyx.** Nothing has been deployed to Onyx yet. Everything here was run on
-  gnodev v1.8.0-rc.1 and gno's integration test chain. The approver's enable
+  gnodev v1.8.0-rc.1 and gno's integration test chain. The enable step of `gen`
+  and the descent realm under the inert policy has not been measured at all. The approver's enable
   step was measured there under the inert policy: sim 10.1M, commit 4.5M, hub
   34.4M, each room 22.3M, tavern 25.0M gas, all under the roughly 100M
   cap the design notes give; a calibration against three real Onyx enables put

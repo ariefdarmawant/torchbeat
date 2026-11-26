@@ -614,6 +614,8 @@ button.link.gold {
   padding: 0 4px 0 0;
   list-style: none;
   overflow-y: auto;
+  /* chat.ts keeps the reader's place by hand when old rows are trimmed; the browser's anchoring would move it twice. */
+  overflow-anchor: none;
   overflow-wrap: anywhere;
   scrollbar-width: thin;
   scrollbar-color: var(--stone) transparent;
@@ -714,8 +716,14 @@ button.link.gold {
   cursor: default;
 }
 
-.panel .chat-state[hidden] {
-  display: none;
+/* Empty: out of the layout (no gap in the column) but still in the page, so its status span stays a live region. */
+.panel .chat-state.quiet {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .chat-count {
@@ -727,6 +735,92 @@ button.link.gold {
 
 .board-body {
   padding: 2px 0 0;
+}
+
+/* Today's descent: rank, player, floors, beats, damage; numbers right-aligned in tabular columns. */
+.board-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 14px;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+}
+
+.board-table[hidden],
+.panel .board-state[hidden],
+.panel .board-why[hidden] {
+  display: none;
+}
+
+.board-table th {
+  padding: 0 0 4px;
+  font-size: 11px;
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: uppercase;
+  color: var(--dim);
+  text-align: left;
+}
+
+.board-table td {
+  padding: 3px 0;
+  border-top: 1px solid var(--rule);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Pixel widths: header and body cells use different font sizes, and the fixed layout takes the header's. */
+.board-table .rank {
+  width: 24px;
+  color: var(--dim);
+}
+
+.board-table .num {
+  width: 44px;
+  text-align: right;
+}
+
+.board-table .num:last-child {
+  width: 36px;
+}
+
+.board-row:first-child .who {
+  color: var(--gold);
+}
+
+.board-row.me td {
+  color: var(--flame);
+}
+
+.board-row.me .rank {
+  color: var(--flame);
+}
+
+/* The player's row past the top 10, and this device's unsent best: set apart from the list above. */
+.board-row.me:nth-child(n + 11) td,
+.board-row.local td {
+  border-top: 2px solid var(--stone);
+}
+
+.board-row.local td {
+  color: var(--dim);
+  font-style: italic;
+}
+
+.board-row .tag {
+  display: block;
+  font-size: 11px;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  font-style: normal;
+  color: var(--gold);
+}
+
+.panel .board-state,
+.panel .board-why {
+  font-size: 13px;
 }
 
 .note {

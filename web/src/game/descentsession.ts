@@ -50,7 +50,11 @@ export class DescentSession {
   phase: DescentPhase = 'floor';
   /** The card for the 'card' and 'over' phases. */
   card: DescentCard | null = null;
-  /** The last floor cleared, as a dare. */
+  /**
+   * The last floor cleared, as a dare: the best known run of that floor (the
+   * chain's best of the day, unless this browser's, this clear included, is
+   * better), so a shared dare is always the run to beat.
+   */
   lastDare: FloorDare | null = null;
   /** The floor of the live room (or of the one just played). */
   floor: DescentFloor;
@@ -112,7 +116,8 @@ export class DescentSession {
     if (!res.cleared) return this.unconfirmed(`the replay ended "${res.reason}"`);
     const outcome = run.next(log, res, this.floor);
     this.store.noteClear(run);
-    this.lastDare = { day: run.day, floor: n, relic: relicIn, hp: hpIn, log };
+    const best = floorGhost(this.store, run.day, n, this.chainBest(run.day, n));
+    this.lastDare = best ? { day: run.day, floor: n, relic: best.relic, hp: best.hp, log: best.log } : { day: run.day, floor: n, relic: relicIn, hp: hpIn, log };
     if (outcome === 'done') {
       const best = this.store.best(run.day);
       return this.show('over', {

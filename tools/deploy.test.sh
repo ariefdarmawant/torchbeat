@@ -25,10 +25,15 @@ TNS=g1u7y667z64x2h7vc6fmpcprgey4ck233jaww9zq
 PLAY=https://play.example.test/torchbeat
 ROOM_ORDER="cellar leap waltz gallery gate bridge"
 pkg_order() { # the deploy order, as paths under gno.land/
-  PKG_ORDER="p/$NS/torchbeat/sim p/$NS/torchbeat/commit r/$NS/torchbeat/v1"
+  PKG_ORDER="p/$NS/torchbeat/sim p/$NS/torchbeat/commit p/$NS/torchbeat/gen r/$NS/torchbeat/v1"
   for r in $ROOM_ORDER; do PKG_ORDER="$PKG_ORDER r/$NS/torchbeat/rooms/$r"; done
-  PKG_ORDER="$PKG_ORDER r/$TNS/tavern"
+  PKG_ORDER="$PKG_ORDER r/$NS/torchbeat/descent r/$TNS/tavern"
 }
+NPKG=12   # sim, commit, gen, hub, six rooms, descent, tavern
+NSEND=18  # one addpkg each, then six Publish
+# The fallback gas for gen and descent (deploy.sh gas_for; measured, see there).
+GEN_FALLBACK=380000000
+DESCENT_FALLBACK=140000000
 pkg_order
 
 command -v gno >/dev/null || fail "gno not found (GNOROOT=$GNOROOT)"
@@ -80,12 +85,16 @@ for p in $PKG_ORDER; do
   [ -f "$BUILD/$p/gnomod.toml" ] || fail "missing package dir $p"
   grep -qx "module = \"gno.land/$p\"" "$BUILD/$p/gnomod.toml" || { cat "$BUILD/$p/gnomod.toml" >&2; fail "$p: gnomod module line"; }
 done
-[ "$(find "$BUILD" -name gnomod.toml | wc -l | tr -d ' ')" = 10 ] || fail "want exactly 10 packages in the build"
+[ "$(find "$BUILD" -name gnomod.toml | wc -l | tr -d ' ')" = "$NPKG" ] || fail "want exactly $NPKG packages in the build"
 grep -q "playURL = \"$PLAY\"" "$BUILD/r/$NS/torchbeat/v1/render.gno" || fail "play URL not set (trailing slash trimmed) in render.gno"
+grep -Eq "^[[:space:]]*playURL[[:space:]]*=[[:space:]]*\"$PLAY\"" "$BUILD/r/$NS/torchbeat/descent/render.gno" || fail "play URL not set in the descent's render.gno"
+grep -Eq "^[[:space:]]*selfPath[[:space:]]*=[[:space:]]*\"/r/$NS/torchbeat/descent\"" "$BUILD/r/$NS/torchbeat/descent/render.gno" || fail "descent page does not name its own path"
+grep -Eq "^[[:space:]]*hubPath[[:space:]]*=[[:space:]]*\"/r/$NS/torchbeat/v1\"" "$BUILD/r/$NS/torchbeat/descent/render.gno" || fail "descent page does not link the deployed hub"
+grep -q "\"gno.land/p/$NS/torchbeat/gen\"" "$BUILD/r/$NS/torchbeat/descent/descent.gno" || fail "descent does not import the deployed gen"
 grep -q "hubPage  = \"/r/$NS/torchbeat/v1\"" "$BUILD/r/$TNS/tavern/tavern.gno" || fail "tavern does not point at the deployed hub"
 [ -f "$BUILD/p/$NS/torchbeat/commit/README.md" ] || fail "commit README left out"
 LINT="$(cd "$BUILD" && gno lint ./... 2>&1)" || { echo "$LINT" >&2; fail "gno lint on the build"; }
-ok "build: 10 packages under $NS and $TNS, no placeholders, no tests, gno lint clean"
+ok "build: $NPKG packages (gen and descent included) under $NS and $TNS, no placeholders, no tests, gno lint clean"
 
 # Swapped placeholder names must not chain into each other, and stray files stay behind.
 SWAP="$TMP/build-swap"
@@ -164,14 +173,15 @@ SENDS="$(grep 'maketx' <<<"$DRY" | grep -v -- '-simulate only')"
 SIMS="$(grep 'maketx' <<<"$EST" | grep -- '-simulate only')"
 # By default the table is used: no simulations, one password prompt per transaction.
 [ -z "$(grep -- '-simulate only' <<<"$DRY" || true)" ] || { echo "$DRY" >&2; fail "the default prints simulations"; }
-[ "$(wc -l <<<"$SENDS" | tr -d ' ')" = 16 ] || { echo "$DRY" >&2; fail "want 16 sends"; }
+[ "$(wc -l <<<"$SENDS" | tr -d ' ')" = "$NSEND" ] || { echo "$DRY" >&2; fail "want $NSEND sends"; }
 ADDS="$(grep 'maketx addpkg' <<<"$SENDS" | sed -n 's/.*-pkgpath \([^ ]*\).*/\1/p' | tr '\n' ' ')"
 WANT=""; for p in $PKG_ORDER; do WANT="$WANT""gno.land/$p "; done
 [ "$ADDS" = "$WANT" ] || { echo "$DRY" >&2; fail "addpkg order: got '$ADDS' want '$WANT'"; }
 PUBS="$(grep 'maketx call' <<<"$SENDS" | grep -- '-func Publish' | sed -n 's/.*-pkgpath \([^ ]*\).*/\1/p' | tr '\n' ' ')"
 WANT=""; for r in $ROOM_ORDER; do WANT="$WANT""gno.land/r/$NS/torchbeat/rooms/$r "; done
 [ "$PUBS" = "$WANT" ] || { echo "$DRY" >&2; fail "Publish order: got '$PUBS' want '$WANT'"; }
-[ "$(grep -c 'qpkgmeta_json' <<<"$DRY")" -ge 10 ] || { echo "$DRY" >&2; fail "no status poll printed per package"; }
+[ "$(grep -c 'qpkgmeta_json' <<<"$DRY")" -ge "$NPKG" ] || { echo "$DRY" >&2; fail "no status poll printed per package"; }
+grep -q "^# \[$NPKG/$NPKG\] gno.land/r/$TNS/tavern$" <<<"$DRY" || { echo "$DRY" >&2; fail "package count in the progress lines"; }
 while IFS= read -r line; do
   fee="$(sed -n 's/.*-gas-fee \([0-9]*\)ugnot.*/\1/p' <<<"$line")"
   wanted="$(sed -n 's/.*-gas-wanted \([0-9]*\).*/\1/p' <<<"$line")"
@@ -184,7 +194,7 @@ while IFS= read -r line; do
   esac
 done < <(grep 'maketx' <<<"$DRY")
 # With --estimate, each send is estimated first: the same command with -simulate only and twice the fallback gas, on the line before it.
-[ "$(wc -l <<<"$SIMS" | tr -d ' ')" = 16 ] || { echo "$EST" >&2; fail "--estimate: want 16 simulations, one per transaction"; }
+[ "$(wc -l <<<"$SIMS" | tr -d ' ')" = "$NSEND" ] || { echo "$EST" >&2; fail "--estimate: want $NSEND simulations, one per transaction"; }
 prev=""
 while IFS= read -r line; do
   case "$line" in
@@ -198,16 +208,20 @@ while IFS= read -r line; do
       prev="" ;;
   esac
 done < <(grep 'maketx' <<<"$EST")
-# The fallback table: at least the floors measured with tests in the package (sim 160M, commit 15M, hub 220M, rooms 40M).
+# The fallback table: at least the floors measured with tests in the package (sim 160M, commit 15M, hub 220M, rooms 40M),
+# and the measured gnodev figure times the kin's factor for gen (3x), descent (2x) and the tavern (1.65x of 33.3M).
 fallback() { grep -- "-pkgpath $1 " <<<"$SENDS" | head -1 | sed -n 's/.*-gas-wanted \([0-9]*\).*/\1/p'; }
 [ "$(fallback "gno.land/p/$NS/torchbeat/sim")" = 160000000 ] || fail "sim fallback not 160M"
 [ "$(fallback "gno.land/p/$NS/torchbeat/commit")" = 15000000 ] || fail "commit fallback not 15M"
 [ "$(fallback "gno.land/r/$NS/torchbeat/v1")" = 220000000 ] || fail "hub fallback not 220M"
 [ "$(fallback "gno.land/r/$NS/torchbeat/rooms/cellar")" = 40000000 ] || fail "room fallback not 40M"
-[ "$(fallback "gno.land/r/$TNS/tavern")" = 45000000 ] || fail "tavern fallback not 45M"
+[ "$(fallback "gno.land/r/$TNS/tavern")" = 55000000 ] || fail "tavern fallback not 55M"
+[ "$(fallback "gno.land/p/$NS/torchbeat/gen")" = "$GEN_FALLBACK" ] || fail "gen fallback not $GEN_FALLBACK"
+[ "$(fallback "gno.land/r/$NS/torchbeat/descent")" = "$DESCENT_FALLBACK" ] || fail "descent fallback not $DESCENT_FALLBACK"
 grep -qx "VITE_TB_HUB=gno.land/r/$NS/torchbeat/v1" <<<"$DRY" || { echo "$DRY" >&2; fail "web env VITE_TB_HUB not printed"; }
+grep -qx "VITE_TB_TAVERN=gno.land/r/$TNS/tavern" <<<"$DRY" || { echo "$DRY" >&2; fail "web env VITE_TB_TAVERN not printed"; }
 grep -qx "VITE_TB_NETWORK=onyx" <<<"$DRY" || { echo "$DRY" >&2; fail "web env VITE_TB_NETWORK not printed"; }
-ok "dry run prints 10 addpkg, 6 Publish in order, fee = gas/1000, Onyx defaults, web env"
+ok "dry run prints $NPKG addpkg (gen after commit, descent after the rooms), 6 Publish in order, fee = gas/1000, Onyx defaults, web env"
 
 if [ "$LIVE" = 0 ]; then
   echo; echo "DEPLOY DRY-RUN CHECKS PASSED (run with --gnodev for the live deploy)"
@@ -269,12 +283,17 @@ H="$(q qrender "$HUB:")"
 grep -qF "]($PLAY)" <<<"$H" || fail "hub home does not link the play URL"
 T="$(q qrender "gno.land/r/$TNS/tavern:")"
 grep -qF "(/r/$NS/torchbeat/v1)" <<<"$T" || { echo "$T" >&2; fail "tavern page does not link the deployed hub"; }
-ok "live: 10 packages live, 6 rooms on the map, Verify ok, admin is the deployer, pages link play URL and hub"
+DESCENT="gno.land/r/$NS/torchbeat/descent"
+DT="$(q qeval "$DESCENT.Today()")"
+grep -qF '\"floors\":10' <<<"$DT" || { echo "$DT" >&2; fail "Today() on the deployed descent"; }
+DP="$(q qrender "$DESCENT:")"
+grep -qF "]($PLAY)" <<<"$DP" || { echo "$DP" | head -5 >&2; fail "descent page does not link the play URL"; }
+ok "live: $NPKG packages live, 6 rooms on the map, Verify ok, admin is the deployer, pages link play URL and hub, descent answers Today()"
 
 # --- 5. a second run sends nothing ------------------------------------------------
 SENT="$(grep '^@@TX ' "$TXLOG" | grep -vc -- '-simulate only')"
 SIMMED="$(grep '^@@TX ' "$TXLOG" | grep -c -- '-simulate only')"
-[ "$SENT" = 16 ] && [ "$SIMMED" = 16 ] || fail "first run sent $SENT transactions after $SIMMED simulations, want 16 and 16"
+[ "$SENT" = "$NSEND" ] && [ "$SIMMED" = "$NSEND" ] || fail "first run sent $SENT transactions after $SIMMED simulations, want $NSEND and $NSEND"
 # Every send's gas_wanted is its simulation's GAS USED x1.2, rounded up to 1000.
 SIZING="$(awk '
   /^@@TX / { if ($0 ~ /-simulate only/) { insim = 1; next } insim = 0
@@ -285,8 +304,8 @@ SIZING="$(awk '
 ' "$TXLOG")"
 [ -z "$SIZING" ] || { echo "$SIZING" >&2; fail "a send was not sized from its simulation"; }
 AGAIN="$(deploy_live "$TMP/build-again" 2>&1)" || { echo "$AGAIN" >&2; fail "second run failed"; }
-[ "$(grep -c '^@@TX ' "$TXLOG")" = 32 ] || { echo "$AGAIN" >&2; fail "second run sent or simulated transactions"; }
-ok "16 sends, each sized at its simulated gas x1.2; a second run skips every live package and published room"
+[ "$(grep -c '^@@TX ' "$TXLOG")" = $((NSEND * 2)) ] || { echo "$AGAIN" >&2; fail "second run sent or simulated transactions"; }
+ok "$NSEND sends, each sized at its simulated gas x1.2; a second run skips every live package and published room"
 
 echo
 echo "GAS USED AND STORAGE (gnodev, first run)"

@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # End-to-end check on a throwaway gnodev node: publishes the six launch rooms,
 # plays and clears Cellar Door with commit-reveal as a second player, and
-# exercises claims, the tavern, hiding, rendering and Verify.
+# exercises claims, the tavern, hiding, rendering and Verify. Then the Daily
+# Descent: the second player starts an attempt, commits and reveals floor 1
+# with the generator's own witness, and the board and the attempt count it.
 # Needs gnodev, gnokey and jq (tools/lib/devnode.sh defaults GNOROOT and PATH). It never
 # touches ~/.gnokey: every key lives in a temp home deleted on exit.
 set -euo pipefail
@@ -17,6 +19,8 @@ CHAIN=dev
 HUB=gno.land/r/tbdev/torchbeat/v1
 ROOMS=gno.land/r/tbdev/torchbeat/rooms
 TAVERN=gno.land/r/tbother/tavern
+DESCENT=gno.land/r/tbdev/torchbeat/descent
+GEN=gno.land/p/tbdev/torchbeat/gen
 OUT_DIR="$ROOT/tools/e2e-out"
 SALT=00112233445566778899aabbccddeeff
 GAS_WANTED=300000000
@@ -78,6 +82,10 @@ assert_has() { # assert_has LABEL HAYSTACK NEEDLE
 }
 chash() { # chash ROOM LOG RELIC OWNER
   printf '%s' "torchbeat/v1|$4|$1|$3|$2|$SALT" | "${SHA256[@]}" | cut -d' ' -f1
+}
+qjson() { # qjson EXPR: the JSON a read API returns as a string, unquoted
+  local out; out="$(qeval "$1")"
+  sed -n 's/^data: ("\(.*\)" string)$/\1/p' <<<"$out" | sed 's/\\"/"/g'
 }
 
 declare -a GAS_ROWS
@@ -185,6 +193,53 @@ BAD="${PROOF:0:5}${PROOF:6}"
 R="$(qeval "$HUB.Verify(\"$CELLAR\", \"$BAD\", 0, \"$P2_ADDR\")")"
 assert_has "Verify corrupted" "$R" '\"ok\":false'; assert_has "Verify corrupted reason" "$R" '\"reason\":'
 ok "Verify: proof ok:true, corrupted log ok:false with reason"
+
+# --- 10. the Daily Descent: floor 1 of today, committed and revealed ------------
+call p2 "$DESCENT" Start
+must_ok "descent start"
+GAS_ROWS+=("descent Start|$(gas)")
+A="$(qjson "$DESCENT.Attempt(\"$P2_ADDR\")")"
+DAY="$(jq -r .day <<<"$A")" N="$(jq -r .attempt <<<"$A")"
+[ "$(jq -r '[.floor, .floors, .hp, .relic, .ended] | join(",")' <<<"$A")" = "1,0,3,0," ] || { echo "$A" >&2; fail "Start: want floor 1, 3 HP, no relic"; }
+[ "$DAY" = "$(qjson "$DESCENT.Today()" | jq -r .day)" ] || fail "the attempt's day is not Today()"
+# The witness from the chain's own generator (Make is Layout plus the route it laid first).
+W="$(qeval "$GEN.Make($DAY, 1).Witness" | sed -n 's/^data: ("\([0-8]*\)" string)$/\1/p')"
+[ -n "$W" ] || fail "no witness for day $DAY floor 1"
+# commit.Hash(owner, gen.RoomID("descent", day, floor, attempt), relic, log, salt)
+DHASH="$(chash "descent:$DAY:1:$N" "$W" 0 "$P2_ADDR")"
+call p2 "$DESCENT" Commit "nothex"
+must_fail "descent commit with a bad hash" '^Data: hash[[:space:]]*$'
+call p2 "$DESCENT" Commit "$DHASH"
+must_ok "descent commit"
+GAS_ROWS+=("descent Commit|$(gas)")
+sleep 3 # the reveal must land in a later block than the commit
+call p2 "$DESCENT" Reveal "$W" "$SALT"
+must_ok "descent reveal"
+assert_event "descent reveal" DescentFloor player "$P2_ADDR"
+assert_event "descent reveal" DescentFloor day "$DAY"
+assert_event "descent reveal" DescentFloor floor 1
+assert_event "descent reveal" DescentFloor attempt "$N"
+assert_event "descent reveal" DescentFloor beats "${#W}"
+assert_event "descent reveal" DescentFloor damage 0
+DREVEAL_GAS="$(gas)"
+[ -n "$DREVEAL_GAS" ] && [ "$DREVEAL_GAS" -lt 100000000 ] || fail "descent reveal gas '$DREVEAL_GAS' not below 100000000"
+GAS_ROWS+=("descent Reveal 1|$DREVEAL_GAS")
+ok "descent: day $DAY attempt $N, floor 1 cleared with the witness (${#W} beats), DescentFloor event ok, GAS USED $DREVEAL_GAS"
+
+call p2 "$DESCENT" Reveal "$W" "$SALT"
+must_fail "descent reveal again" '^Data: none[[:space:]]*$'
+A="$(qjson "$DESCENT.Attempt(\"$P2_ADDR\")")"
+[ "$(jq -r '[.floor, .floors, .hp, .beats, .damage, .ended, (.pending == null)] | join(",")' <<<"$A")" = "2,1,3,${#W},0,,true" ] ||
+  { echo "$A" >&2; fail "Attempt after floor 1: want floor 2, 1 cleared, 3 HP, no pending commit"; }
+B="$(qjson "$DESCENT.Board($DAY)")"
+[ "$(jq -r 'length' <<<"$B")" = 1 ] && [ "$(jq -r '.[0] | [.owner, .floors, .beats, .damage] | join(",")' <<<"$B")" = "$P2_ADDR,1,${#W},0" ] ||
+  { echo "$B" >&2; fail "Board($DAY): want p2 with 1 floor in ${#W} beats"; }
+F="$(qjson "$DESCENT.FloorBest($DAY, 1)")"
+[ "$(jq -r '[.owner, .log, .relic, .hp] | join(",")' <<<"$F")" = "$P2_ADDR,$W,0,3" ] || { echo "$F" >&2; fail "FloorBest($DAY, 1)"; }
+P="$(qjson "$DESCENT.Player(\"$P2_ADDR\")")"
+[ "$(jq -r '[.deepest, .days[0].day, .days[0].floors] | join(",")' <<<"$P")" = "1,$DAY,1" ] || { echo "$P" >&2; fail "Player() after floor 1"; }
+R="$(qrender "$DESCENT:")"; assert_has "descent render" "$R" "Ten floors a day"
+ok "descent: Attempt on floor 2 with 3 HP, Board, FloorBest and Player count the floor; second reveal rejected (none)"
 
 # --- summary -------------------------------------------------------------------
 echo

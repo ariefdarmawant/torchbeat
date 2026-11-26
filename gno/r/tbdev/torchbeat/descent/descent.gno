@@ -23,7 +23,7 @@ import (
 
 const (
 	// revealWindow is how many blocks a commit stays revealable, as in the
-	// hub (r/tbdev/torchbeat/v1 play.gno).
+	// hub (its play.gno).
 	revealWindow = 600
 	// roomPrefix names the descent in commit preimages:
 	// gen.RoomID(roomPrefix, day, floor, attempt).

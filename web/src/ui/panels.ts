@@ -1,6 +1,7 @@
 // The panels around the board: the header's room line, the run on the left
 // (hearts, dash, relic, this room, the descent), the social side on the right
-// (the Tavern, drawn by ui/chat.ts into chatBody, and today's descent board), and the beat
+// (the Tavern, drawn by ui/chat.ts into chatBody, and today's descent board,
+// drawn by ui/descentboard.ts into boardBody), and the beat
 // lane along the bottom. Below 1000 x 560 px the side panels collapse behind
 // two header toggles, one open at a time, and the board keeps the window.
 //
@@ -54,16 +55,12 @@ export interface DescentView {
   bestToday: number | null;
 }
 
-/** What the client knows about the descent board (Task 9 fills the rows). */
-export type BoardStatus = 'no-descent' | 'offline' | 'online';
-
 export interface PanelState {
   run: RunView;
   room: RoomView;
   /** Beats taken in this run. */
   beats: number;
   descent: DescentView;
-  board: BoardStatus;
 }
 
 export interface PanelEls {
@@ -82,12 +79,6 @@ export interface PanelEls {
 
 const OBJECTIVE: Record<Objective, string> = { EXIT: 'Find the exit', SLAY: 'Slay every foe to open the exit' };
 
-const BOARD_TEXT: Record<BoardStatus, string> = {
-  'no-descent': 'This build has no descent board.',
-  offline: 'Offline. The board is on gno.land.',
-  online: 'Descents verified on gno.land rank here.',
-};
-
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 /** "27 Nov" for a UTC day number. */
@@ -101,7 +92,6 @@ const DEFAULT: PanelState = {
   room: { name: '', author: null, par: 0, objective: 'EXIT', kind: 'room', best: null },
   beats: 0,
   descent: { day: 0, floors: 10, live: null, bestToday: null },
-  board: 'offline',
 };
 
 type Key = keyof PanelState;
@@ -125,14 +115,14 @@ export class Panels {
   private readonly roomRest: HTMLElement;
   private readonly descentRows: HTMLElement;
   private readonly descentSec: HTMLElement;
-  private readonly boardHead: HTMLElement;
-  private readonly boardNote: HTMLElement;
   private readonly ticks: HTMLElement[];
   private readonly warn: HTMLElement;
   /** The Tavern panel (ui/chat.ts) draws here. */
   readonly chatBody: HTMLElement;
-  /** Task 9 fills this with today's board. */
+  /** The descent board panel (ui/descentboard.ts) draws here. */
   readonly boardBody: HTMLElement;
+  private social: ((shown: boolean) => void) | null = null;
+  private shown = false;
 
   constructor(
     private readonly els: PanelEls,
@@ -157,10 +147,8 @@ export class Panels {
     els.runPanel.append(this.descentSec);
 
     this.chatBody = h('div', 'chat-body');
-    this.boardHead = h('h3');
-    this.boardNote = h('p', 'note');
-    this.boardBody = h('div', 'board-body', this.boardNote);
-    els.socialPanel.append(this.section('The Tavern', 'chat-sec', this.chatBody), h('section', 'sec board-sec', this.boardHead, this.boardBody));
+    this.boardBody = h('div', 'board-body');
+    els.socialPanel.append(this.section('The Tavern', 'chat-sec', this.chatBody), h('section', 'sec board-sec', this.boardBody));
 
     this.ticks = Array.from({ length: LANE_TICKS }, () => h('span', 'tick'));
     this.warn = h('div', 'warn');
@@ -233,10 +221,7 @@ export class Panels {
       case 'beats':
         return this.renderCount();
       case 'descent':
-        this.renderDescent();
-        return this.renderBoard();
-      case 'board':
-        return this.renderBoard();
+        return this.renderDescent();
     }
   }
 
@@ -309,11 +294,6 @@ export class Panels {
     this.descentRows.replaceChildren(...rows);
   }
 
-  private renderBoard(): void {
-    this.boardHead.textContent = `Today's descent · ${dayLabel(this.state.descent.day)}`;
-    this.boardNote.textContent = BOARD_TEXT[this.state.board];
-  }
-
   // ----- collapse -----
 
   private toggle(which: 'run' | 'social'): void {
@@ -335,6 +315,22 @@ export class Panels {
     }
     if (compact && this.open) this.doc.body.dataset.panel = this.open;
     else delete this.doc.body.dataset.panel;
+    const shown = !this.els.socialPanel.hidden;
+    if (shown !== this.shown) {
+      this.shown = shown;
+      this.social?.(shown);
+    }
+  }
+
+  /** Called now and whenever the social column comes into view or leaves it (wide, or opened when compact). */
+  set onSocial(f: ((shown: boolean) => void) | null) {
+    this.social = f;
+    f?.(this.shown);
+  }
+
+  /** The social column (the Tavern and the board) is in view. */
+  get socialShown(): boolean {
+    return this.shown;
   }
 
   // ----- helpers -----

@@ -1,11 +1,10 @@
 // Reads from the Daily Descent realm through vm/qeval (free, no wallet): the
-// chain's day, a player's attempt and day bests, and each floor's best clear
-// (the ghost to race and the dare to share). Small and signing-free, like
+// chain's day, the day's board, a player's attempt and day bests, and each
+// floor's best clear (the ghost to race and the dare to share). Small and signing-free, like
 // hub.ts: it loads with the game.
 
 import type { ChainConfig } from './config';
 import type { HubQuery } from './hub';
-import type { FloorDare } from '../game/descentsession';
 
 /** A player's current (or last) attempt as Attempt(addr) returns it. */
 export interface ChainAttempt {
@@ -33,6 +32,18 @@ export interface ChainDayBest {
   /** Commit height of the clear that set it: the board's last tie-break. */
   height: number;
 }
+
+/** One row of a day's board (Board(day)): a player's best attempt of the day. */
+export interface ChainBoardRow {
+  owner: string;
+  floors: number;
+  beats: number;
+  damage: number;
+  height: number;
+}
+
+/** Board(day) answers at most this many rows (board.gno boardSize). */
+export const BOARD_ROWS = 50;
 
 /** The best clear of one floor of a day (FloorBest), with what a ghost or a dare replays it from. */
 export interface ChainFloorBest {
@@ -107,6 +118,16 @@ export class DescentReader {
     return isNat(v?.day) ? v.day : bad('Today()');
   }
 
+  /** Board(day): best first, at most BOARD_ROWS rows; throws on a shape it does not know. Never cached. */
+  async board(day: number): Promise<ChainBoardRow[]> {
+    const v = await this.read(`Board(${day})`);
+    if (!Array.isArray(v) || v.length > BOARD_ROWS) bad('Board()');
+    return (v as Record<string, unknown>[]).map((r) => {
+      if (typeof r?.owner !== 'string' || !['floors', 'beats', 'damage', 'height'].every((k) => isNat(r[k]))) bad('Board() row');
+      return { owner: r.owner, floors: r.floors as number, beats: r.beats as number, damage: r.damage as number, height: r.height as number };
+    });
+  }
+
   /** The player's current (or last) attempt, or null if they never started one. Never cached. */
   async attempt(addr: string): Promise<ChainAttempt | null> {
     return readAttempt(await this.read(`Attempt(${q(addr)})`));
@@ -139,9 +160,4 @@ export class DescentReader {
   cachedFloorBest(day: number, n: number): ChainFloorBest | null {
     return this.floors.get(`${day}:${n}`) ?? null;
   }
-}
-
-/** The chain's best of a floor as a dare, in the same shape (and link) as a local floor dare. */
-export function floorBestDare(day: number, floor: number, fb: ChainFloorBest): FloorDare {
-  return { day, floor, relic: fb.relic, hp: fb.hp, log: fb.log };
 }
