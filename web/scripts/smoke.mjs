@@ -222,14 +222,22 @@ async function descent(page, url) {
     out.modal = [m0, tb.run.log.length, document.body.dataset.paused, document.querySelector('#held').hidden];
     delete document.body.dataset.modal;
     out.afterModal = [await grew(m0), document.body.dataset.paused ?? '', tb.mode];
-    const input = document.querySelector('.chat-input');
+    // The Tavern box when this build has one; else (no Tavern set: its form is hidden) a text field put in the same panel.
+    let input = document.querySelector('.chat-input');
     input.focus();
+    out.field = document.activeElement === input ? 'chat' : 'stand-in';
+    if (out.field === 'stand-in') {
+      input = Object.assign(document.createElement('input'), { type: 'text' });
+      document.querySelector('#social-panel').append(input);
+      input.focus();
+    }
     await wait(50);
     const c0 = tb.run.log.length;
     await wait(1500);
     out.chat = [c0, tb.run.log.length, document.body.dataset.paused, document.activeElement === input];
     input.blur();
     out.afterChat = [await grew(c0), document.body.dataset.paused ?? '', tb.mode];
+    if (out.field === 'stand-in') input.remove();
     return out;
   });
   check(
@@ -238,7 +246,7 @@ async function descent(page, url) {
   );
   check(
     held.chat[3] === true && held.chat[0] === held.chat[1] && held.chat[2] === 'typing' && held.afterChat[0] === held.chat[1] + 1 && held.afterChat[1] === '' && held.afterChat[2] === 'play',
-    `the chat box with the keyboard holds the beats mid-floor and leaving it goes on (${JSON.stringify([held.chat, held.afterChat])})`,
+    `a panel text field (${held.field}) with the keyboard holds the beats mid-floor and leaving it goes on (${JSON.stringify([held.chat, held.afterChat])})`,
   );
   // A fresh attempt for the death-hold check below.
   await page.keyboard.press('KeyR');

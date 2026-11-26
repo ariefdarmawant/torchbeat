@@ -9,7 +9,8 @@
 //   4. "Race the best" draws the ghost and the live split; then, at 1440 x 900,
 //      the player (a clearer now) posts to the Tavern with Enter from the chat
 //      panel: the post shows, the cooldown counts down, a second post follows,
-//      and letters typed there never reach the game's shortcuts
+//      letters typed there never reach the game's shortcuts, and a run in play
+//      holds its beats while the chat box has the keyboard
 //   5. a copied dare link round-trips: Verify passes, the race header shows;
 //      a tampered dare is rejected and the room plays normally
 //   6. with the RPC blocked, the launch rooms play offline with the banner
@@ -321,6 +322,17 @@ async function main() {
       await page.waitForFunction((m) => [...document.querySelectorAll('.chat-list .post.mine .msg')].some((e) => e.textContent === m), { timeout: 30_000 }, msg);
       return { took: ((Date.now() - t) / 1000).toFixed(1), sending };
     };
+    // A run in play (R, then a wait to start it): while the chat box has the keyboard it holds the beats.
+    await page.keyboard.press('KeyR');
+    await page.waitForFunction(() => window.tb.mode === 'play' && window.tb.run.log.length === 0, { timeout: 3000 }).catch(() => {});
+    await page.keyboard.press('KeyZ');
+    await page.waitForFunction(() => window.tb.run.log.length >= 1, { timeout: 3000 }).catch(() => {});
+    await page.click('.chat-input');
+    await sleep(50);
+    const typing0 = await page.evaluate(() => window.tb.run.log.length);
+    await sleep(1200);
+    const held = await page.evaluate(() => [window.tb.run.log.length, document.body.dataset.paused ?? '', window.tb.mode]);
+    check(held[0] === typing0 && held[1] === 'typing' && held[2] === 'play', `a run mid-room holds its beats while the chat box has the keyboard (log ${typing0} -> ${held[0]}, paused ${held[1]}, mode ${held[2]})`);
     const first = 'Lit the torches fast. Mind the slime!';
     const { took, sending } = await say(first);
     check(sending.blocked && !sending.disabled && sending.focused, `while sending the input is blocked but keeps the focus (${JSON.stringify(sending)})`);
@@ -346,6 +358,9 @@ async function main() {
     await sleep(300);
     await page.screenshot({ path: OUT + 'tavern-chat.png' });
     await page.keyboard.press('Escape'); // leaves the chat input
+    await page.waitForFunction((n) => window.tb.run.log.length > n, { timeout: 3000, polling: 'raf' }, typing0).catch(() => {});
+    const after = await page.evaluate(() => [window.tb.run.log.length, document.body.dataset.paused ?? '', window.tb.mode]);
+    check(after[0] === typing0 + 1 && after[1] === '', `leaving the chat box goes on from the same beat (log ${typing0} -> ${after[0]}, mode ${after[2]})`);
     await page.setViewport({ width: 1280, height: 800, deviceScaleFactor: 1 });
 
     // 5. Dare link round trip.
