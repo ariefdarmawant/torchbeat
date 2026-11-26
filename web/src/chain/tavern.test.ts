@@ -114,17 +114,51 @@ describe('TavernFeed.poll', () => {
     expect(batches[0]!.gap).toBe(false); // a first read of the newest 50 is not a gap
   });
 
-  it('starts over with a gap when the board was reset (its newest seq is below since)', async () => {
+  it('starts over with a gap when two reads in a row agree the board is below since (a reset)', async () => {
     const t = new FakeTavern();
     t.add(1, 2, 3);
     const { feed, batches } = feedOf(t);
     await feed.poll();
     t.posts = [post(1)]; // a fresh chain: one post so far
+    expect(await feed.poll()).toEqual([]); // one low read could be a node that lags: wait for another
+    expect(feed.since).toBe(3);
     expect((await feed.poll()).map((p) => p.seq)).toEqual([1]);
     expect(feed.since).toBe(1);
     expect(batches.at(-1)).toMatchObject({ gap: true, reset: true });
     t.add(2);
     expect((await feed.poll()).map((p) => p.seq)).toEqual([2]);
+  });
+
+  it('starts over at once when the chain says the board is empty (seq 0)', async () => {
+    const t = new FakeTavern();
+    t.add(1, 2, 3);
+    const { feed, batches } = feedOf(t);
+    await feed.poll();
+    t.posts = [];
+    expect(await feed.poll()).toEqual([]);
+    expect(feed.since).toBe(0);
+    expect(batches.at(-1)).toEqual({ posts: [], gap: true, reset: true });
+  });
+
+  it('ignores one read from a node that lags behind (load-balanced RPC): no redraw, no gap (M1)', async () => {
+    const t = new FakeTavern();
+    t.add(1, 2, 3, 4, 5);
+    // A lagging node has posts 1..3 only; the balancer sends each read to one node or the other.
+    const lag = async (seq: number) => JSON.stringify({ seq: 3, posts: [post(1), post(2), post(3)].filter((p) => p.seq > seq) });
+    let node = t.read;
+    const { feed, batches } = feedOf(t, { read: (seq) => node(seq) });
+    await feed.poll();
+    node = lag;
+    expect(await feed.poll()).toEqual([]);
+    node = t.read;
+    t.add(6);
+    expect((await feed.poll()).map((p) => p.seq)).toEqual([6]);
+    expect(batches.map((b) => b.reset ?? false)).toEqual([false, false]);
+    expect(batches.map((b) => b.gap)).toEqual([false, false]);
+    // And again later: a single low read after the healthy one is still not a reset.
+    node = lag;
+    expect(await feed.poll()).toEqual([]);
+    expect(feed.since).toBe(6);
   });
 
   it('drops malformed posts and never hands out a seq at or below since', async () => {

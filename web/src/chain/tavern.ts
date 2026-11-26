@@ -8,8 +8,10 @@
 // failed read changes nothing, so a read after an outage resumes exactly where
 // the last good one stopped. A first returned seq above since+1 means posts
 // fell out of the ring unseen: the batch says so (gap). A newest seq below
-// `since` means the board was reset (a fresh chain): the feed starts over from
-// 0 and says so (gap).
+// `since` is a reset (a fresh chain) only when the chain says the board is
+// empty (seq 0) or two reads in a row see it below `since`: one such read may
+// come from a node that lags behind the last (a load-balanced RPC) and is
+// ignored. On a reset the feed starts over from 0 and says so (gap).
 //
 // Following: the RPC websocket's `subscribe` to NewBlock, with a read on each
 // block (debounced). It polls every 4 s (slower while the node is
@@ -47,7 +49,7 @@ export type PostResult = { ok: true } | { ok: false; reason: PostReason; text: s
 export const TAVERN_TEXT: Record<PostReason, string> = {
   message: "Messages are 1 to 140 characters: letters, digits, spaces and . , ! ? ' -",
   'slow-down': 'One message every 5 blocks. Try again in a few seconds.',
-  'explore-first': 'Clear a room to join the conversation.',
+  'explore-first': 'Clear a room on the world map to join the conversation. Descent floors do not count.',
   session: 'Sign once more to enable the descent and chat.',
   network: 'Could not reach gno.land. Try again in a moment.',
   'no-signer': 'Sign in to post.',
@@ -132,6 +134,8 @@ export class TavernFeed {
   /** Sockets in a row that closed without confirming a subscription. */
   private deadSockets = 0;
   private failures = 0;
+  /** The last read saw the newest seq below `since`: one more such read in a row is a reset. */
+  private lowRead = false;
   private pollTimer: ReturnType<typeof setTimeout> | undefined;
   private socketTimer: ReturnType<typeof setTimeout> | undefined;
   private debounce: ReturnType<typeof setTimeout> | undefined;
@@ -163,10 +167,18 @@ export class TavernFeed {
     const j = JSON.parse(raw) as { seq?: unknown; posts?: unknown };
     if (!isNat(j.seq) || !Array.isArray(j.posts)) throw new Error('tavern: unexpected Since() answer');
     if (j.seq < this.since && !reset) {
+      if (j.seq > 0 && !this.lowRead) {
+        // Maybe a node behind the last one read: nothing new, and no reset until a second read agrees.
+        this.lowRead = true;
+        this.setOnline(true);
+        return [];
+      }
       // The board was reset under us (a fresh chain): start over, flagged as a gap.
+      this.lowRead = false;
       this.since = 0;
       return this.pollNow(true);
     }
+    this.lowRead = false;
     const from = this.since;
     const posts = j.posts
       .map(readPost)
