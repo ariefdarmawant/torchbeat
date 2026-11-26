@@ -1,7 +1,5 @@
 package torchbeat
 
-import "strconv"
-
 const hexDigits = "0123456789abcdef"
 
 // appendQuoted appends s as a JSON string: quote and backslash are
@@ -34,8 +32,23 @@ func appendField(b []byte, key string, first bool) []byte {
 	return append(b, '"', ':')
 }
 
+// appendInt appends n in decimal without strconv (much cheaper for the small
+// numbers SVG coordinates are).
 func appendInt(b []byte, n int) []byte {
-	return append(b, strconv.Itoa(n)...)
+	if n < 0 {
+		b = append(b, '-')
+		n = -n
+	}
+	switch {
+	case n < 10:
+		return append(b, byte('0'+n))
+	case n < 100:
+		return append(b, byte('0'+n/10), byte('0'+n%10))
+	case n < 1000:
+		return append(b, byte('0'+n/100), byte('0'+n/10%10), byte('0'+n%10))
+	}
+	r := n % 1000
+	return append(appendInt(b, n/1000), byte('0'+r/100), byte('0'+r/10%10), byte('0'+r%10))
 }
 
 func appendBool(b []byte, v bool) []byte {

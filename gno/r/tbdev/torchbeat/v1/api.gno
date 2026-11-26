@@ -87,7 +87,7 @@ func PlayerData(addr string) string {
 }
 
 // Board returns roomID's top runs, best first, as a JSON array:
-// [{"owner":..,"beats":..,"damage":..,"route":"hex","log":..,"height":..}].
+// [{"owner":..,"beats":..,"damage":..,"route":"hex","log":..,"height":..,"relic":..}].
 // An unknown room or an empty board is [].
 func Board(roomID string) string {
 	b := []byte{'['}
@@ -109,6 +109,8 @@ func Board(roomID string) string {
 			b = appendQuoted(b, e.Log)
 			b = appendField(b, "height", false)
 			b = append(b, strconv.FormatInt(e.Height, 10)...)
+			b = appendField(b, "relic", false)
+			b = appendInt(b, int(e.Relic))
 			b = append(b, '}')
 		}
 	}

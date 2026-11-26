@@ -51,6 +51,7 @@ type Run struct {
 	Route  uint32
 	Log    string
 	Height int64 // the run's commit height
+	Relic  uint8 // the relic the run was played with
 }
 
 var (
@@ -58,6 +59,12 @@ var (
 	players  = avl.NewTree() // addr -> *Player
 	progress = avl.NewTree() // progressKey(addr, room ID) -> *Progress
 	boards   = avl.NewTree() // room ID -> []Run, best first, at most boardSize
+	// explorers indexes every player with a clear by explorerKey, so in-order
+	// iteration lists the top explorers first. Its size is the number of
+	// unique explorers.
+	explorers = avl.NewTree()
+
+	totalClears int // every cleared run, all rooms
 )
 
 // Commit records hash = commit.Hash(caller, roomID, relic, log, salt) as the
@@ -108,7 +115,7 @@ func Reveal(cur realm, roomID, log string, relic int, salt string) {
 	}
 	commits.Remove(who)
 	first := record(r, who, res)
-	enterBoard(roomID, Run{Owner: player, Beats: res.Beats, Damage: res.Damage, Route: res.RouteHash, Log: log, Height: e.Height})
+	enterBoard(roomID, Run{Owner: player, Beats: res.Beats, Damage: res.Damage, Route: res.RouteHash, Log: log, Height: e.Height, Relic: uint8(relic)})
 	chain.Emit("Clear", "room", roomID, "player", who, "beats", strconv.Itoa(int(res.Beats)),
 		"route", routeHex(res.RouteHash), "first", strconv.FormatBool(first))
 }
@@ -169,12 +176,51 @@ func reached(who string, x, y int) bool {
 	return v != nil && progress.Has(progressKey(who, v.(string)))
 }
 
-// record applies a cleared run's rewards and reports whether it was who's
-// first clear of r. A first clear counts toward Uniques and, unless who is the
-// author, the author's renown. Opening the chest grants its relic on any clear.
+// record applies a cleared run's rewards, keeps the explorers index in step,
+// and reports whether it was who's first clear of r.
 func record(r *Room, who string, res sim.Result) bool {
 	r.Clears++
+	totalClears++
 	p := playerOf(who, true)
+	old := explorerKey(who, p.Cleared, p.Stars)
+	first := credit(r, p, who, res)
+	if k := explorerKey(who, p.Cleared, p.Stars); k != old {
+		if old != "" {
+			explorers.Remove(old)
+		}
+		explorers.Set(k, nil)
+	}
+	return first
+}
+
+// explorerKey is who's key in the explorers index, or "" for a player without
+// a clear: 4 digits of 9999 - cleared, 4 of 9999 - stars, then the address, so
+// more rooms sort first, then more stars, then the lower address. Counts are
+// clamped to 9999 (at most 1088 rooms exist, so they never reach it).
+func explorerKey(who string, cleared, stars int) string {
+	if cleared <= 0 {
+		return ""
+	}
+	return pad4(9999-min9999(cleared)) + pad4(9999-min9999(stars)) + who
+}
+
+func min9999(n int) int {
+	if n > 9999 {
+		return 9999
+	}
+	return n
+}
+
+// pad4 formats 0 <= n <= 9999 as 4 digits.
+func pad4(n int) string {
+	s := strconv.Itoa(n)
+	return "0000"[len(s):] + s
+}
+
+// credit applies a cleared run to r and p and reports whether it was who's
+// first clear of r. A first clear counts toward Uniques and, unless who is the
+// author, the author's renown. Opening the chest grants its relic on any clear.
+func credit(r *Room, p *Player, who string, res sim.Result) bool {
 	if c := r.Static.Chest; c != 0 && res.Chest {
 		p.Relics |= 1 << uint(c)
 	}

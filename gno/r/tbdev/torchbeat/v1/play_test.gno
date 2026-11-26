@@ -88,7 +88,7 @@ func TestRevealHappyPath(cur realm, t *testing.T) {
 	uassert.Equal(t, `{"renown":0,"relics":0,"stars":3,"cleared":1,"rooms":[{"id":"gno.land/r/admin/launch_a","best":12,"damage":0,"stars":7}]}`, PlayerData(alice.String()))
 	uassert.Equal(t, `{"renown":1,"relics":0,"stars":0,"cleared":0,"rooms":[]}`, PlayerData(admin.String()))
 	route := routeHex(simRoute(t, launchA, walk(1), 0))
-	uassert.Equal(t, `[{"owner":"`+alice.String()+`","beats":12,"damage":0,"route":"`+route+`","log":"`+walk(1)+`","height":`+strconv.Itoa(int(h))+`}]`, Board(launchA))
+	uassert.Equal(t, `[{"owner":"`+alice.String()+`","beats":12,"damage":0,"route":"`+route+`","log":"`+walk(1)+`","height":`+strconv.Itoa(int(h))+`,"relic":0}]`, Board(launchA))
 	uassert.Equal(t, 8, len(route))
 	uassert.True(t, strings.HasSuffix(RoomData(launchA), `"clears":1,"uniques":1,"chest":0}`))
 

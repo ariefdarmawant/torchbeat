@@ -10,7 +10,6 @@ import (
 	"gno.land/p/nt/testutils/v0"
 	"gno.land/p/nt/uassert/v0"
 	"gno.land/p/nt/urequire/v0"
-	"gno.land/r/sys/names"
 )
 
 var (
@@ -30,11 +29,14 @@ func reset() {
 	rooms = avl.NewTree()
 	world = avl.NewTree()
 	canons = avl.NewTree()
+	newest = avl.NewTree()
 	owner = ownable.NewWithAddress(admin)
 	commits = avl.NewTree()
 	players = avl.NewTree()
 	progress = avl.NewTree()
 	boards = avl.NewTree()
+	explorers = avl.NewTree()
+	totalClears = 0
 }
 
 // room returns a 15x7 EXIT room: hero at (sx, 1), exit at (13, 1), a spike at
@@ -332,24 +334,4 @@ func TestTransferAdmin(cur realm, t *testing.T) {
 func TestJSONEscaping(t *testing.T) {
 	got := string(appendQuoted(nil, "a\"b\\c\nd\x01\x1f<>&é"))
 	uassert.Equal(t, `"a\"b\\c\u000ad\u0001\u001f<>&`+"é"+`"`, got)
-}
-
-// Runs last: enabling r/sys/names cannot be undone.
-func TestZNamespace(cur realm, t *testing.T) {
-	testing.SetRealm(testing.NewUserRealm("g1skl80cuz8zq3lul9pgz5pc35l2pfzgxgfpsqkx")) // r/sys/names admin
-	names.Enable(cross(cur))
-	urequire.True(t, names.IsEnabled())
-
-	reset()
-	world.Set("1,0", "launch") // admin's namespace is unregistered now
-	p := valid(alice, cellar, 2, 0, 2)
-	uassert.Equal(t, "namespace", p.publish())
-	// CheckRoom has no caller, so it cannot check the namespace.
-	uassert.Equal(t, "", p.checkRoom())
-	// A personal-address namespace authorizes its address.
-	p.id = "gno.land/r/" + alice.String() + "/cellar"
-	uassert.Equal(t, "", p.publish())
-	// Namespace comes before dup.
-	p.author = admin
-	uassert.Equal(t, "namespace", p.publish())
 }

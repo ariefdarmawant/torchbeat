@@ -60,6 +60,8 @@ func publish(author address, roomID, name, objective, grid, props string, cellX,
 	})
 	world.Set(cellKey(cellX, cellY), roomID)
 	canons.Set(canonKey(st.Canon), roomID)
+	// Rooms are never removed, so the tree's size is the publish sequence.
+	newest.Set(pad4(newest.Size()), roomID)
 	chain.Emit("RoomOpened", "room", roomID, "author", author.String(),
 		"x", strconv.Itoa(cellX), "y", strconv.Itoa(cellY))
 	return ""

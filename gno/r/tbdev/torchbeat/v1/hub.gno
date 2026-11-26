@@ -37,6 +37,7 @@ var (
 	rooms  = avl.NewTree() // room ID -> *Room
 	world  = avl.NewTree() // cellKey(x, y) -> room ID
 	canons = avl.NewTree() // canonKey(hash) -> room ID
+	newest = avl.NewTree() // pad4(publish sequence) -> room ID
 )
 
 func init(cur realm) {
