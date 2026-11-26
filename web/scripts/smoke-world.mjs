@@ -299,25 +299,42 @@ async function main() {
 
     // 4b. The Tavern: posts signed by the page's key (no popup), shown within a few seconds.
     await page.setViewport({ width: 1440, height: 900, deviceScaleFactor: 1 });
-    await page.waitForFunction(() => !document.querySelector('.chat-form').hidden && !document.querySelector('.chat-input').disabled, { timeout: 15_000 });
+    const blocked = () => page.evaluate(() => {
+      const i = document.querySelector('.chat-input');
+      return { blocked: i.readOnly && i.getAttribute('aria-disabled') === 'true', disabled: i.disabled, focused: document.activeElement === i };
+    });
+    await page.waitForFunction(() => !document.querySelector('.chat-form').hidden && document.querySelector('.chat-input').getAttribute('aria-disabled') === 'false', { timeout: 15_000 });
+    // Every key that reaches the window's handlers (the game's R and M among them) is recorded here.
+    await page.evaluate(() => {
+      window.__leaked = [];
+      addEventListener('keydown', (e) => window.__leaked.push(e.code));
+    });
     const say = async (msg) => {
       await page.click('.chat-input');
       await page.keyboard.type(msg);
       const t = Date.now();
       await page.keyboard.press('Enter');
+      // While it sends: R and M stay in the input (R would restart the run, M open the map).
+      const sending = await blocked();
+      await page.keyboard.press('KeyR');
+      await page.keyboard.press('KeyM');
       await page.waitForFunction((m) => [...document.querySelectorAll('.chat-list .post.mine .msg')].some((e) => e.textContent === m), { timeout: 30_000 }, msg);
-      return ((Date.now() - t) / 1000).toFixed(1);
+      return { took: ((Date.now() - t) / 1000).toFixed(1), sending };
     };
     const first = 'Lit the torches fast. Mind the slime!';
-    const took = await say(first);
-    const typedAway = await page.evaluate(() => [document.body.dataset.state, !!document.querySelector('#world:not([hidden])'), document.activeElement?.className]);
-    check(typedAway[0] !== 'menu' && !typedAway[1], `typing in the chat opened no map or Forge (state ${typedAway[0]}, focus ${typedAway[2]})`);
+    const { took, sending } = await say(first);
+    check(sending.blocked && !sending.disabled && sending.focused, `while sending the input is blocked but keeps the focus (${JSON.stringify(sending)})`);
     // The post can show from a feed read while its own send is still settling ("Sending..."): wait for the line to change.
     await page.waitForFunction(() => document.querySelector('.chat-state').textContent !== 'Sending...', { timeout: 5000, polling: 50 });
-    const cool = await page.evaluate(() => [document.querySelector('.chat-state').textContent, document.querySelector('.chat-input').disabled]);
-    check(/^One message every 5 blocks\. Next in [1-5]\.$/.test(cool[0]) && cool[1], `post shown ${took} s after Enter; cooldown: "${cool[0]}", input disabled`);
+    const cool = await page.evaluate(() => document.querySelector('.chat-state').textContent);
+    const during = await blocked();
+    check(/^One message every 5 blocks\. Next in [1-5]\.$/.test(cool) && during.blocked && !during.disabled && during.focused, `post shown ${took} s after Enter; cooldown: "${cool}", input blocked, focus kept`);
+    await page.keyboard.press('KeyR');
+    await page.keyboard.press('KeyM');
+    const away = await page.evaluate(() => [window.__leaked.slice(), document.body.dataset.state, !!document.querySelector('#world:not([hidden])')]);
+    check(away[0].length === 0 && away[1] !== 'menu' && !away[2], `no typed key reached the game, R and M while sending and in the cooldown included (leaked: ${away[0].join(',') || 'none'}; state ${away[1]})`);
     await page.screenshot({ path: OUT + 'tavern-cooldown.png' });
-    await page.waitForFunction(() => !document.querySelector('.chat-input').disabled, { timeout: 30_000 });
+    await page.waitForFunction(() => document.querySelector('.chat-input').getAttribute('aria-disabled') === 'false', { timeout: 30_000 });
     check(true, 'the cooldown ends and the input opens again');
     const second = "Second torch lit. Who's next?";
     await say(second);
@@ -325,6 +342,7 @@ async function main() {
     check(shown.length === 2 && shown[0][1] === first && shown[1][1] === second, `the Tavern panel shows both posts, oldest first (${shown.map((x) => x.join(': ')).join(' | ')})`);
     const since = run('gnokey', ['query', 'vm/qeval', '-remote', rpc, '-data', 'gno.land/r/tbother/tavern.Since(0)']);
     check(since.includes(first) && since.includes(player), 'the tavern realm holds the posts, by the player');
+    await page.waitForFunction(() => document.querySelector('.chat-state').textContent !== 'Sending...', { timeout: 5000, polling: 50 });
     await sleep(300);
     await page.screenshot({ path: OUT + 'tavern-chat.png' });
     await page.keyboard.press('Escape'); // leaves the chat input

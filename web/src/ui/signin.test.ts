@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
-import { NAME_LINE, SESSION_LINE, SIGNOUT_LINE, canClaimName, namePriceLine, signOutNotice, signinStep } from './signin';
+import { afterEach, describe, expect, it } from 'vitest';
+import { NAME_LINE, SESSION_LINE, SIGNOUT_LINE, canClaimName, namePriceLine, nymForm, signOutNotice, signinStep } from './signin';
+import { FakeDoc, type FakeEl } from '../test/fakedom';
 import { SESSION_SPEND_LIMIT, SESSION_TTL_S } from '../chain/session';
 
 describe('sign-in steps', () => {
@@ -53,5 +54,26 @@ describe('Claim your @name', () => {
     expect(namePriceLine(1_500_000n)).toBe('Costs 1.5 GNOT, paid to the registry. One Adena approval.');
     expect(NAME_LINE).toBe('Your name shows on boards, races and in the Tavern. It is nym-, then 5 to 13 lowercase letters, then 3 digits.');
     for (const s of [NAME_LINE, namePriceLine(1n)]) expect(s).not.toMatch(/\u2014/);
+  });
+});
+
+describe('the claim form', () => {
+  afterEach(() => {
+    delete (globalThis as { document?: unknown }).document;
+  });
+
+  it('announces an error and ties it to the input', () => {
+    (globalThis as { document?: unknown }).document = new FakeDoc();
+    const box = nymForm({ value: 'nym-Torch12', error: 'Use lowercase letters only.', href: null, price: 0n }, false) as unknown as FakeEl;
+    const input = box.find((e) => e.id === 'nym-input')!;
+    const err = box.byClass('error')[0]!;
+    expect(err.getAttribute('role')).toBe('alert');
+    expect(err.id).toBe('nym-error');
+    expect(input.getAttribute('aria-invalid')).toBe('true');
+    expect(input.getAttribute('aria-describedby')).toBe('nym-error');
+    const fine = nymForm({ value: 'nym-torch123', error: null, href: null, price: 0n }, false) as unknown as FakeEl;
+    const input2 = fine.find((e) => e.id === 'nym-input')!;
+    expect(input2.getAttribute('aria-invalid')).toBeNull();
+    expect(input2.getAttribute('aria-describedby')).toBeNull();
   });
 });

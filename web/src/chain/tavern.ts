@@ -36,6 +36,8 @@ export interface TavernBatch {
   posts: TavernPost[];
   /** Some posts between the last batch and this one fell out of the board unseen. */
   gap: boolean;
+  /** The board was reset (a fresh chain): posts handed out before are gone. */
+  reset?: true;
 }
 
 export type PostReason = 'message' | 'slow-down' | 'explore-first' | 'session' | 'network' | 'no-signer' | 'refused' | 'unknown';
@@ -174,7 +176,7 @@ export class TavernFeed {
     const gap = reset || (from > 0 && posts.length > 0 && posts[0]!.seq > from + 1);
     if (posts.length) this.since = posts.at(-1)!.seq;
     this.setOnline(true);
-    if (posts.length || reset) this.d.onPosts?.({ posts, gap });
+    if (posts.length || reset) this.d.onPosts?.(reset ? { posts, gap, reset } : { posts, gap });
     if (!this.loaded) {
       this.loaded = true;
       this.d.onChange?.();

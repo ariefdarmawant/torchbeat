@@ -113,7 +113,10 @@ function ext(href: string, label: string, primary = false): HTMLAnchorElement {
   return h('a', { href, target: '_blank', rel: 'noopener', className: `btn${primary ? ' primary' : ''}`, textContent: label });
 }
 
-function nymForm(n: NonNullable<SigninView['nym']>, busy: boolean): HTMLElement {
+const NYM_ERROR_ID = 'nym-error';
+
+/** The "Claim your @name" box: an error is announced (role alert) and tied to the input. */
+export function nymForm(n: NonNullable<SigninView['nym']>, busy: boolean): HTMLElement {
   const input = h('input', {
     id: NYM_INPUT_ID,
     type: 'text',
@@ -134,9 +137,12 @@ function nymForm(n: NonNullable<SigninView['nym']>, busy: boolean): HTMLElement 
     h('div', { className: 'row' }, input, act('name', 'Claim', true, busy || !n.value.trim())),
   );
   if (n.error) {
-    const err = h('p', { className: 'error', textContent: n.error });
+    const err = h('p', { className: 'error', id: NYM_ERROR_ID, textContent: n.error });
+    err.setAttribute('role', 'alert');
     if (n.href) err.append(' ', ext(n.href, 'Open the registry'));
     box.append(err);
+    input.setAttribute('aria-invalid', 'true');
+    input.setAttribute('aria-describedby', NYM_ERROR_ID);
   }
   return box;
 }

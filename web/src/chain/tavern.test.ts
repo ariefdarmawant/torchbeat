@@ -122,7 +122,7 @@ describe('TavernFeed.poll', () => {
     t.posts = [post(1)]; // a fresh chain: one post so far
     expect((await feed.poll()).map((p) => p.seq)).toEqual([1]);
     expect(feed.since).toBe(1);
-    expect(batches.at(-1)).toMatchObject({ gap: true });
+    expect(batches.at(-1)).toMatchObject({ gap: true, reset: true });
     t.add(2);
     expect((await feed.poll()).map((p) => p.seq)).toEqual([2]);
   });

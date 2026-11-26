@@ -32,6 +32,11 @@ const type = (input: FakeEl, text: string) => {
   input.dispatch('input');
 };
 const enter = (input: FakeEl) => input.dispatch('keydown', { code: 'Enter', key: 'Enter' });
+/** Blocked for typing and posting, but still focusable (a disabled input drops focus to the page, where keys are game keys). */
+const blocked = (input: FakeEl) => {
+  expect(input.disabled).toBe(false);
+  return input.readOnly && input.getAttribute('aria-disabled') === 'true';
+};
 
 beforeEach(() => {
   seq = 0;
@@ -41,13 +46,15 @@ afterEach(() => {
 });
 
 describe('chatGate', () => {
-  const base = { tavern: true, online: true, signedIn: true, canSign: true, cleared: 1 as number | null };
+  const base = { tavern: true, online: true, signedIn: true, canSign: true, cleared: 1 as number | null, recordFailed: false };
   it('picks the one state the panel shows, most blocking first', () => {
     expect(chatGate({ ...base, tavern: false })).toBe('no-tavern');
     expect(chatGate({ ...base, online: false })).toBe('offline');
     expect(chatGate({ ...base, signedIn: false })).toBe('guest');
     expect(chatGate({ ...base, canSign: false })).toBe('renew');
     expect(chatGate({ ...base, cleared: null })).toBe('checking');
+    // The record could not be read (hub unreachable): say so, and let the realm decide.
+    expect(chatGate({ ...base, cleared: null, recordFailed: true })).toBe('unchecked');
     expect(chatGate({ ...base, cleared: 0 })).toBe('not-clearer');
     expect(chatGate(base)).toBe('ready');
   });
@@ -119,7 +126,7 @@ describe('ChatPanel', () => {
     expect(list.byClass('gap')[0]!.textContent).toBe('Some older messages scrolled away.');
   });
 
-  it('shows the cooldown after your post, counting blocks down, with the input disabled until it ends', async () => {
+  it('shows the cooldown after your post, counting blocks down, with the input blocked (never disabled) until it ends', async () => {
     vi.useFakeTimers();
     let h = 0;
     const { chat, input, state } = setup({ height: vi.fn(async () => h) });
@@ -127,14 +134,14 @@ describe('ChatPanel', () => {
     h = 21;
     chat.add({ posts: [post({ author: ME, height: 20 })], gap: false });
     await vi.advanceTimersByTimeAsync(0);
-    expect(input.disabled).toBe(true);
+    expect(blocked(input)).toBe(true);
     expect(state()).toBe('One message every 5 blocks. Next in 4.');
     h = 24;
     await vi.advanceTimersByTimeAsync(2000);
     expect(state()).toBe('One message every 5 blocks. Next in 1.');
     h = 25;
     await vi.advanceTimersByTimeAsync(2000);
-    expect(input.disabled).toBe(false);
+    expect(blocked(input)).toBe(false);
     expect(state()).toBe('');
   });
 
@@ -151,7 +158,7 @@ describe('ChatPanel', () => {
     type(input, '  Lit the torches.  ');
     enter(input);
     expect(state()).toBe('Sending...');
-    expect(input.disabled).toBe(true);
+    expect(blocked(input)).toBe(true);
     await vi.waitFor(() => expect(input.value).toBe(''));
     expect(hooks.post).toHaveBeenCalledWith('Lit the torches.');
     expect(state()).toBe('');
@@ -192,13 +199,13 @@ describe('ChatPanel', () => {
     enter(input);
     await vi.waitFor(() => expect(state()).toBe('Could not reach gno.land. Try again in a moment.'));
     expect(input.value).toBe('Hello');
-    expect(input.disabled).toBe(false);
+    expect(blocked(input)).toBe(false);
   });
 
   it('shows each gate honestly, with the sign-in and renew actions', () => {
     const { chat, hooks, q, state } = setup();
     const form = q('chat-form');
-    const act = () => q('chat-state').children.find((c) => c.tagName === 'BUTTON');
+    const act = () => q('chat-state').all().find((c) => c.tagName === 'BUTTON');
 
     chat.update({ gate: 'no-tavern', loaded: false, me: null });
     expect(state()).toBe('This build has no Tavern set.');
@@ -226,11 +233,16 @@ describe('ChatPanel', () => {
 
     chat.update({ gate: 'checking' });
     expect(state()).toBe('Loading your record...');
-    expect(q('chat-input').disabled).toBe(true);
+    expect(blocked(q('chat-input'))).toBe(true);
+
+    chat.update({ gate: 'unchecked' });
+    expect(state()).toBe('Your record did not load. The Tavern checks it when you post.');
+    expect(form.hidden).toBe(false);
+    expect(blocked(q('chat-input'))).toBe(false);
 
     chat.update({ gate: 'ready' });
     expect(form.hidden).toBe(false);
-    expect(q('chat-input').disabled).toBe(false);
+    expect(blocked(q('chat-input'))).toBe(false);
   });
 
   it('shows a new name on your earlier posts after you claim it', () => {
@@ -239,6 +251,143 @@ describe('ChatPanel', () => {
     chat.add({ posts: [post({ author: ME }), post()], gap: false });
     chat.rename(ME, 'nym-arief123');
     expect(rows(list).map((r) => r.byClass('who')[0]!.textContent)).toEqual(['@nym-arief123', 'g1us84…njlj']);
+  });
+
+  it('keeps your cooldown when the account arrives after the feed (add, then me)', async () => {
+    vi.useFakeTimers();
+    const { chat, input, state } = setup({ height: vi.fn(async () => 21) });
+    chat.update({ gate: 'guest', loaded: true, me: null });
+    chat.add({ posts: [post({ author: ME, height: 20 }), post({ height: 19 })], gap: false });
+    chat.update({ gate: 'ready', me: ME });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(blocked(input)).toBe(true);
+    expect(state()).toBe('One message every 5 blocks. Next in 4.');
+    // Another account signing in on this page has no cooldown of its own.
+    chat.update({ me: OTHER });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state()).toBe('One message every 5 blocks. Next in 3.'); // OTHER posted at 19
+  });
+
+  it('holds a cooldown after "slow down" even when it saw no post of yours (another tab)', async () => {
+    vi.useFakeTimers();
+    let h = 30;
+    const slow: PostResult = { ok: false, reason: 'slow-down', text: 'One message every 5 blocks. Try again in a few seconds.' };
+    const { chat, input, state, hooks } = setup({ height: vi.fn(async () => h), post: vi.fn(async () => slow) });
+    chat.update({ gate: 'ready', loaded: true, me: ME });
+    type(input, 'Hello');
+    enter(input);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(blocked(input)).toBe(true);
+    expect(state()).toBe('One message every 5 blocks. Next in 5.');
+    h = 33;
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(state()).toBe('One message every 5 blocks. Next in 2.');
+    enter(input);
+    expect(hooks.post).toHaveBeenCalledTimes(1);
+    // The real post shows up (sent from another tab at 29): the cooldown follows it.
+    chat.add({ posts: [post({ author: ME, height: 29 })], gap: false });
+    expect(state()).toBe('One message every 5 blocks. Next in 1.');
+    h = 34;
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(blocked(input)).toBe(false);
+    expect(input.value).toBe('Hello');
+  });
+
+  it('keeps game keys on the input while sending and during the cooldown', async () => {
+    vi.useFakeTimers();
+    let land!: (r: PostResult) => void;
+    const { chat, input, root, hooks } = setup({ height: vi.fn(async () => 41), post: vi.fn(() => new Promise<PostResult>((r) => (land = r))) });
+    chat.update({ gate: 'ready', loaded: true, me: ME });
+    const seen: string[] = [];
+    root.addEventListener('keydown', (e) => seen.push(e.code!));
+    input.focus();
+    type(input, 'Onward');
+    enter(input);
+    const keys = () => ['KeyR', 'KeyM'].map((code) => input.dispatch('keydown', { code, key: code.slice(3).toLowerCase() }).propagationStopped);
+    expect(blocked(input)).toBe(true); // sending
+    expect(keys()).toEqual([true, true]);
+    chat.add({ posts: [post({ author: ME, height: 40, msg: 'Onward' })], gap: false });
+    land({ ok: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(blocked(input)).toBe(true); // cooldown
+    expect(input.focused).toBe(true);
+    expect(keys()).toEqual([true, true]);
+    enter(input);
+    expect(hooks.post).toHaveBeenCalledTimes(1);
+    expect(seen).toEqual([]);
+  });
+
+  it('keeps "slow down" when no height can be read, rather than an open input with no reason', async () => {
+    vi.useFakeTimers();
+    const slow: PostResult = { ok: false, reason: 'slow-down', text: 'One message every 5 blocks. Try again in a few seconds.' };
+    const { chat, input, state } = setup({ height: vi.fn(() => Promise.reject(new Error('down'))), post: vi.fn(async () => slow) });
+    chat.update({ gate: 'ready', loaded: true, me: ME });
+    type(input, 'Hello');
+    enter(input);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state()).toBe('One message every 5 blocks. Try again in a few seconds.');
+  });
+
+  it('drops "Sent?" once your post shows, so the cooldown is visible', async () => {
+    vi.useFakeTimers();
+    const { chat, input, state } = setup({ height: vi.fn(async () => 51), post: vi.fn(async (): Promise<PostResult> => ({ ok: false, reason: 'unknown', text: 'x' })) });
+    chat.update({ gate: 'ready', loaded: true, me: ME });
+    type(input, 'Hello');
+    enter(input);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state()).toBe('Sent? It will show here if it landed.');
+    chat.add({ posts: [post({ author: ME, height: 50, msg: 'Hello' })], gap: false });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state()).toBe('One message every 5 blocks. Next in 4.');
+  });
+
+  it('announces new posts, but not the backlog of a first read or a catch-up after a gap', async () => {
+    vi.useFakeTimers();
+    const { chat, list } = setup();
+    chat.update({ gate: 'ready', loaded: false, me: ME });
+    expect(list.getAttribute('role')).toBe('log');
+    expect(list.getAttribute('aria-live')).toBe('off');
+    chat.add({ posts: Array.from({ length: 50 }, () => post()), gap: false });
+    expect(list.getAttribute('aria-live')).toBe('off'); // appended silently
+    await vi.advanceTimersByTimeAsync(0);
+    expect(list.getAttribute('aria-live')).toBe('polite');
+    chat.add({ posts: [post()], gap: false });
+    expect(list.getAttribute('aria-live')).toBe('polite');
+    chat.add({ posts: Array.from({ length: 50 }, () => post({ seq: 900 + seq })), gap: true });
+    expect(list.getAttribute('aria-live')).toBe('off');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(list.getAttribute('aria-live')).toBe('polite');
+  });
+
+  it('says what went wrong in a status line', () => {
+    const { q } = setup();
+    expect(q('chat-state').all().some((e) => e.getAttribute('role') === 'status')).toBe(true);
+  });
+
+  it('starts over with an honest line when the board was reset', () => {
+    const { chat, list } = setup();
+    chat.update({ gate: 'ready', loaded: true, me: ME });
+    chat.add({ posts: [post(), post()], gap: false });
+    chat.add({ posts: [post({ seq: 1, msg: 'fresh' })], gap: true, reset: true });
+    expect(list.children.map((c) => c.className)).toEqual(['gap', 'post']);
+    expect(list.byClass('gap')[0]!.textContent).toBe('The chat was reset.');
+    expect(rows(list).map((r) => r.byClass('msg')[0]!.textContent)).toEqual(['fresh']);
+    // A reset to an empty board: the line, and the empty Tavern.
+    chat.add({ posts: [], gap: true, reset: true });
+    expect(list.textContent).toBe('The chat was reset.No one has spoken yet.');
+  });
+
+  it('caps the rows while the reader is scrolled up, without moving what they read', () => {
+    const { chat, list, q } = setup();
+    chat.update({ gate: 'ready', loaded: true, me: ME });
+    chat.add({ posts: Array.from({ length: 100 }, () => post()), gap: false });
+    list.scrollTop = 400;
+    list.dispatch('scroll');
+    const reading = rows(list)[20]!; // the row at offset 400
+    chat.add({ posts: Array.from({ length: 10 }, () => post()), gap: false });
+    expect(rows(list)).toHaveLength(100);
+    expect(rows(list).indexOf(reading) * ROW_PX).toBe(list.scrollTop);
+    expect(q('chat-new').hidden).toBe(false);
   });
 
   it('keeps at most 100 messages', () => {

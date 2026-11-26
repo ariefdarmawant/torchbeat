@@ -675,10 +675,6 @@ button.link.gold {
   font-size: 13px;
 }
 
-.panel .chat-state:empty {
-  display: none;
-}
-
 .panel .chat-state.error {
   color: var(--red);
 }
@@ -711,9 +707,15 @@ button.link.gold {
   outline: none;
 }
 
-.chat-input:disabled {
+/* Blocked (sending, cooldown, loading) but still focused: readOnly + aria-disabled, never disabled. */
+.chat-input[aria-disabled='true'] {
   color: var(--dim);
   opacity: 0.6;
+  cursor: default;
+}
+
+.panel .chat-state[hidden] {
+  display: none;
 }
 
 .chat-count {

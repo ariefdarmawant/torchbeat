@@ -147,17 +147,27 @@ export class HubReader {
   }
 
   /**
-   * "@name" from r/sys/users, else the short address. An unregistered address
-   * panics on nil in the realm: that answer is final for the session. A
-   * network failure also shows the short address, but the name is asked again
-   * next time.
+   * addr's r/sys/users name (no "@"), or null when it has none. An
+   * unregistered address panics on nil in the realm: that answer is final for
+   * the session. A network failure rejects (NetError), so "could not ask" is
+   * never taken for "no name"; the next call asks again.
    */
-  displayName(addr: string): Promise<string> {
-    return this.read(`name:${addr}`, `ResolveAddress(address(${q(addr)})).Name()`, (s) => (s ? `@${s}` : shortAddr(addr)), () => USERS).catch((e: unknown) => {
-      const fallback = Promise.resolve(shortAddr(addr));
-      if (!(e instanceof NetError)) this.cache.set(`name:${addr}`, fallback);
-      return fallback;
+  userName(addr: string): Promise<string | null> {
+    const key = `name:${addr}`;
+    return this.read(key, `ResolveAddress(address(${q(addr)})).Name()`, (s) => s || null, () => USERS).catch((e: unknown) => {
+      if (e instanceof NetError) throw e;
+      const none = Promise.resolve(null);
+      this.cache.set(key, none);
+      return none;
     });
+  }
+
+  /** "@name" from r/sys/users, else the short address (also while the chain cannot be asked). */
+  displayName(addr: string): Promise<string> {
+    return this.userName(addr).then(
+      (n) => (n ? `@${n}` : shortAddr(addr)),
+      () => shortAddr(addr),
+    );
   }
 
   /** Forgets addr's name, so the next displayName asks r/sys/users again (after a claim). */

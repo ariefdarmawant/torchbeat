@@ -199,6 +199,20 @@ describe('HubReader', () => {
     expect(await hub2.displayName(addr)).toBe(shortAddr(addr));
   });
 
+  it('tells "no name" (final) from "could not ask" (rejects), so a lookup failure is not taken as nameless', async () => {
+    const addr = 'g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5';
+    let answer: () => Promise<string> = () => Promise.reject(new NetError('fetch failed'));
+    const hub = new HubReader({ qevalString: () => answer() }, cfg);
+    await expect(hub.userName(addr)).rejects.toBeInstanceOf(NetError);
+    answer = () => Promise.reject(new TxError('nil pointer', true));
+    expect(await hub.userName(addr)).toBeNull();
+    answer = async () => 'erin_b';
+    expect(await hub.userName(addr)).toBeNull(); // final for the session
+    hub.forgetName(addr);
+    expect(await hub.userName(addr)).toBe('erin_b');
+    expect(await hub.displayName(addr)).toBe('@erin_b');
+  });
+
   it('asks again after forgetName: a name claimed this session shows', async () => {
     const addr = 'g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5';
     let name: string | null = null;

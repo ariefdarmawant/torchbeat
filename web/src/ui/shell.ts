@@ -133,6 +133,12 @@ export class Shell {
   private account: Account | null = null;
   private accountMod: Promise<typeof import('../chain/account')> | null = null;
   private accountName: string | null = null;
+  /** The account's r/sys/users lookup answered (a name, or none); false while unknown or when it could not be asked. */
+  private nameKnown = false;
+  /** A name claimed on this page: the claim form never shows again. */
+  private claimedName: string | null = null;
+  /** The account's record could not be read (hub unreachable or failing): the chat lets the realm decide. */
+  private recordFailed = false;
   private needsSignin = false;
   private trayTimer = 0;
   private lastClear: GuestRun | null = null;
@@ -269,6 +275,8 @@ export class Shell {
       const btn = $('#signin').querySelector<HTMLButtonElement>('button[data-act="name"]');
       if (btn) btn.disabled = !t.value.trim() || !!this.si.busy;
       $('#signin').querySelector('.nym .error')?.remove();
+      t.removeAttribute('aria-invalid');
+      t.removeAttribute('aria-describedby');
     });
     $('#signin').addEventListener('keydown', (e) => {
       if ((e.target as HTMLElement).id === NYM_INPUT_ID && e.key === 'Enter' && !e.isComposing) void this.signinAction('name');
@@ -398,6 +406,7 @@ export class Shell {
         signedIn,
         canSign: !!a?.chatSigner(),
         cleared: this.player ? this.player.cleared : null,
+        recordFailed: this.recordFailed,
       }),
       loaded: this.tavern?.loaded ?? false,
       me: signedIn ? a!.master : null,
@@ -468,20 +477,42 @@ export class Shell {
     const a = this.account;
     clearTimeout(this.playerTimer);
     if (!a) return;
-    if (this.loaded.source === 'offline') return; // the world feed calls back when the chain answers
+    if (this.loaded.source === 'offline') {
+      // The world feed calls back when the chain answers; until then the record is unknown, and the chat says so.
+      this.recordFailed = true;
+      return this.syncChat();
+    }
     try {
       const info = await this.hub.playerData(a.master);
       if (this.account !== a) return;
       this.player = info;
+      this.recordFailed = false;
       for (const { run, outcome } of this.desk.setRecord(a.master, info)) this.reportSave(run, outcome);
-      this.accountName = await this.hub.displayName(a.master);
     } catch (e) {
       console.warn('torchbeat: PlayerData', e);
-      if (this.account === a) this.playerTimer = window.setTimeout(() => void this.refreshPlayer(), 10_000);
+      if (this.account === a) {
+        this.recordFailed = true;
+        this.playerTimer = window.setTimeout(() => void this.refreshPlayer(), 10_000);
+      }
     }
+    if (this.account === a) await this.refreshName(a);
     this.app.setSkin(this.skinFor());
     this.updateChips();
     this.refreshWorldView();
+  }
+
+  /** The header name; "no name" only when r/sys/users said so (a lookup that failed is asked again next refresh). */
+  private async refreshName(a: Account): Promise<void> {
+    try {
+      const n = await this.hub.userName(a.master);
+      if (this.account !== a) return;
+      this.accountName = n ? `@${n}` : shortAddr(a.master);
+      this.nameKnown = true;
+    } catch {
+      if (this.account !== a) return;
+      this.accountName ??= shortAddr(a.master);
+      this.nameKnown = false;
+    }
   }
 
   /** Switches the account the shell saves for (or none). */
@@ -489,6 +520,9 @@ export class Shell {
     this.account = a;
     this.player = null;
     this.accountName = null;
+    this.nameKnown = false;
+    this.claimedName = null;
+    this.recordFailed = false;
     this.nym = { value: '', error: null, href: null, price: this.nym.price };
     this.desk.setAccount(a);
   }
@@ -1337,7 +1371,7 @@ export class Shell {
       nym: null,
     };
     // The name is "@..." once r/sys/users has one, the short address when it has none, null before it is read.
-    if (canClaimName({ signedIn: signed, name: view.name, nameKnown: this.accountName !== null, mode: a?.mode ?? null })) {
+    if (canClaimName({ signedIn: signed, name: this.claimedName ?? view.name, nameKnown: this.nameKnown, mode: a?.mode ?? null })) {
       if (this.nym.price === undefined) {
         this.nym.price = null;
         void registerPrice(this.rpc).then((p) => {
@@ -1371,7 +1405,10 @@ export class Shell {
       this.nym = { value: '', error: null, href: null, price: this.nym.price };
       this.hub.forgetName(a.master);
       if (this.account === a) {
-        this.accountName = await this.hub.displayName(a.master);
+        // The block has it, so this is the name; later reads confirm it from r/sys/users.
+        this.claimedName = `@${name}`;
+        this.accountName = `@${name}`;
+        this.nameKnown = true;
         this.chat?.rename(a.master, name);
       }
       this.notices.show(`Your name is @${name} now.`, 'ok', 4200);

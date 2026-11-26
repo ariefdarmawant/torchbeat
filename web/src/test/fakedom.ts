@@ -32,6 +32,7 @@ export class FakeEl {
   placeholder = '';
   maxLength = -1;
   disabled = false;
+  readOnly = false;
   focused = false;
   scrollTop = 0;
   clientHeight = 0;
