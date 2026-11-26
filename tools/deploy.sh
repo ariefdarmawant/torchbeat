@@ -10,9 +10,9 @@
 # modified. Run it again after a failure or a timeout: live packages and rooms
 # already on the map are skipped.
 #
-# gnokey asks for your key's password itself: once per simulation and once per
-# transaction (32 in all, 16 with --no-estimate); this script never reads,
-# stores or prints key material.
+# gnokey asks for your key's password itself, once per transaction (16 in all;
+# 32 with --estimate, which simulates each one first); this script never
+# reads, stores or prints key material.
 #
 # Usage: tools/deploy.sh --ns NAMESPACE --play-url URL [options]   (--help lists them)
 set -euo pipefail
@@ -29,13 +29,13 @@ SRC_PKGS="p/tbdev/torchbeat/sim p/tbdev/torchbeat/commit r/tbdev/torchbeat/v1"
 for r in $ROOM_SLUGS; do SRC_PKGS="$SRC_PKGS r/tbdev/torchbeat/rooms/$r"; done
 SRC_PKGS="$SRC_PKGS r/tbother/tavern"
 
-# Each transaction is first simulated (gnokey maketx ... -simulate only) and
-# sent with gas_wanted = the simulated gas x1.2, rounded up to a multiple of
-# 1000; the fee is gas_wanted/1000 ugnot (Onyx's minimum gas price; Gno charges
-# the whole fee). This table is the fallback when a simulation fails, and with
-# --no-estimate. It covers the packages even with their test files in them
-# (measured on gno's test chain, inert and plain code submission policies),
-# about 3x what the test-free build uses, so a fallback never runs out.
+# gas_wanted per transaction; the fee is gas_wanted/1000 ugnot (Onyx's minimum
+# gas price; Gno charges the whole fee). The table covers the packages even
+# with their test files in them (measured on gno's test chain under the inert
+# and plain code submission policies), 2x to 6x what the test-free build
+# uses. With --estimate, each transaction is first simulated (gnokey maketx
+# ... -simulate only) and sent with the simulated gas x1.2, rounded up to a
+# multiple of 1000; the table is then the fallback when a simulation fails.
 gas_for() {
   case "$1" in
     */torchbeat/sim) echo 160000000 ;;
@@ -67,8 +67,9 @@ Options:
   --build-dir DIR    where the rewritten packages go; must not exist (default: a new temp dir)
   --poll SECS        seconds between package status checks (default: 5)
   --wait SECS        how long to wait for each package to go live (default: 1800)
-  --no-estimate      send with the fallback gas table instead of simulating each
-                     transaction first (one password prompt per transaction, not two)
+  --estimate         simulate each transaction first and send it with the simulated
+                     gas x1.2 instead of the gas table (two password prompts each)
+  --no-estimate      the default: send with the gas table (accepted, does nothing)
   --dry-run          build and lint, then print every command instead of sending it
   -h, --help         this text
 
@@ -78,11 +79,12 @@ EOF
 
 die() { echo "deploy: $*" >&2; exit 1; }
 
-NS="" TNS="" PLAY="" KEY=mykey TKEY="" REMOTE="$ONYX_REMOTE" CHAIN="$ONYX_CHAIN" KHOME="" BUILD="" POLL=5 WAIT=1800 DRY=0 ESTIMATE=1
+NS="" TNS="" PLAY="" KEY=mykey TKEY="" REMOTE="$ONYX_REMOTE" CHAIN="$ONYX_CHAIN" KHOME="" BUILD="" POLL=5 WAIT=1800 DRY=0 ESTIMATE=0
 while [ $# -gt 0 ]; do
   case "$1" in
     -h | --help) usage; exit 0 ;;
     --dry-run) DRY=1; shift; continue ;;
+    --estimate) ESTIMATE=1; shift; continue ;;
     --no-estimate) ESTIMATE=0; shift; continue ;;
     --ns | --tavern-ns | --play-url | --key | --tavern-key | --remote | --chain-id | --home | --build-dir | --poll | --wait)
       [ $# -ge 2 ] || die "$1 needs a value" ;;

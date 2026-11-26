@@ -175,12 +175,12 @@ What it does:
    5 seconds until the package is live. On Onyx that wait is the approver
    enabling it.
 
-   Every transaction is simulated first (`-simulate only`) and sent with
-   gas_wanted = the simulated gas x1.2, rounded up to a multiple of 1000, so it
-   fits whatever the chain charges. If a simulation fails, the script sends
-   with a fallback table sized for the packages even with their tests in them
-   (sim 160M, commit 15M, hub 220M, room 40M, tavern 45M, Publish 50M);
-   `--no-estimate` uses that table directly.
+   Gas comes from a fixed table sized for the packages even with their tests
+   in them (sim 160M, commit 15M, hub 220M, room 40M, tavern 45M, Publish
+   50M), 2x to 6x what the test-free build measured. With `--estimate`, every
+   transaction is simulated first (`-simulate only`) and sent with the
+   simulated gas x1.2, rounded up to a multiple of 1000; the table is then the
+   fallback when a simulation fails.
 3. Calls each room's `Publish` in map order: cellar, leap, waltz, gallery, gate,
    bridge. Each cell touches one published before it.
 4. Prints the settings for the web build (an Onyx build without
@@ -192,9 +192,9 @@ What it does:
    ```
 
 The key that deploys the hub becomes its admin. gnokey asks for your key's
-password itself, once per simulation and once per transaction (32 in all, 16
-with `--no-estimate`); the script never reads key material. Fees are
-gas_wanted / 1000 ugnot, rounded up. If a step fails or a wait times out,
+password itself, once per transaction (16 in all; 32 with `--estimate`, since
+gnokey signs each simulation too); the script never reads key material. Fees
+are gas_wanted / 1000 ugnot, rounded up. If a step fails or a wait times out,
 run the same command again: live packages (checked file by file against the
 build) and rooms already on the map are skipped. A package that is live with
 different files stops the run, since packages cannot change; pick a new `--ns`.
@@ -266,10 +266,10 @@ and stored 18,747 to 22,754 bytes.
 
 Storage locks 100 ugnot per byte (on gnodev, 24,128 bytes cost 2,412,800
 ugnot). A full deploy stores 371,071 bytes, about 37.1 GNOT in deposits, plus
-fees of 1.2x the gas used: 0.59 GNOT on gnodev's figures, less under the inert
-policy, where addpkg costs less. Of the deposits, the tavern's key pays about
-3.4 GNOT. A chain
-that charges per upload adds that charge 10 times (see
+fees of 0.98 GNOT from the gas table (0.59 GNOT with `--estimate` on gnodev's
+figures, less under the inert policy, where addpkg costs less). Of the
+deposits, the tavern's key pays about 3.4 GNOT. A chain that charges per upload
+adds that charge 10 times (see
 [What has been checked](#what-has-been-checked)).
 
 **A Forge room** at the editor's limits (20x14, 16 monsters, a 240-beat proof):

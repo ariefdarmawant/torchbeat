@@ -125,7 +125,7 @@ case "\$1" in
 esac
 STUB
 chmod +x "$TMP/bin/gnokey-absent"
-if AB_OUT="$(GNOKEY="$TMP/bin/gnokey-absent" "$DEPLOY" --ns tbtest --key k --remote 127.0.0.1:1 --chain-id dev \
+if AB_OUT="$(GNOKEY="$TMP/bin/gnokey-absent" "$DEPLOY" --estimate --ns tbtest --key k --remote 127.0.0.1:1 --chain-id dev \
   --play-url "$PLAY" --poll 1 --wait 4 --build-dir "$TMP/build-absent" 2>&1)"; then
   echo "$AB_OUT" >&2; fail "deploy succeeded with a package that never appeared"
 fi
@@ -137,27 +137,34 @@ grep -q -- '-gas-fee 1201ugnot -gas-wanted 1201000 ' "$STUB_LOG" || { cat "$STUB
 POLLS="$(sed -n '/^maketx/,$p' "$STUB_LOG" | grep -c 'qpkgmeta_json')"
 [ "$POLLS" -ge 4 ] || { cat "$STUB_LOG" >&2; fail "absent: gave up after $POLLS polls, before the 4 s window"; }
 ok "a package still absent after addpkg is polled for the whole wait, then a rerun is advised"
-ok "gas_wanted is the simulated gas x1.2, rounded up to 1000"
+ok "with --estimate, gas_wanted is the simulated gas x1.2, rounded up to 1000"
 
 # A failed simulation falls back to the table.
 : >"$STUB_LOG"
-if FB_OUT="$(STUB_SIMFAIL=1 GNOKEY="$TMP/bin/gnokey-absent" "$DEPLOY" --ns tbtest --key k --remote 127.0.0.1:1 --chain-id dev \
+if FB_OUT="$(STUB_SIMFAIL=1 GNOKEY="$TMP/bin/gnokey-absent" "$DEPLOY" --estimate --ns tbtest --key k --remote 127.0.0.1:1 --chain-id dev \
   --play-url "$PLAY" --poll 1 --wait 1 --build-dir "$TMP/build-fallback" 2>&1)"; then
   echo "$FB_OUT" >&2; fail "fallback: deploy succeeded with a package that never appeared"
 fi
 grep -q 'simulation failed' <<<"$FB_OUT" || { echo "$FB_OUT" >&2; fail "fallback: no notice"; }
 grep -q -- '-gas-fee 160000ugnot -gas-wanted 160000000 ' "$STUB_LOG" || { cat "$STUB_LOG" >&2; fail "fallback: sim not sent at 160M"; }
-ok "a failed simulation sends with the fallback table"
+ok "with --estimate, a failed simulation sends with the fallback table"
 
-# --no-estimate skips the simulation.
+# --no-estimate is still accepted: it names the default.
 NE="$(GNOKEY="$TMP/bin/gnokey-forbidden" "$DEPLOY" --dry-run --no-estimate --ns "$NS" --play-url "$PLAY" --build-dir "$TMP/build-noest" 2>&1)" ||
   { echo "$NE" >&2; fail "--no-estimate dry run failed"; }
-! grep -q -- '-simulate only' <<<"$NE" || fail "--no-estimate still prints simulations"
-ok "--no-estimate sends with the table, one password prompt per transaction"
+! grep -q -- '-simulate only' <<<"$NE" || fail "--no-estimate prints simulations"
+ok "--no-estimate is accepted as the default"
+
+# --estimate: every send is simulated first.
+EST="$(GNOKEY="$TMP/bin/gnokey-forbidden" "$DEPLOY" --dry-run --estimate --ns "$NS" --tavern-ns "$TNS" --tavern-key tav \
+  --key deployer --play-url "$PLAY" --build-dir "$TMP/build-est" 2>&1)" || { echo "$EST" >&2; fail "--estimate dry run failed"; }
 
 # --- 3. dry run: the printed commands ---------------------------------------------
 SENDS="$(grep 'maketx' <<<"$DRY" | grep -v -- '-simulate only')"
-SIMS="$(grep 'maketx' <<<"$DRY" | grep -- '-simulate only')"
+SIMS="$(grep 'maketx' <<<"$EST" | grep -- '-simulate only')"
+# By default the table is used: no simulations, one password prompt per transaction.
+[ -z "$(grep -- '-simulate only' <<<"$DRY" || true)" ] || { echo "$DRY" >&2; fail "the default prints simulations"; }
+[ "$(wc -l <<<"$SENDS" | tr -d ' ')" = 16 ] || { echo "$DRY" >&2; fail "want 16 sends"; }
 ADDS="$(grep 'maketx addpkg' <<<"$SENDS" | sed -n 's/.*-pkgpath \([^ ]*\).*/\1/p' | tr '\n' ' ')"
 WANT=""; for p in $PKG_ORDER; do WANT="$WANT""gno.land/$p "; done
 [ "$ADDS" = "$WANT" ] || { echo "$DRY" >&2; fail "addpkg order: got '$ADDS' want '$WANT'"; }
@@ -176,8 +183,8 @@ while IFS= read -r line; do
     *) grep -q ' deployer$' <<<"$line" || fail "not sent with --key: $line" ;;
   esac
 done < <(grep 'maketx' <<<"$DRY")
-# Each send is estimated first: the same command with -simulate only and twice the fallback gas, on the line before it.
-[ "$(wc -l <<<"$SIMS" | tr -d ' ')" = 16 ] || { echo "$DRY" >&2; fail "want 16 simulations, one per transaction"; }
+# With --estimate, each send is estimated first: the same command with -simulate only and twice the fallback gas, on the line before it.
+[ "$(wc -l <<<"$SIMS" | tr -d ' ')" = 16 ] || { echo "$EST" >&2; fail "--estimate: want 16 simulations, one per transaction"; }
 prev=""
 while IFS= read -r line; do
   case "$line" in
@@ -190,7 +197,7 @@ while IFS= read -r line; do
       [ "$pw" = "$((sw * 2))" ] || fail "simulation gas is not twice the fallback: $prev"
       prev="" ;;
   esac
-done < <(grep 'maketx' <<<"$DRY")
+done < <(grep 'maketx' <<<"$EST")
 # The fallback table: at least the floors measured with tests in the package (sim 160M, commit 15M, hub 220M, rooms 40M).
 fallback() { grep -- "-pkgpath $1 " <<<"$SENDS" | head -1 | sed -n 's/.*-gas-wanted \([0-9]*\).*/\1/p'; }
 [ "$(fallback "gno.land/p/$NS/torchbeat/sim")" = 160000000 ] || fail "sim fallback not 160M"
@@ -237,11 +244,12 @@ exec gnokey "\$@"
 EOF
 chmod +x "$TMP/bin/gnokey-test"
 
-deploy_live() {
-  GNOKEY="$TMP/bin/gnokey-test" "$DEPLOY" --ns "$NS" --tavern-ns "$TNS" --key devtest --tavern-key p2 \
-    --home "$KH" --remote "$RPC" --chain-id dev --play-url "$PLAY" --poll 1 --wait 60 --build-dir "$1"
+deploy_live() { # deploy_live BUILD-DIR [FLAG...]
+  local dir="$1"; shift
+  GNOKEY="$TMP/bin/gnokey-test" "$DEPLOY" ${1+"$@"} --ns "$NS" --tavern-ns "$TNS" --key devtest --tavern-key p2 \
+    --home "$KH" --remote "$RPC" --chain-id dev --play-url "$PLAY" --poll 1 --wait 60 --build-dir "$dir"
 }
-LIVE_OUT="$(deploy_live "$TMP/build-live" 2>&1)" || { echo "$LIVE_OUT" >&2; fail "live deploy failed"; }
+LIVE_OUT="$(deploy_live "$TMP/build-live" --estimate 2>&1)" || { echo "$LIVE_OUT" >&2; fail "live deploy failed"; }
 echo "$LIVE_OUT" >"$TMP/live.out"
 
 q() { gnokey query "vm/$1" -remote "$RPC" -data "$2" 2>&1; }
