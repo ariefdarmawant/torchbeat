@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { NetError, SessionError, TxError } from './rpc';
-import { QUEUE_EVENTS, SubmitQueue, type HubCall, type HubSigner, type QueueChain, type QueueItem, type SignMode, type TxOutcome } from './queue';
+import { QUEUE_EVENTS, SubmitQueue, type HubCall, type HubSigner, type QueueChain, type QueueItem, type VerifyResult, type SignMode, type TxOutcome } from './queue';
 
 const OWNER = 'g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5';
 const CELLAR = 'gno.land/r/tbdev/torchbeat/rooms/cellar';
@@ -31,7 +31,7 @@ async function until(cond: () => boolean) {
 /** A fake chain: a block per height() call, txs land one block after send. */
 class FakeChain implements QueueChain {
   h = 100;
-  verifyResult: { ok: true } | { ok: false; reason: string } = { ok: true };
+  verifyResult: VerifyResult = { ok: true, beats: LOG.length, damage: 0 };
   verifyFailures: Error[] = [];
   /** Outcome codes, in order, for reveals ('' = success). */
   revealCodes: string[] = [];
@@ -47,8 +47,18 @@ class FakeChain implements QueueChain {
     if (e) throw e;
     return this.verifyResult;
   }
+  heightFailures: Error[] = [];
+  frozen = false;
+  /** PlayerData's record for the room, for confirming a landed reveal. */
+  progressResult: { best: number; damage: number } | null = null;
+
   async height() {
-    return ++this.h;
+    const e = this.heightFailures.shift();
+    if (e) throw e;
+    return this.frozen ? this.h : ++this.h;
+  }
+  async progress() {
+    return this.progressResult;
   }
   /** Called by the fake signers: records the tx and decides its outcome. */
   land(call: HubCall, mode: SignMode): string {
@@ -102,6 +112,7 @@ class FakeSigner implements HubSigner {
     readonly mode: SignMode,
     private readonly chain: FakeChain,
     private readonly local = true,
+    readonly master = OWNER,
   ) {}
   async send(call: HubCall, onSigned?: (s: { hash: string; raw: string }) => void) {
     this.calls.push(call);
@@ -124,18 +135,24 @@ function setup(opts: { fallback?: boolean } = {}) {
     events.addEventListener(t, (e) => log.push({ type: t, detail: (e as CustomEvent).detail }));
   }
   const sleeps: number[] = [];
+  let clock = 0;
   const session = new FakeSigner('session', chain);
   const wallet = new FakeSigner('wallet', chain, false);
   let salts = 0;
-  const make = (signer: HubSigner | null = session) =>
+  const make = (signer: HubSigner | null = session, owner = OWNER, storageKey = KEY) =>
     new SubmitQueue({
+      owner,
       chain,
       signer,
       fallback: opts.fallback === false ? undefined : () => wallet,
       storage,
-      storageKey: KEY,
+      storageKey,
       events,
-      sleep: async (ms) => void sleeps.push(ms),
+      sleep: async (ms) => {
+        sleeps.push(ms);
+        clock += ms;
+      },
+      now: () => clock,
       newSalt: () => (++salts).toString(16).padStart(32, '0'),
       lock: (fn) => fn(),
     });
@@ -300,7 +317,8 @@ describe('SubmitQueue', () => {
     expect(t.storage.dump(KEY)[0]).toMatchObject({ state: 'revealing', reveal: { via: 'wallet' } });
     expect(t.storage.dump(KEY)[0]!.reveal!.txHash).toBeUndefined();
 
-    t.chain.dryRunCode = 'none'; // the commit is gone: the reveal landed
+    t.chain.dryRunCode = 'none'; // the commit is gone
+    t.chain.progressResult = { best: LOG.length, damage: 0 }; // and the chain holds this run: it landed
     t.wallet.failures = [];
     const q2 = t.make(t.wallet);
     await q2.run();
@@ -419,5 +437,132 @@ describe('SubmitQueue', () => {
     expect(t.wallet.calls).toHaveLength(1);
     expect(q.items()[0]).toMatchObject({ state: 'parked', reason: 'cancelled', retryable: true });
     expect(q.items()[1]!.state).toBe('queued');
+  });
+
+  // ----- review fixes -----
+
+  it('does not commit past an item parked with a live commit, and re-commits it fresh on retry', async () => {
+    const t = setup();
+    const q = t.make();
+    q.add(clear);
+    q.add({ ...clear, roomID: 'gno.land/r/tbdev/torchbeat/rooms/leap', log: '1111' });
+    // A's commit lands, then the node goes away while we wait for the next block.
+    t.session.failures = [() => void (t.chain.heightFailures = [1, 2, 3, 4, 5].map((i) => new NetError(`down ${i}`)))];
+    await q.run();
+    expect(q.items()[0]).toMatchObject({ state: 'parked', parkedFrom: 'committed', retryable: true });
+    expect(q.items()[1]!.state).toBe('queued'); // B must not overwrite A's commit
+    expect(t.chain.sent.map((c) => c.func)).toEqual(['Commit']);
+
+    q.retry(q.items()[0]!.id);
+    expect(q.items()[0]).toMatchObject({ state: 'committing' });
+    await q.run();
+    const names = t.chain.sent.map((c) => `${c.func} ${c.args[0]!.split('/').pop()}`);
+    expect(names).toEqual(['Commit cellar', 'Commit cellar', 'Reveal cellar', 'Commit leap', 'Reveal leap']);
+    expect(t.chain.sent[1]!.args[1]).not.toBe(t.chain.sent[0]!.args[1]); // fresh salt
+    expect(q.items().map((i) => i.state)).toEqual(['verified', 'verified']);
+  });
+
+  it('settles a landed reveal on a later "none" instead of committing again', async () => {
+    const t = setup();
+    const q1 = t.make(t.wallet);
+    q1.add(clear);
+    t.wallet.failures = [undefined, () => hang()]; // reveal #1 approved, page dies before the hash comes back
+    void q1.run();
+    await until(() => t.wallet.calls.length === 2);
+
+    // The dry run still sees the commit (reveal #1 is slow), so reveal #2 goes out and finds it consumed.
+    t.chain.dryRunCode = '';
+    t.chain.revealCodes = ['none'];
+    t.chain.progressResult = { best: LOG.length, damage: 0 };
+    t.wallet.failures = [];
+    const q2 = t.make(t.wallet);
+    await q2.run();
+    expect(t.wallet.calls.map((c) => c.func)).toEqual(['Commit', 'Reveal', 'Reveal']);
+    expect(q2.items()[0]!.state).toBe('verified');
+  });
+
+  it('does not take a dry run "none" as landed when the chain has no such clear', async () => {
+    const t = setup();
+    const q1 = t.make(t.wallet);
+    q1.add(clear);
+    t.wallet.failures = [undefined, () => hang()];
+    void q1.run();
+    await until(() => t.wallet.calls.length === 2);
+    t.chain.dryRunCode = 'none';
+    t.chain.progressResult = null; // the commit was replaced elsewhere, not revealed
+    t.wallet.failures = [];
+    const q2 = t.make(t.wallet);
+    await q2.run();
+    expect(t.wallet.calls.map((c) => c.func)).toEqual(['Commit', 'Reveal', 'Commit', 'Reveal']);
+    expect(q2.items()[0]!.state).toBe('verified');
+  });
+
+  it('only processes the signer\'s own account', async () => {
+    const t = setup();
+    const qa = t.make();
+    qa.add(clear);
+    expect(() => qa.add({ ...clear, owner: 'g1lujz5k00qnp6upptqm98yqu28are7e8f7l2g59' })).toThrow(/owner/);
+    // The wallet switched to another account: nothing is signed for the old one.
+    qa.setSigner(new FakeSigner('session', t.chain, true, 'g1lujz5k00qnp6upptqm98yqu28are7e8f7l2g59'));
+    await qa.run();
+    expect(t.chain.sent).toEqual([]);
+    expect(t.log.at(-1)).toMatchObject({ type: QUEUE_EVENTS.needsSignin, detail: { reason: 'account mismatch' } });
+    // Each account has its own queue key.
+    const { queueKey } = await import('./queue');
+    const { NETWORKS } = await import('./config');
+    expect(queueKey(NETWORKS.onyx, OWNER)).not.toBe(queueKey(NETWORKS.onyx, 'g1lujz5k00qnp6upptqm98yqu28are7e8f7l2g59'));
+  });
+
+  it('adopts a commit sent before a reload instead of sending another', async () => {
+    const t = setup();
+    const q1 = t.make();
+    q1.add(clear);
+    const origWait = t.chain.waitTx.bind(t.chain);
+    t.chain.waitTx = (hash) => (hash === 'tx1-session' ? hang() : origWait(hash));
+    void q1.run();
+    await until(() => t.storage.dump(KEY)[0]?.commitSent?.txHash === 'tx1-session');
+    t.chain.waitTx = origWait;
+    const q2 = t.make();
+    await q2.run();
+    expect(t.session.calls.map((c) => c.func)).toEqual(['Commit', 'Reveal']);
+    expect(q2.items()[0]!.commit!.txHash).toBe('tx1-session');
+  });
+
+  it('waits past the last known height before its first tx after a start', async () => {
+    const t = setup();
+    t.storage.setItem(`${KEY}/meta`, JSON.stringify({ lastIncluded: 150 }));
+    const q = t.make();
+    q.add(clear);
+    await q.run();
+    expect(t.chain.txs.get('tx1-session')!.height).toBeGreaterThan(151);
+  });
+
+  it('parks (retryable) when the chain stops making blocks for five minutes', async () => {
+    const t = setup();
+    const q = t.make();
+    q.add(clear);
+    t.session.failures = [() => void (t.chain.frozen = true)];
+    await q.run();
+    expect(q.items()[0]).toMatchObject({ state: 'parked', retryable: true, parkedFrom: 'committed' });
+    expect(q.items()[0]!.reason).toMatch(/no new block/);
+    expect(t.sleeps.reduce((a, b) => a + b, 0)).toBeGreaterThanOrEqual(5 * 60_000);
+  });
+
+  it('only takes rooms that are realm paths', () => {
+    const q = setup().make();
+    expect(() => q.add({ ...clear, roomID: 'gno.land/p/tbdev/torchbeat/sim' })).toThrow(/room/);
+    expect(() => q.add({ ...clear, roomID: 'evil.land/r/x/y' })).toThrow(/room/);
+    expect(q.add({ ...clear, roomID: 'gno.land/r/alice/rooms/crypt' }).state).toBe('queued');
+  });
+
+  it('keeps only the newest 50 verified items', async () => {
+    const t = setup();
+    const q = t.make();
+    for (let i = 0; i < 53; i++) q.add({ ...clear, log: '1'.repeat(i + 1) });
+    await q.run();
+    const items = q.items();
+    expect(items).toHaveLength(50);
+    expect(items.every((i) => i.state === 'verified')).toBe(true);
+    expect(items[0]!.log).toBe('1111');
   });
 });

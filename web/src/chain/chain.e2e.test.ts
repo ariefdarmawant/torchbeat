@@ -19,7 +19,7 @@ import { MsgCall, MsgRevokeSession, secp256k1PubKeyToAny } from '@gnolang/gno-js
 import { generateKeyPair } from '@gnolang/tm2-js-client';
 import { ROOMS } from '../game/rooms';
 import type { ChainConfig } from './config';
-import { QUEUE_EVENTS, SubmitQueue, hubChain, type HubSigner, type QueueItem } from './queue';
+import { QUEUE_EVENTS, SubmitQueue, hubChain, queueKey, type HubSigner, type QueueItem } from './queue';
 import { Rpc } from './rpc';
 import { KeyHubSigner, createSessionAny, dryRunCall, newSessionKey, sendSigned, sessionTerms, type SessionKey } from './session';
 import { commitHash, randomSalt } from './commit';
@@ -27,7 +27,10 @@ import { commitHash, randomSalt } from './commit';
 const RUN = process.env.TB_E2E === '1';
 const PORT = Number(process.env.TB_E2E_PORT ?? 36757);
 const ROOT = resolve(__dirname, '../../..');
-// gnodev's public default deployer (docs/resources/gnodev.md: never for real funds), as in tools/e2e.sh.
+// PUBLIC TEST MNEMONIC, not a secret: gnodev's well-known default deployer
+// ("devtest", g1jg8m...sqf5), premined only on throwaway dev chains and printed
+// in gnodev's docs (docs/resources/gnodev.md). Never fund it anywhere real.
+// tools/e2e.sh uses the same one.
 const DEVTEST_MNEMONIC =
   'source bonus chronic canvas draft south burst lottery vacant surface solve popular case indicate oppose farm nothing bullet exhibit title speed wink action roast';
 const PUBLISH_ORDER = ['cellar', 'leap', 'waltz', 'gallery', 'gate', 'bridge'];
@@ -75,11 +78,12 @@ function queueFor(signer: HubSigner, fallback?: HubSigner) {
   const seen: { type: string; detail: Record<string, unknown> }[] = [];
   for (const t of Object.values(QUEUE_EVENTS)) events.addEventListener(t, (e) => seen.push({ type: t, detail: (e as CustomEvent).detail }));
   const q = new SubmitQueue({
+    owner: signer.master,
     chain: hubChain(rpc, cfg, { txTimeoutMs: 30_000, pollMs: 250 }),
     signer,
     fallback: fallback ? () => fallback : undefined,
     storage: memStorage(),
-    storageKey: 'e2e',
+    storageKey: queueKey(cfg, signer.master),
     events,
     pollMs: 250,
     lock: (fn) => fn(),
@@ -175,6 +179,9 @@ describe.skipIf(!RUN)('chain layer on gnodev', () => {
     gas.commit = commitTx?.gasUsed;
     gas.reveal = revealTx?.gasUsed;
     gas.sessionSpendUsed = Number.parseInt(after.spendUsed);
+    // The player's record holds the run: what confirms a reveal whose result was lost.
+    expect(await hubChain(rpc, cfg).progress(alice.address, cellar.id)).toEqual({ best: cellar.proof.length, damage: 0 });
+    expect(await hubChain(rpc, cfg).progress(alice.address, room('leap').id)).toBeNull();
     // A consumed commit dry-runs as "none": how a lost wallet reveal is settled.
     expect(await dryRunCall(rpc, cfg, alice.address, { func: 'Reveal', args: [cellar.id, cellar.proof, '0', item.salt] })).toBe('none');
   }, 120_000);

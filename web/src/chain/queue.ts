@@ -1,21 +1,29 @@
-// SubmitQueue: takes cleared runs to the chain and keeps going across reloads.
+// SubmitQueue: takes one player's cleared runs to the chain and keeps going
+// across reloads.
 //
 // Per clear: Verify (free, through qeval; a run that fails it is never sent)
 // -> Commit -> wait until the chain is past the commit's block -> Reveal ->
 // verified, with the reveal's height and tx hash. Every step is persisted in
 // localStorage before the next one starts.
 //
+// The hub keeps ONE pending commit per player, so the queue is per player
+// (queueKey(cfg, owner)), only signs with a signer for that player, and never
+// moves on while an item's commit may still be live (parked after committing).
+//
 // Failure handling:
-// - "expired" or "none" on reveal: commit again once with a fresh salt.
+// - "expired" or "none" on reveal: commit again once with a fresh salt, except
+//   that a "none" after an earlier reveal of the same commit is checked against
+//   the player's record first: if the run is there, it landed.
 // - network trouble: retry after 1, 2, 4, 8 s; the fifth failure parks the
-//   item (failed, retryable; retry(id) resumes it).
+//   item (failed, retryable; retry(id) resumes it). Waits for a new block give
+//   up after 5 minutes the same way.
 // - session errors (expired, unknown, out of spend): switch to the wallet
 //   fallback and announce it; with no fallback, ask the UI for sign-in.
 // - one reveal per commit: a reveal is recorded (with its signed bytes when we
 //   signed locally) before it is broadcast. After a reload an unresolved reveal
-//   is looked up by hash, rebroadcast byte-for-byte, or, for a wallet reveal
-//   whose hash never came back, settled by a dry run. A second reveal for the
-//   same commit is sent only once the chain shows the first did not land.
+//   is looked up by hash, rebroadcast byte-for-byte, waited for, or, for a
+//   wallet reveal whose hash never came back, settled by a dry run plus the
+//   player's record. Commits are recorded the same way and adopted if found.
 //
 // UI events (DOM CustomEvents on `events`): see QUEUE_EVENTS.
 
@@ -52,6 +60,8 @@ export interface Signed {
 
 export interface HubSigner {
   readonly mode: SignMode;
+  /** The player whose calls this signer makes (the caller the realm sees). */
+  readonly master: string;
   /**
    * Signs and broadcasts a hub call, resolving with the tx hash once the node
    * accepts it. A signer that holds the key calls onSigned before broadcasting.
@@ -60,7 +70,7 @@ export interface HubSigner {
   send(call: HubCall, onSigned?: (s: Signed) => void): Promise<{ hash: string }>;
 }
 
-export type VerifyResult = { ok: true } | { ok: false; reason: string };
+export type VerifyResult = { ok: true; beats?: number; damage?: number } | { ok: false; reason: string };
 
 export interface Clear {
   roomID: string;
@@ -81,20 +91,39 @@ export interface QueueChain {
   rebroadcast(raw: string): Promise<boolean>;
   /** Simulates the item's Reveal: '' if it would succeed, else the panic code. */
   dryRunReveal(item: QueueItem): Promise<string>;
+  /** The player's record on a room (PlayerData), or null if never cleared. */
+  progress(owner: string, roomID: string): Promise<{ best: number; damage: number } | null>;
 }
 
 export type ItemState = 'queued' | 'committing' | 'committed' | 'revealing' | 'verified' | 'failed' | 'parked';
+
+interface SentTx {
+  /** Chain height when it was handed to the signer. */
+  sentAt: number;
+  txHash?: string;
+  /** The signed tx (base64) when we signed it ourselves. */
+  raw?: string;
+}
 
 export interface QueueItem extends Clear {
   id: string;
   salt: string;
   state: ItemState;
   createdAt: number;
+  /** From Verify: what this run scores, to recognise it in the player's record. */
+  beats?: number;
+  damage?: number;
   /** The committed hash: the commit's identity. Changes on a re-commit. */
   commitHash?: string;
+  /** The Commit tx in flight for commitHash. */
+  commitSent?: SentTx & { commitHash: string };
   commit?: { txHash: string; height: number };
+  /** When the wait for the block after the commit began (ms). */
+  waitingSince?: number;
   /** The reveal sent for commitHash, until the chain settles it. */
-  reveal?: { commitHash: string; via: SignMode; sentAt: number; txHash?: string; raw?: string };
+  reveal?: SentTx & { commitHash: string; via: SignMode };
+  /** Every commit hash a reveal was sent for, once per reveal. */
+  revealed?: string[];
   verified?: { txHash?: string; height?: number };
   recommitted: boolean;
   /** Consecutive failed attempts at the current step. */
@@ -105,33 +134,51 @@ export interface QueueItem extends Clear {
   parkedFrom?: ItemState;
 }
 
+interface Meta {
+  /** Highest height of a tx this queue saw included. */
+  lastIncluded: number;
+  /** Height at which this queue last handed a Commit to a signer. */
+  lastCommitSentAt: number;
+}
+
 type Store = Pick<Storage, 'getItem' | 'setItem'>;
 
 export interface QueueDeps {
+  /** The player this queue submits for. */
+  owner: string;
   chain: QueueChain;
   /** The primary signer (session, or wallet when there is no session); null until sign-in. */
   signer: HubSigner | null;
   /** Supplies the per-call wallet signer when the session can no longer sign. */
   fallback?: () => HubSigner | null | Promise<HubSigner | null>;
   storage: Store;
+  /** queueKey(cfg, owner) in the app. */
   storageKey: string;
   events: EventTarget;
   sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
   newSalt?: () => string;
   /** Block poll interval while waiting for a later block. */
   pollMs?: number;
+  /** How long to wait for a new block before parking (default 5 minutes). */
+  maxWaitMs?: number;
   /** Runs the drain exclusively across tabs; defaults to the Web Locks API when present. */
   lock?: (fn: () => Promise<void>) => Promise<void>;
 }
 
 const BACKOFF_MS = [1000, 2000, 4000, 8000];
 const MAX_ATTEMPTS = 5;
+const KEEP_VERIFIED = 50;
 const ACTIVE: ItemState[] = ['queued', 'committing', 'committed', 'revealing'];
+/** Parked in these states, the item's commit may still be the player's pending one. */
+const HOLDS_COMMIT: ItemState[] = ['committed', 'revealing'];
 const OWNER_RE = /^g1[02-9ac-hj-np-z]{38}$/;
-const ROOM_RE = /^[a-z0-9.]+(\/[a-z0-9_.-]+)+$/;
+// Any realm on the chain's domain: community rooms live in their authors' namespaces.
+const ROOM_RE = /^gno\.land\/r\/[a-z0-9_]+(\/[a-z0-9_]+)+$/;
 const LOG_RE = /^[0-8]{1,1024}$/;
 
 class NoSigner extends Error {}
+class Stalled extends Error {}
 
 const sleepMs = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -145,22 +192,29 @@ function webLock(name: string) {
 export class SubmitQueue {
   private signer: HubSigner | null;
   private readonly sleep: (ms: number) => Promise<void>;
+  private readonly now: () => number;
   private readonly newSalt: () => string;
   private readonly pollMs: number;
+  private readonly maxWaitMs: number;
   private readonly lock: (fn: () => Promise<void>) => Promise<void>;
   private running: Promise<void> | null = null;
-  /** Items kept here too, in case storage is unavailable (private mode, quota). */
+  /** Items and meta kept here too, in case storage is unavailable (private mode, quota). */
   private mem: QueueItem[] = [];
-  /** Height of our last included tx: the next one is signed only after it, so account reads are fresh. */
-  private lastIncluded = 0;
+  private memMeta: Meta = { lastIncluded: 0, lastCommitSentAt: 0 };
+  /** Set once this page has waited out a block before its first tx. */
+  private warmedUp = false;
 
   constructor(private readonly deps: QueueDeps) {
+    if (!OWNER_RE.test(deps.owner)) throw new Error(`bad owner ${deps.owner}`);
     this.signer = deps.signer;
     this.sleep = deps.sleep ?? sleepMs;
+    this.now = deps.now ?? Date.now;
     this.newSalt = deps.newSalt ?? randomSalt;
     this.pollMs = deps.pollMs ?? 1000;
+    this.maxWaitMs = deps.maxWaitMs ?? 5 * 60_000;
     this.lock = deps.lock ?? webLock(`torchbeat-queue:${deps.storageKey}`);
     this.mem = this.load();
+    this.memMeta = this.meta();
   }
 
   get mode(): SignMode | null {
@@ -178,13 +232,11 @@ export class SubmitQueue {
 
   /** Queues a clear (a duplicate of a queued or done run returns the existing item). */
   add(c: Clear): QueueItem {
-    if (!OWNER_RE.test(c.owner)) throw new Error(`bad owner ${c.owner}`);
+    if (c.owner !== this.deps.owner) throw new Error(`owner ${c.owner} is not this queue's player`);
     if (!ROOM_RE.test(c.roomID)) throw new Error(`bad room ${c.roomID}`);
     if (!LOG_RE.test(c.log)) throw new Error('bad log');
     if (!Number.isInteger(c.relic) || c.relic < 0 || c.relic > 2) throw new Error(`bad relic ${c.relic}`);
-    const dup = this.load().find(
-      (i) => i.owner === c.owner && i.roomID === c.roomID && i.log === c.log && i.relic === c.relic && i.state !== 'failed',
-    );
+    const dup = this.load().find((i) => i.roomID === c.roomID && i.log === c.log && i.relic === c.relic && i.state !== 'failed');
     if (dup) return structuredClone(dup);
     const item: QueueItem = {
       roomID: c.roomID,
@@ -203,15 +255,25 @@ export class SubmitQueue {
     return structuredClone(item);
   }
 
-  /** Puts a parked item back in line. */
+  /**
+   * Puts a parked item back in line. One parked after committing starts over
+   * with a fresh commit (its old one may have expired or been replaced), unless
+   * a reveal of it is still unsettled: that is settled first.
+   */
   retry(id: string): void {
     const item = this.load().find((i) => i.id === id);
     if (!item || item.state !== 'parked') return;
-    item.state = item.parkedFrom ?? 'queued';
+    const from = item.parkedFrom ?? 'queued';
+    if (HOLDS_COMMIT.includes(from) && !(item.reveal && item.reveal.commitHash === item.commitHash)) {
+      this.freshCommit(item);
+    } else {
+      item.state = from;
+    }
     item.attempts = 0;
     delete item.parkedFrom;
     delete item.reason;
     delete item.retryable;
+    delete item.waitingSince;
     this.save(item);
   }
 
@@ -225,8 +287,15 @@ export class SubmitQueue {
 
   private async drain(): Promise<void> {
     for (;;) {
-      const item = this.load().find((i) => ACTIVE.includes(i.state));
+      const all = this.load();
+      // A parked item may still own the player's single pending commit: committing anything else would replace it.
+      if (all.some((i) => i.state === 'parked' && HOLDS_COMMIT.includes(i.parkedFrom ?? 'queued'))) return;
+      const item = all.find((i) => ACTIVE.includes(i.state));
       if (!item) return;
+      if (this.signer && this.signer.master !== this.deps.owner) {
+        this.emit(QUEUE_EVENTS.needsSignin, { reason: 'account mismatch' });
+        return;
+      }
       if ((await this.advance(item)) === 'stop') return;
     }
   }
@@ -260,38 +329,70 @@ export class SubmitQueue {
   private async verify(item: QueueItem): Promise<void> {
     const r = await this.deps.chain.verify(item);
     if (!r.ok) return this.fail(item, r.reason, false);
+    item.beats = r.beats;
+    item.damage = r.damage;
     item.state = 'committing';
     this.save(item);
   }
 
   private async commit(item: QueueItem): Promise<void> {
     const signer = this.needSigner();
+    const chain = this.deps.chain;
     if (!item.commitHash) {
       item.commitHash = await commitHash(item.owner, item.roomID, item.relic, item.log, item.salt);
       this.save(item);
     }
+    // A Commit sent before a timeout or reload: adopt it if it landed.
+    const prev = item.commitSent;
+    if (prev?.commitHash === item.commitHash && prev.txHash) {
+      const found = await chain.findTx(prev.txHash);
+      if (found) return this.committed(item, prev.txHash, found);
+    }
+    // Otherwise send (again): the same hash only restarts the window.
     await this.settle();
-    // Re-sending after a reload is harmless: the same hash just restarts the window.
-    const { hash } = await signer.send({ func: 'Commit', args: [item.roomID, item.commitHash] });
-    const out = await this.deps.chain.waitTx(hash);
-    this.lastIncluded = Math.max(this.lastIncluded, out.height);
-    if (out.error) throw out.error;
-    item.commit = { txHash: hash, height: out.height };
+    const sent: NonNullable<QueueItem['commitSent']> = { commitHash: item.commitHash, sentAt: await chain.height() };
+    item.commitSent = sent;
+    this.save(item);
+    this.setMeta({ lastCommitSentAt: sent.sentAt });
+    const { hash } = await signer.send({ func: 'Commit', args: [item.roomID, item.commitHash] }, (s) => {
+      sent.txHash = s.hash;
+      sent.raw = s.raw;
+      this.save(item);
+    });
+    sent.txHash = hash;
+    this.save(item);
+    return this.committed(item, hash, await chain.waitTx(hash));
+  }
+
+  private committed(item: QueueItem, txHash: string, out: TxOutcome): void {
+    this.included(out.height);
+    delete item.commitSent;
+    if (out.error) {
+      this.save(item);
+      throw out.error;
+    }
+    item.commit = { txHash, height: out.height };
     item.state = 'committed';
+    item.waitingSince = this.now();
     delete item.reveal;
     this.save(item);
-    this.emit(QUEUE_EVENTS.committed, { id: item.id, roomID: item.roomID, height: out.height, txHash: hash });
+    this.emit(QUEUE_EVENTS.committed, { id: item.id, roomID: item.roomID, height: out.height, txHash });
   }
 
   /** Reveal must land in a strictly later block than the commit. */
   private async afterCommitBlock(item: QueueItem): Promise<void> {
-    if ((await this.deps.chain.height()) <= item.commit!.height) return this.sleep(this.pollMs);
+    if ((await this.deps.chain.height()) <= item.commit!.height) {
+      item.waitingSince ??= this.now();
+      if (this.now() - item.waitingSince >= this.maxWaitMs) throw new Stalled('no new block for 5 minutes');
+      return this.sleep(this.pollMs);
+    }
     item.state = 'revealing';
+    delete item.waitingSince;
     this.save(item);
   }
 
   private async reveal(item: QueueItem): Promise<void> {
-    let out: TxOutcome | null = null;
+    let out: (TxOutcome & { inferred?: boolean }) | null = null;
     const rec = item.reveal;
     if (rec && rec.commitHash === item.commitHash) out = await this.settleReveal(item, rec);
     if (!out) {
@@ -299,6 +400,7 @@ export class SubmitQueue {
       await this.settle();
       const r: NonNullable<QueueItem['reveal']> = { commitHash: item.commitHash!, via: signer.mode, sentAt: await this.deps.chain.height() };
       item.reveal = r;
+      (item.revealed ??= []).push(r.commitHash);
       this.save(item);
       const args = [item.roomID, item.log, String(item.relic), item.salt];
       try {
@@ -316,27 +418,25 @@ export class SubmitQueue {
         out = { height: 0, error: e };
       }
     }
-    this.lastIncluded = Math.max(this.lastIncluded, out.height || 0);
-    if (!out.error) {
-      item.state = 'verified';
-      item.verified = { txHash: item.reveal?.txHash, height: out.height || undefined };
-      this.save(item);
-      this.emit(QUEUE_EVENTS.verified, { id: item.id, roomID: item.roomID, owner: item.owner, ...item.verified });
-      return;
-    }
-    // The reveal failed on chain, so the commit is still unspent (only a clear consumes it).
+    this.included(out.height);
+    if (!out.error) return this.verified(item, out.inferred ? undefined : item.reveal?.txHash, out.height);
+
+    // The reveal failed on chain, so it did not spend the commit (only a clear does).
     delete item.reveal;
     const err = out.error;
-    if (err instanceof TxError && err.vm && (err.code === 'expired' || err.code === 'none') && !item.recommitted) {
+    const code = err instanceof TxError && err.vm ? err.code : '';
+    if (code === 'none') {
+      // The commit is gone. If a reveal of it went out before this one, that may be what spent it.
+      const sent = (item.revealed ?? []).filter((h) => h === item.commitHash).length;
+      if ((out.inferred || sent >= 2) && (await this.inRecord(item))) return this.verified(item, undefined, 0);
+    }
+    if ((code === 'expired' || code === 'none') && !item.recommitted) {
       item.recommitted = true;
-      item.salt = this.newSalt();
-      delete item.commitHash;
-      delete item.commit;
-      item.state = 'committing';
+      this.freshCommit(item);
       this.save(item);
       return;
     }
-    if (err instanceof TxError && err.vm && err.code === 'early') {
+    if (code === 'early') {
       item.commit!.height = Math.max(item.commit!.height, out.height);
       item.state = 'committed';
       this.save(item);
@@ -348,8 +448,9 @@ export class SubmitQueue {
   /**
    * Settles a reveal sent before (this session or before a reload). Returns its
    * outcome, or null when the chain shows it did not land and cannot land.
+   * `inferred` marks an outcome read from chain state rather than from the tx.
    */
-  private async settleReveal(item: QueueItem, rec: NonNullable<QueueItem['reveal']>): Promise<TxOutcome | null> {
+  private async settleReveal(item: QueueItem, rec: NonNullable<QueueItem['reveal']>): Promise<(TxOutcome & { inferred?: boolean }) | null> {
     const chain = this.deps.chain;
     if (rec.txHash) {
       const found = await chain.findTx(rec.txHash);
@@ -368,18 +469,38 @@ export class SubmitQueue {
       }
     }
     if (rec.via !== 'wallet') return null; // never signed, so never sent
-    // A wallet reveal whose hash never came back: let the chain say whether the commit is spent.
+    // A wallet reveal whose hash never came back.
     await this.blockAfter(rec.sentAt + 1);
-    const code = await chain.dryRunReveal(item);
+    // If we committed since, the commit the dry run sees is not this one: go by the record alone.
+    const code = this.meta().lastCommitSentAt > rec.sentAt ? 'none' : await chain.dryRunReveal(item);
     if (code === '') return null;
-    if (code === 'none') return { height: 0 }; // only a clear removes a commit: it landed
-    return { height: 0, error: new TxError(code, true) };
+    return { height: 0, error: new TxError(code, true), inferred: true };
+  }
+
+  /** Whether the player's record on the room holds this run (or better): proof a reveal of it landed. */
+  private async inRecord(item: QueueItem): Promise<boolean> {
+    const p = await this.deps.chain.progress(item.owner, item.roomID);
+    if (!p) return false;
+    const beats = item.beats ?? item.log.length;
+    return p.best < beats || (p.best === beats && p.damage <= (item.damage ?? 255));
+  }
+
+  private verified(item: QueueItem, txHash: string | undefined, height: number): void {
+    item.state = 'verified';
+    item.verified = { txHash, height: height || undefined };
+    delete item.reveal;
+    this.save(item);
+    this.emit(QUEUE_EVENTS.verified, { id: item.id, roomID: item.roomID, owner: item.owner, ...item.verified });
   }
 
   private async onError(item: QueueItem, e: unknown): Promise<'next' | 'stop'> {
     if (e instanceof NoSigner) {
       this.emit(QUEUE_EVENTS.needsSignin, { reason: 'no signer' });
       return 'stop';
+    }
+    if (e instanceof Stalled) {
+      this.park(item, e.message);
+      return 'next';
     }
     if (e instanceof SessionError) {
       delete item.reveal; // refused or failed on chain: nothing was spent
@@ -433,13 +554,40 @@ export class SubmitQueue {
     return this.signer;
   }
 
-  /** Waits until the chain is past our last included tx. */
+  /** Starts the commit over with a fresh salt. */
+  private freshCommit(item: QueueItem): void {
+    item.salt = this.newSalt();
+    item.state = 'committing';
+    delete item.commitHash;
+    delete item.commitSent;
+    delete item.commit;
+    delete item.reveal;
+  }
+
+  /**
+   * Waits until the chain is past our last included tx, so account reads
+   * include it. The first time on a page it also waits out the current block:
+   * a tx from before a reload may have just landed.
+   */
   private async settle(): Promise<void> {
-    if (this.lastIncluded) await this.blockAfter(this.lastIncluded);
+    let target = this.meta().lastIncluded;
+    if (!this.warmedUp) {
+      target = Math.max(target, await this.deps.chain.height());
+      this.warmedUp = true;
+    }
+    if (target) await this.blockAfter(target);
   }
 
   private async blockAfter(height: number): Promise<void> {
-    while ((await this.deps.chain.height()) <= height) await this.sleep(this.pollMs);
+    const since = this.now();
+    while ((await this.deps.chain.height()) <= height) {
+      if (this.now() - since >= this.maxWaitMs) throw new Stalled('no new block for 5 minutes');
+      await this.sleep(this.pollMs);
+    }
+  }
+
+  private included(height: number): void {
+    if (height > this.meta().lastIncluded) this.setMeta({ lastIncluded: height });
   }
 
   private fail(item: QueueItem, reason: string, retryable: boolean): void {
@@ -463,6 +611,8 @@ export class SubmitQueue {
     this.deps.events.dispatchEvent(new CustomEvent(type, { detail }));
   }
 
+  // ----- storage -----
+
   private load(): QueueItem[] {
     try {
       const raw = this.deps.storage.getItem(this.deps.storageKey);
@@ -473,15 +623,39 @@ export class SubmitQueue {
     return this.mem.map((i) => structuredClone(i));
   }
 
-  /** Read-modify-write of one item, so another tab's additions are kept. */
+  /** Read-modify-write of one item, so another tab's additions are kept. Prunes old verified items. */
   private save(item: QueueItem): void {
-    const all = this.load();
+    let all = this.load();
     const i = all.findIndex((x) => x.id === item.id);
     if (i >= 0) all[i] = structuredClone(item);
     else all.push(structuredClone(item));
+    const verified = all.filter((x) => x.state === 'verified');
+    if (verified.length > KEEP_VERIFIED) {
+      const drop = new Set(verified.slice(0, verified.length - KEEP_VERIFIED).map((x) => x.id));
+      all = all.filter((x) => !drop.has(x.id));
+    }
     this.mem = all;
+    this.write(this.deps.storageKey, all);
+  }
+
+  private meta(): Meta {
     try {
-      this.deps.storage.setItem(this.deps.storageKey, JSON.stringify(all));
+      const raw = this.deps.storage.getItem(`${this.deps.storageKey}/meta`);
+      if (raw) return { ...this.memMeta, ...(JSON.parse(raw) as Partial<Meta>) };
+    } catch {
+      // fall back to memory
+    }
+    return { ...this.memMeta };
+  }
+
+  private setMeta(patch: Partial<Meta>): void {
+    this.memMeta = { ...this.meta(), ...patch };
+    this.write(`${this.deps.storageKey}/meta`, this.memMeta);
+  }
+
+  private write(key: string, value: unknown): void {
+    try {
+      this.deps.storage.setItem(key, JSON.stringify(value));
     } catch (e) {
       console.warn('torchbeat: queue not persisted', e);
     }
@@ -490,19 +664,19 @@ export class SubmitQueue {
 
 // ----- the real chain -----
 
-/** localStorage key for a network's queue. */
-export function queueKey(cfg: ChainConfig): string {
-  return `torchbeat/queue/v1/${cfg.chainId}`;
+/** localStorage key for one player's queue on a network. */
+export function queueKey(cfg: ChainConfig, owner: string): string {
+  return `torchbeat/queue/v2/${cfg.chainId}/${owner}`;
 }
 
-/** QueueChain over the node: Verify through qeval, tx lookups by hash, dry runs by simulation. */
+/** QueueChain over the node: Verify and PlayerData through qeval, tx lookups by hash, dry runs by simulation. */
 export function hubChain(rpc: Rpc, cfg: ChainConfig, opts: { txTimeoutMs?: number; pollMs?: number } = {}): QueueChain {
   const q = (s: string) => JSON.stringify(s);
   return {
     async verify(c) {
       const out = await rpc.qevalString(cfg.hubPath, `Verify(${q(c.roomID)}, ${q(c.log)}, ${c.relic}, ${q(c.owner)})`);
-      const r = JSON.parse(out) as { ok: boolean; reason?: string };
-      return r.ok ? { ok: true } : { ok: false, reason: r.reason ?? 'unknown' };
+      const r = JSON.parse(out) as { ok: boolean; reason?: string; beats?: number; damage?: number };
+      return r.ok ? { ok: true, beats: r.beats, damage: r.damage } : { ok: false, reason: r.reason ?? 'unknown' };
     },
     height: () => rpc.height(),
     findTx: (hash) => rpc.getTx(hash),
@@ -519,5 +693,12 @@ export function hubChain(rpc: Rpc, cfg: ChainConfig, opts: { txTimeoutMs?: numbe
     },
     dryRunReveal: (item) =>
       dryRunCall(rpc, cfg, item.owner, { func: 'Reveal', args: [item.roomID, item.log, String(item.relic), item.salt] }),
+    async progress(owner, roomID) {
+      const data = JSON.parse(await rpc.qevalString(cfg.hubPath, `PlayerData(${q(owner)})`)) as {
+        rooms?: { id: string; best: number; damage: number }[];
+      };
+      const r = data.rooms?.find((x) => x.id === roomID);
+      return r ? { best: r.best, damage: r.damage } : null;
+    },
   };
 }

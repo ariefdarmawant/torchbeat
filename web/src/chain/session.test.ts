@@ -1,0 +1,282 @@
+import { describe, expect, it } from 'vitest';
+import { MsgCall, PUB_KEY_SECP256K1_TYPE_URL } from '@gnolang/gno-js-client';
+import { PubKeySecp256k1, ResponseDeliverTx, Tx, Wallet, type Provider } from '@gnolang/tm2-js-client';
+import { WalletError, type AdenaApi } from './adena';
+import { NETWORKS } from './config';
+import { Rpc, base64ToBytes, bytesToBase64 } from './rpc';
+import {
+  KeyHubSigner,
+  SESSION_SPEND_LIMIT,
+  SESSION_TTL_S,
+  SessionStore,
+  createSessionAny,
+  createSessionWithAdena,
+  newSessionKey,
+  sessionSigner,
+  sessionTerms,
+  signDocMessages,
+  signOut,
+} from './session';
+
+const cfg = NETWORKS.onyx;
+const MASTER = 'g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5';
+const nowS = () => Math.floor(Date.now() / 1000);
+
+function memStorage() {
+  const m = new Map<string, string>();
+  return {
+    getItem: (k: string) => m.get(k) ?? null,
+    setItem: (k: string, v: string) => void m.set(k, v),
+    removeItem: (k: string) => void m.delete(k),
+    size: () => m.size,
+  };
+}
+
+interface Session {
+  address: string;
+  account_number?: string;
+  sequence?: string;
+  expires_at?: number;
+  spend_limit?: string;
+  spend_used?: string;
+  spend_period?: number;
+}
+
+/** A node stub: answers session lookups from `sessions`, simulates at `gasUsed`, records broadcasts. */
+function fakeNode(opts: { sessions?: Session[]; gasUsed?: bigint; txHeight?: number } = {}) {
+  const broadcasts: string[] = [];
+  const calls: string[] = [];
+  const ok = (id: number, result: unknown) => new Response(JSON.stringify({ jsonrpc: '2.0', id, result }));
+  const abci = (id: number, data: string | null, error: unknown = null, log = '', value: string | null = null) =>
+    ok(id, { response: { ResponseBase: { Error: error, Data: data === null ? null : btoa(data), Log: log }, Value: value } });
+  const fetch = (async (_u: string, init: RequestInit) => {
+    const b = JSON.parse(String(init.body));
+    calls.push(b.method === 'abci_query' ? b.params.path : b.method);
+    if (b.method === 'abci_query') {
+      const path: string = b.params.path;
+      const m = /^auth\/accounts\/(\w+)\/session\/(\w+)$/.exec(path);
+      if (m) {
+        const s = opts.sessions?.find((x) => x.address === m[2]);
+        if (!s) return abci(b.id, null, { '@type': '/std.SessionNotFoundError' }, 'session not found');
+        return abci(
+          b.id,
+          JSON.stringify({
+            BaseSessionAccount: {
+              BaseAccount: { address: s.address, account_number: s.account_number ?? '47', sequence: s.sequence ?? '5', public_key: null },
+              master_address: m[1],
+              expires_at: String(s.expires_at ?? nowS() + 86400),
+              spend_limit: s.spend_limit ?? SESSION_SPEND_LIMIT,
+              spend_used: s.spend_used ?? '',
+              spend_period: String(s.spend_period ?? 0),
+            },
+            allow_paths: [`vm/exec:${cfg.hubPath}`],
+          }),
+        );
+      }
+      if (path === '.app/simulate') {
+        const res = ResponseDeliverTx.fromPartial({ gas_used: opts.gasUsed ?? 1_000_000n, gas_wanted: 0n });
+        return abci(b.id, null, null, '', bytesToBase64(ResponseDeliverTx.encode(res).finish()));
+      }
+      if (path === 'auth/gasprice') return abci(b.id, JSON.stringify({ gas: '1000', price: '1ugnot' }));
+      throw new Error(`unexpected query ${path}`);
+    }
+    if (b.method === 'broadcast_tx_sync') {
+      broadcasts.push(b.params.tx);
+      return ok(b.id, { error: null, log: '', hash: 'h' });
+    }
+    if (b.method === 'tx') return ok(b.id, { height: String(opts.txHeight ?? 9), tx_result: { ResponseBase: { Error: null, Log: '' } } });
+    throw new Error(`unexpected ${b.method}`);
+  }) as typeof globalThis.fetch;
+  return { rpc: new Rpc(cfg.rpcUrl, { fetch, sleep: async () => {} }), broadcasts, calls };
+}
+
+describe('signDocMessages', () => {
+  it('drops the zero fields the chain omits, only for create_session', () => {
+    const key = new Uint8Array(33).fill(2);
+    const zero = signDocMessages([createSessionAny(MASTER, key, { expiresAt: 5, allowPaths: [], spendLimit: '', spendPeriod: 0 })]);
+    expect(Object.keys(zero[0] as object).sort()).toEqual(['@type', 'creator', 'expires_at', 'session_key']);
+    expect((zero[0] as Record<string, unknown>).expires_at).toBe('5');
+    expect((zero[0] as Record<string, unknown>).session_key).toEqual({ '@type': PUB_KEY_SECP256K1_TYPE_URL, value: bytesToBase64(key) });
+
+    const full = signDocMessages([createSessionAny(MASTER, key, { expiresAt: 5, allowPaths: ['vm/exec:a/b'], spendLimit: '9ugnot', spendPeriod: 60 })]);
+    expect(full[0]).toMatchObject({ allow_paths: ['vm/exec:a/b'], spend_limit: '9ugnot', spend_period: '60' });
+
+    const call = MsgCall.encode({ caller: MASTER, send: '', max_deposit: '', pkg_path: cfg.hubPath, func: 'Cancel', args: [] }).finish();
+    expect(signDocMessages([{ type_url: '/vm.m_call', value: call }])[0]).toEqual({
+      '@type': '/vm.m_call',
+      caller: MASTER,
+      send: '',
+      max_deposit: '',
+      pkg_path: cfg.hubPath,
+      func: 'Cancel',
+    });
+  });
+});
+
+describe('SessionStore', () => {
+  it('keeps one record per network and player', () => {
+    const st = memStorage();
+    const a = new SessionStore(st, 'onyx-1');
+    const rec = { master: MASTER, address: 'g1s', privateKey: 'ab', expiresAt: 1, status: 'active' as const };
+    a.put(rec);
+    expect(a.get(MASTER)).toEqual(rec);
+    expect(new SessionStore(st, 'dev').get(MASTER)).toBeNull();
+    expect(a.get('g1other')).toBeNull();
+    a.remove(MASTER);
+    expect(a.get(MASTER)).toBeNull();
+  });
+});
+
+describe('sessionSigner', () => {
+  async function stored(status: 'active' | 'pending', expiresAt = nowS() + 3600) {
+    const key = await newSessionKey();
+    const store = new SessionStore(memStorage(), cfg.chainId);
+    store.put({ master: MASTER, address: key.address, privateKey: Buffer.from(key.privateKey).toString('hex'), expiresAt, status });
+    return { key, store };
+  }
+
+  it('drops a key that has expired locally without asking the chain', async () => {
+    const { store } = await stored('active', nowS() - 10);
+    const n = fakeNode();
+    expect(await sessionSigner(n.rpc, cfg, MASTER, store)).toBeNull();
+    expect(store.get(MASTER)).toBeNull();
+    expect(n.calls).toEqual([]);
+  });
+
+  it('drops an active key the chain no longer has, keeps a pending one', async () => {
+    const a = await stored('active');
+    expect(await sessionSigner(fakeNode().rpc, cfg, MASTER, a.store)).toBeNull();
+    expect(a.store.get(MASTER)).toBeNull();
+    const p = await stored('pending');
+    expect(await sessionSigner(fakeNode().rpc, cfg, MASTER, p.store)).toBeNull();
+    expect(p.store.get(MASTER)).not.toBeNull();
+  });
+
+  it('drops a session expired on chain or with its spend used up', async () => {
+    const e = await stored('active');
+    expect(await sessionSigner(fakeNode({ sessions: [{ address: e.key.address, expires_at: nowS() - 1 }] }).rpc, cfg, MASTER, e.store)).toBeNull();
+    expect(e.store.get(MASTER)).toBeNull();
+    const s = await stored('active');
+    const spent = fakeNode({ sessions: [{ address: s.key.address, spend_used: '49000000ugnot' }] });
+    expect(await sessionSigner(spent.rpc, cfg, MASTER, s.store)).toBeNull();
+    expect(s.store.get(MASTER)).toBeNull();
+  });
+
+  it('activates a pending key the chain has and returns its signer', async () => {
+    const { key, store } = await stored('pending');
+    const signer = await sessionSigner(fakeNode({ sessions: [{ address: key.address }] }).rpc, cfg, MASTER, store);
+    expect(signer?.mode).toBe('session');
+    expect(signer?.master).toBe(MASTER);
+    expect(store.get(MASTER)?.status).toBe('active');
+  });
+});
+
+describe('KeyHubSigner in session mode', () => {
+  it('signs with the session account number and sequence and names the session', async () => {
+    const sess = await newSessionKey();
+    const n = fakeNode({ sessions: [{ address: sess.address, account_number: '47', sequence: '5' }], gasUsed: 1_000_000n });
+    const signer = new KeyHubSigner({ rpc: n.rpc, cfg, master: MASTER, privateKey: sess.privateKey, session: true });
+    let signed: { hash: string; raw: string } | undefined;
+    const { hash } = await signer.send({ func: 'Commit', args: ['gno.land/r/tbdev/torchbeat/rooms/cellar', 'ab'.repeat(32)] }, (s) => (signed = s));
+
+    expect(n.broadcasts).toHaveLength(1);
+    expect(signed).toEqual({ hash, raw: n.broadcasts[0] });
+    const tx = Tx.decode(base64ToBytes(n.broadcasts[0]!));
+    const msg = MsgCall.decode(tx.messages[0]!.value);
+    expect(msg).toMatchObject({ caller: MASTER, pkg_path: cfg.hubPath, func: 'Commit' });
+    expect(tx.fee).toEqual({ gas_wanted: 1_300_000n, gas_fee: '1300ugnot' }); // simulated gas x 1.3 at 1ugnot/1000
+    const sig = tx.signatures[0]!;
+    expect(sig.session_addr).toBe(sess.address);
+    expect(PubKeySecp256k1.decode(sig.pub_key!.value).key).toEqual(sess.publicKey);
+
+    // The signature is over the sign doc with the SESSION account's number and sequence.
+    const w = await Wallet.fromPrivateKey(sess.privateKey);
+    w.connect({ getStatus: async () => ({ node_info: { network: cfg.chainId } }) } as unknown as Provider);
+    const resign = (sequence: string) =>
+      w.signTransaction({ ...tx, signatures: [] }, signDocMessages, { accountNumber: '47', sequence }).then((t) => t.signatures[0]!.signature);
+    expect(await resign('5')).toEqual(sig.signature);
+    expect(await resign('4')).not.toEqual(sig.signature);
+  });
+
+  it('reports a missing session as a session error before signing', async () => {
+    const sess = await newSessionKey();
+    const n = fakeNode();
+    const signer = new KeyHubSigner({ rpc: n.rpc, cfg, master: MASTER, privateKey: sess.privateKey, session: true });
+    await expect(signer.send({ func: 'Commit', args: ['x', 'y'] })).rejects.toMatchObject({ name: 'SessionError' });
+    expect(n.broadcasts).toEqual([]);
+  });
+});
+
+describe('createSessionWithAdena', () => {
+  function fakeAdena(reply: Record<string, unknown>) {
+    const requests: Parameters<AdenaApi['DoContract']>[0][] = [];
+    const adena = {
+      DoContract: async (p: Parameters<AdenaApi['DoContract']>[0]) => {
+        requests.push(p);
+        return reply;
+      },
+    } as unknown as AdenaApi;
+    return { adena, requests };
+  }
+
+  it('asks Adena for one create_session scoped to the hub and stores the key', async () => {
+    const store = new SessionStore(memStorage(), cfg.chainId);
+    const { adena, requests } = fakeAdena({ code: 0, status: 'success', type: 'TRANSACTION_SUCCESS', message: '', data: { hash: 'ab'.repeat(32) } });
+    const statusAtRequest: (string | undefined)[] = [];
+    const doContract = adena.DoContract.bind(adena);
+    adena.DoContract = (p) => (statusAtRequest.push(store.get(MASTER)?.status), doContract(p));
+    // The node has whatever session was just created.
+    const { rpc } = fakeNode();
+    rpc.session = async (_m, a) =>
+      a === store.get(MASTER)?.address
+        ? { address: a, master: MASTER, accountNumber: '1', sequence: '0', hasPubKey: true, expiresAt: nowS() + SESSION_TTL_S,
+            spendLimit: SESSION_SPEND_LIMIT, spendUsed: '', spendPeriod: 0, allowPaths: [] }
+        : null;
+    const before = nowS();
+    const signer = await createSessionWithAdena(adena, rpc, cfg, MASTER, store, { pollMs: 1, timeoutMs: 1000 });
+    const created = store.get(MASTER)!.address;
+    expect(statusAtRequest).toEqual(['pending']); // stored before Adena was asked
+
+    expect(requests).toHaveLength(1);
+    const [msg] = requests[0]!.messages;
+    expect(msg!.type).toBe('/auth.m_create_session');
+    const v = msg!.value as Record<string, unknown>;
+    expect(v.creator).toBe(MASTER);
+    expect(v.allow_paths).toEqual([`vm/exec:${cfg.hubPath}`]);
+    expect(v.spend_limit).toBe('50000000ugnot');
+    expect(v.spend_period).toBe('0');
+    expect(Number(v.expires_at) - before).toBeGreaterThanOrEqual(SESSION_TTL_S);
+    expect(Number(v.expires_at) - before).toBeLessThan(SESSION_TTL_S + 5);
+    const key = v.session_key as { type_url: string; value: string };
+    expect(key.type_url).toBe('/tm.PubKeySecp256k1');
+    const pub = PubKeySecp256k1.decode(base64ToBytes(key.value)).key;
+    expect(pub).toHaveLength(33);
+    expect(await signer.address()).toBe(created);
+    expect(store.get(MASTER)).toMatchObject({ status: 'active', address: created });
+  });
+
+  it.each([
+    [4000, 'TRANSACTION_REJECTED', 'cancelled'],
+    [2000, 'WALLET_LOCKED', 'locked'],
+    [1001, 'UNRESOLVED_TRANSACTION_EXISTS', 'busy'],
+    [1000, 'NOT_CONNECTED', 'not-connected'],
+  ])('maps Adena code %i (%s) to a %s WalletError and forgets the key', async (code, type, kind) => {
+    const { adena } = fakeAdena({ code, status: 'failure', type, message: type, data: {} });
+    const store = new SessionStore(memStorage(), cfg.chainId);
+    const err = await createSessionWithAdena(adena, fakeNode().rpc, cfg, MASTER, store).catch((e) => e);
+    expect(err).toBeInstanceOf(WalletError);
+    expect(err).toMatchObject({ kind, code });
+    expect(store.get(MASTER)).toBeNull();
+  });
+});
+
+describe('signOut', () => {
+  it('forgets the session key and stops the queue signing with it', async () => {
+    const store = new SessionStore(memStorage(), cfg.chainId);
+    store.put({ master: MASTER, address: 'g1s', privateKey: 'ab', expiresAt: nowS() + 99, status: 'pending' });
+    const signers: unknown[] = [];
+    signOut(store, MASTER, { setSigner: (s) => void signers.push(s) });
+    expect(store.get(MASTER)).toBeNull();
+    expect(signers).toEqual([null]);
+  });
+});

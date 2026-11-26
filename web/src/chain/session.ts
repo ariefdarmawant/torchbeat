@@ -138,11 +138,13 @@ export interface KeySignerOptions {
 /** Signs hub calls with a key held in the page: the session key, or (tests, tools) the player's own. */
 export class KeyHubSigner implements HubSigner {
   readonly mode: 'session' | 'direct';
+  readonly master: string;
   private readonly wallet: Promise<Wallet>;
   private readonly now: () => number;
 
   constructor(private readonly o: KeySignerOptions) {
     this.mode = o.session ? 'session' : 'direct';
+    this.master = o.master;
     this.wallet = walletFor(o.privateKey, o.cfg.chainId);
     this.now = o.now ?? (() => Date.now() / 1000);
   }
@@ -354,11 +356,21 @@ export async function createSessionWithAdena(
   return new KeyHubSigner({ rpc, cfg, master, privateKey: key.privateKey, session: true });
 }
 
-/** The stored session's signer if the chain still has it and it has not expired; drops a dead key. */
+/** Below this much allowance left, a session cannot pay for a clear (about 1.03 GNOT on gnodev). */
+export const SESSION_MIN_SPEND = 1_500_000n;
+
+const ugnot = (coins: string) => BigInt(/(?:^|,)(\d+)ugnot(?:,|$)/.exec(coins)?.[1] ?? '0');
+
+/**
+ * The stored session's signer if the chain still has it and it can still pay.
+ * A key that is expired, revoked or out of allowance is dropped here, so it is
+ * not tried again on every load; the player signs in again for a new one.
+ */
 export async function sessionSigner(rpc: Rpc, cfg: ChainConfig, master: string, store: SessionStore): Promise<KeyHubSigner | null> {
   const rec = store.get(master);
   if (!rec) return null;
-  if (rec.expiresAt <= Date.now() / 1000 + 60) {
+  const now = Date.now() / 1000;
+  if (rec.expiresAt <= now + 60) {
     store.remove(master);
     return null;
   }
@@ -367,6 +379,21 @@ export async function sessionSigner(rpc: Rpc, cfg: ChainConfig, master: string, 
     if (rec.status === 'active') store.remove(master); // revoked or pruned
     return null; // a pending one may still land
   }
+  const expired = onChain.expiresAt > 0 && onChain.expiresAt <= now + 60;
+  const spent = onChain.spendPeriod === 0 && ugnot(onChain.spendLimit) - ugnot(onChain.spendUsed) < SESSION_MIN_SPEND;
+  if (expired || spent) {
+    store.remove(master);
+    return null;
+  }
   if (rec.status === 'pending') store.put({ ...rec, status: 'active' });
   return new KeyHubSigner({ rpc, cfg, master, privateKey: bytesOfHex(rec.privateKey), session: true });
+}
+
+/**
+ * Sign-out: forgets the player's session key (active or pending) and stops the
+ * queue signing with it. The session itself lapses on chain at its expiry.
+ */
+export function signOut(store: SessionStore, master: string, queue?: { setSigner(s: null): void } | null): void {
+  store.remove(master);
+  queue?.setSigner(null);
 }

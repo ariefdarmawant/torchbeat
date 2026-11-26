@@ -132,7 +132,7 @@ export class AdenaHubSigner implements HubSigner {
   constructor(
     private readonly adena: AdenaApi | null,
     private readonly cfg: ChainConfig,
-    private readonly master: string,
+    readonly master: string,
   ) {}
 
   send(call: HubCall): Promise<{ hash: string }> {
