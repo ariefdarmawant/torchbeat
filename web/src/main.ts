@@ -3,14 +3,16 @@
 // the audio and the run. R restarts, death rewinds the last two seconds then
 // restarts, a clear shows the CLEAR stamp, stars and "Next room". M opens the
 // world map (src/ui/shell.ts owns the map, races, dares, sign-in and saves)
-// and F the Forge, the room editor (src/forge).
+// and F the Forge, the room editor (src/forge). D on the title card (or its
+// button, or the map's) starts the Daily Descent, which the shell runs: a
+// death there ends the attempt on a card instead of rewinding.
 
 import '@fontsource/pixelify-sans/latin-400.css';
 import './style.css';
 import { Clock, perfTime } from './game/clock';
 import { InputBuffer, E, GRACE_MS, type Dir, type Hold, type Taken } from './game/input';
 import { ROOMS } from './game/rooms';
-import { Run, bumpAudible, type BeatResult } from './game/run';
+import { Run, bumpAudible, type BeatResult, type EndReason, type RunOpts } from './game/run';
 import { FrameLoop } from './game/loop';
 import { EV, T, loadSim, type SimApi, type Snapshot } from './game/simbridge';
 import { Atlas } from './render/atlas';
@@ -30,7 +32,8 @@ const CLEAR_DELAY_MS = 200;
 /** Fallback beat before the audio manifest is known: a 16th note at 94 BPM. */
 const DEFAULT_BEAT_MS = 60000 / 94 / 4;
 
-type Mode = 'title' | 'play' | 'dying' | 'rewind' | 'clear' | 'menu';
+/** over: a run that ended for good (a descent death) shows the shell's card; R or Enter go on from there. */
+type Mode = 'title' | 'play' | 'dying' | 'rewind' | 'clear' | 'over' | 'menu';
 
 /** A race: the ghost run to draw and the line shown above the board. */
 export interface RaceSetup {
@@ -43,6 +46,12 @@ export interface AppHooks {
   map(): void;
   next(): void;
   forge(): void;
+  /** Starts the Daily Descent. */
+  descent(): void;
+  /** R or Retry: true when the shell took it (a descent restarts the whole attempt). */
+  restart(): boolean;
+  /** A death (or out of time), once the death hold is over: true when the shell ends the run on its own card instead of the rewind. */
+  over(reason: EndReason): boolean;
 }
 
 const KEYS: Record<string, Hold | 'dash'> = {
@@ -68,7 +77,14 @@ export class App {
   private run: Run;
   private race: RaceSetup | null = null;
   private split: Split | null = null;
-  hooks: AppHooks = { map: () => undefined, next: () => undefined, forge: () => undefined };
+  hooks: AppHooks = {
+    map: () => undefined,
+    next: () => undefined,
+    forge: () => undefined,
+    descent: () => undefined,
+    restart: () => false,
+    over: () => false,
+  };
   private readonly input = new InputBuffer();
   private readonly clock: Clock;
   private locked = false;
@@ -117,10 +133,11 @@ export class App {
       g(() => {
         const act = (e.target as HTMLElement).closest('button')?.dataset.act;
         if (act === 'next') this.hooks.next();
-        else if (act === 'retry') this.restart();
+        else if (act === 'retry') this.retry();
         else if (act === 'map') this.hooks.map();
       }),
     );
+    $('#title [data-act="descent"]').addEventListener('click', () => g(() => this.startDescent()));
     this.loop.start();
   }
 
@@ -148,11 +165,15 @@ export class App {
       this.unpause();
       return;
     }
-    if (this.mode === 'title') this.start();
+    if (this.mode === 'title') {
+      // D on the title card opens the descent; in play D moves right.
+      if (e.code === 'KeyD') return this.startDescent();
+      this.start();
+    }
 
     switch (e.code) {
       case 'KeyR':
-        this.restart();
+        this.retry();
         return;
       case 'KeyN':
         this.audio?.toggleMute();
@@ -166,7 +187,7 @@ export class App {
         this.hooks.forge();
         return;
       case 'Enter':
-        if (this.mode === 'clear') this.hooks.next();
+        if (this.mode === 'clear' || this.mode === 'over') this.hooks.next();
         return;
     }
     if (key === undefined) return;
@@ -192,6 +213,16 @@ export class App {
     this.mode = 'play';
     this.clock.start();
     void this.audio?.unlock().then(() => this.syncMusic());
+  }
+
+  private startDescent(): void {
+    if (this.mode === 'title') this.start();
+    this.hooks.descent();
+  }
+
+  /** R or Retry: the shell's restart if it takes it, else this room from the start. */
+  private retry(): void {
+    if (!this.hooks.restart()) this.restart();
   }
 
   private restart(): void {
@@ -224,9 +255,18 @@ export class App {
     return this.mode !== 'title';
   }
 
-  /** Loads a room with a relic, optionally racing a ghost. Behind the title card it waits for the first key. */
-  play(room: Room, relic: number, race: RaceSetup | null): void {
-    const fresh = new Run(this.sim, room, relic);
+  /** The current run's input log so far. */
+  get runLog(): string {
+    return this.run.log.text;
+  }
+
+  /**
+   * Loads a room with a relic, optionally racing a ghost; opts carries a
+   * descent floor's HP and beat cap. Behind the title card it waits for the
+   * first key.
+   */
+  play(room: Room, relic: number, race: RaceSetup | null, opts: RunOpts = {}): void {
+    const fresh = new Run(this.sim, room, relic, opts);
     this.run.free();
     this.run = fresh;
     this.race = race;
@@ -390,6 +430,12 @@ export class App {
 
   /** Death hold, rewind playback, and the delayed clear card. */
   private sequences(now: number): void {
+    if (this.mode === 'dying' && now - this.deathAt > DEATH_HOLD_MS && this.hooks.over(this.run.endReason)) {
+      this.mode = 'over';
+      this.input.clearPresses();
+      this.setState('over');
+      return;
+    }
     if (this.mode === 'dying' && now - this.deathAt > DEATH_HOLD_MS) {
       const keep = Math.ceil(REWIND_SPAN_MS / this.clock.period) + 1;
       this.rewindFrames = this.run.history.slice(-keep);

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { GhostPath, Split, raceVerdict } from './ghost';
 import { ROOMS } from './rooms';
 import { loadNodeSim } from '../test/nodesim';
+import { descentFloor } from './simbridge';
 
 const pos = (pts: [number, number][]) => pts.map(([x, y]) => ({ x, y }));
 
@@ -25,6 +26,14 @@ describe('ghost path (its own sim in WASM)', () => {
     const g = GhostPath.fromLog(sim, leap, 0, '222'); // walks into the pit
     expect(g.cleared).toBe(false);
     expect(g.pos.length).toBeLessThanOrEqual(4);
+  });
+
+  it('replays from the hp its run started with (a descent floor)', async () => {
+    const sim = await loadNodeSim();
+    const floor = descentFloor(sim, 20783, 1);
+    const log = '0344841144444333344'; // clears with 1 damage from 3 HP
+    expect(GhostPath.fromLog(sim, floor, 0, log).cleared).toBe(true);
+    expect(GhostPath.fromLog(sim, floor, 0, log, 1).cleared).toBe(false);
   });
 });
 

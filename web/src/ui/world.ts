@@ -38,6 +38,8 @@ export interface WorldHooks {
   blip(freq: number): void;
   /** Opens the Forge (the room editor). */
   forge(): void;
+  /** Starts the Daily Descent. */
+  descent(): void;
 }
 
 /** A free cell the Forge may build on. */
@@ -115,6 +117,7 @@ export class WorldScreen {
   private readonly title: HTMLElement;
   private readonly foot: HTMLElement;
   private readonly forgeBtn: HTMLButtonElement;
+  private readonly descentBtn: HTMLButtonElement;
   private model: WorldModel | null = null;
   private picking: PickMode | null = null;
   /** A newly published room: its cell pulses, and its panel links its realm page. */
@@ -145,11 +148,16 @@ export class WorldScreen {
     this.forgeBtn.dataset.act = 'forge';
     this.forgeBtn.append(el('kbd', '', 'F'), 'Build a room');
     this.forgeBtn.addEventListener('click', () => this.hooks.forge());
+    this.descentBtn = el('button', 'chip gold');
+    this.descentBtn.type = 'button';
+    this.descentBtn.dataset.act = 'descent';
+    this.descentBtn.textContent = 'Daily descent';
+    this.descentBtn.addEventListener('click', () => this.hooks.descent());
     const back = el('button', 'chip');
     back.type = 'button';
     back.append(el('kbd', '', 'Esc'), 'Back');
     back.addEventListener('click', () => this.back());
-    head.append(this.title, this.sub, this.forgeBtn, back);
+    head.append(this.title, this.sub, this.descentBtn, this.forgeBtn, back);
     this.mapBox = el('div', 'world-map');
     this.canvas = el('canvas');
     this.canvas.setAttribute('aria-hidden', 'true');
@@ -201,6 +209,7 @@ export class WorldScreen {
     this.root.dataset.mode = picking ? 'pick' : 'browse';
     this.title.textContent = picking ? 'Choose a cell' : 'World';
     this.forgeBtn.hidden = picking;
+    this.descentBtn.hidden = picking;
     this.foot.textContent = picking
       ? 'Arrows move between the glowing free cells. Enter builds there. Esc goes back to the Forge.'
       : 'Arrows choose a room. Enter plays it. G races its best run. F opens the Forge. Esc goes back.';

@@ -37,6 +37,15 @@ describe('RunLog', () => {
     expect(log.text).toBe('2');
   });
 
+  it('takes a lower cap', () => {
+    const log = new RunLog(3);
+    for (let i = 0; i < 3; i++) log.push(0);
+    expect(log.full).toBe(true);
+    expect(() => log.push(0)).toThrow(/full/);
+    expect(() => new RunLog(MAX_BEATS + 1)).toThrow(/cap/);
+    expect(() => new RunLog(0)).toThrow(/cap/);
+  });
+
   it('rejects actions outside 0-8 and caps at the sim limit', () => {
     const log = new RunLog();
     expect(() => log.push(9)).toThrow(/action/);
@@ -196,6 +205,22 @@ describe('Run', () => {
     for (let i = 1; i < MAX_BEATS; i++) run.beat(none);
     expect(run.log.length).toBe(MAX_BEATS);
     expect(run.state).toBe('dead');
+    expect(run.endReason).toBe('time');
+    run.free();
+  });
+
+  it('a descent floor starts from the carried hp, runs out of time at its own cap, and keeps both on restart', async () => {
+    const run = new Run(await loadNodeSim(), cellar, 0, { hp: 1, maxBeats: 20 });
+    expect([run.snap.hp, run.snap.maxHp]).toEqual([1, 3]);
+    run.beat(press(2));
+    for (let i = 1; i < 20; i++) run.beat(press(i % 2 ? 4 : 2));
+    expect(run.log.length).toBe(20);
+    expect(run.state).toBe('dead');
+    expect(run.endReason).toBe('time');
+    run.restart();
+    expect(run.snap.hp).toBe(1);
+    run.beat(press(2));
+    for (let i = 1; i < 20; i++) run.beat(press(i % 2 ? 4 : 2));
     expect(run.endReason).toBe('time');
     run.free();
   });

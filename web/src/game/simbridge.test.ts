@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyTiles, parseSnapshot, SimGame, EV } from './simbridge';
+import { applyTiles, descentFloor, parseSnapshot, replay, SimGame, EV } from './simbridge';
 import { ROOMS } from './rooms';
 import { loadNodeSim } from '../test/nodesim';
 
@@ -67,5 +67,49 @@ describe('SimGame against the real wasm', () => {
   it('throws a readable error for a broken room', async () => {
     const sim = await loadNodeSim();
     expect(() => new SimGame(sim, { ...cellar, grid: '###' }, 0)).toThrow(/map:/);
+  });
+});
+
+// Floors as the descent realm draws them: the realm's test vectors for
+// 2026-11-26 (gno/r/tbdev/torchbeat/descent/descent_test.gno).
+const dayD = 20783;
+const wD1 = '344841144444333344';
+
+describe('descent floors from the real wasm', () => {
+  it('draws the realm\'s floors, with the witness, pattern and chest', async () => {
+    const sim = await loadNodeSim();
+    const f = descentFloor(sim, dayD, 1);
+    expect(f.witness).toBe(wD1);
+    expect(f.patternName).toBe('dash gap');
+    expect(f.chestRelic).toBe(2);
+    expect(f.objective === 'EXIT' || f.objective === 'SLAY').toBe(true);
+    const chests = Array.from({ length: 10 }, (_, i) => descentFloor(sim, dayD, i + 1).hasChest);
+    expect(chests.indexOf(true)).toBe(5); // floor 6
+    expect(chests.filter(Boolean)).toHaveLength(1);
+    expect(descentFloor(sim, dayD + 1, 4)).toMatchObject({ hasChest: true, chestRelic: 1 });
+    // Same day and floor, same floor.
+    expect(descentFloor(sim, dayD, 3)).toEqual(descentFloor(sim, dayD, 3));
+  });
+
+  it('refuses a floor or day out of range', async () => {
+    const sim = await loadNodeSim();
+    expect(() => descentFloor(sim, dayD, 0)).toThrow(/error:floor/);
+    expect(() => descentFloor(sim, dayD, 11)).toThrow(/error:floor/);
+    expect(() => descentFloor(sim, -1, 1)).toThrow(/error:day/);
+    expect(() => descentFloor(sim, 2.5, 1)).toThrow(/error:day/);
+    expect(sim.tbDescentMaxBeats()).toBe(160);
+    expect(sim.tbDescentFloors()).toBe(10);
+  });
+
+  it('starts a game and replays a log from a carried hp', async () => {
+    const sim = await loadNodeSim();
+    const f = descentFloor(sim, dayD, 1);
+    const g = new SimGame(sim, f, 0, 1);
+    expect([g.initial.hp, g.initial.maxHp]).toEqual([1, 3]);
+    g.free();
+    // One wait inserted: 1 damage. From 3 HP it clears, from 1 HP it dies.
+    expect(replay(sim, f, 0, '0' + wD1)).toMatchObject({ cleared: true, beats: 19, damage: 1 });
+    expect(replay(sim, f, 0, '0' + wD1, 1)).toMatchObject({ cleared: false, reason: 'dead' });
+    expect(replay(sim, f, 0, wD1, 1)).toMatchObject({ cleared: true, damage: 0 });
   });
 });

@@ -27,7 +27,7 @@ type session struct {
 
 // newSession parses and validates a room and starts a game on it. The second
 // result is "" or "map:<code>", matching tbRun's reasons.
-func newSession(grid, props, objective string, relic uint8) (*session, string) {
+func newSession(grid, props, objective string, relic uint8, hp int8) (*session, string) {
 	m, why := sim.Parse(grid, props, objective)
 	if why == "" {
 		why = sim.Validate(&m)
@@ -36,7 +36,7 @@ func newSession(grid, props, objective string, relic uint8) (*session, string) {
 		return nil, "map:" + why
 	}
 	s := &session{m: m}
-	s.g = sim.NewGame(&s.m, relic)
+	s.g = sim.NewGameFrom(&s.m, relic, hp)
 	return s, ""
 }
 

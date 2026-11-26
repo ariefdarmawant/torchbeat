@@ -85,7 +85,7 @@ type snap struct {
 
 func mustSession(t *testing.T, grid, props, obj string, relic uint8) *session {
 	t.Helper()
-	s, why := newSession(grid, props, obj, relic)
+	s, why := newSession(grid, props, obj, relic, 0)
 	if why != "" {
 		t.Fatalf("newSession: %q", why)
 	}
@@ -107,10 +107,10 @@ func decode(t *testing.T, js string) snap {
 }
 
 func TestNewSessionRejectsBadRooms(t *testing.T) {
-	if _, why := newSession("###\n#@#\n###", "", "EXIT", 0); why != "map:size" {
+	if _, why := newSession("###\n#@#\n###", "", "EXIT", 0, 0); why != "map:size" {
 		t.Fatalf("tiny grid: got %q, want map:size", why)
 	}
-	if _, why := newSession(cellarGrid, "", "WIN", 0); why == "" || !strings.HasPrefix(why, "map:") {
+	if _, why := newSession(cellarGrid, "", "WIN", 0, 0); why == "" || !strings.HasPrefix(why, "map:") {
 		t.Fatalf("bad objective: got %q", why)
 	}
 }

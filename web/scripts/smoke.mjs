@@ -1,7 +1,9 @@
 // Smoke test: serves the production build with `vite preview` on a free port,
 // opens it in the system Chrome (puppeteer-core), plays Cellar Door with its
 // proof log at one key per beat, and checks that the CLEAR card shows the same
-// log, that R restarts fast, and that nothing logged a console error.
+// log, that R restarts fast, and that nothing logged a console error. Then the
+// Daily Descent: D on the title card, floor 1 cleared on its witness, the
+// between-floor card, floor 2, R for a new attempt, and a floor dare link.
 // Screenshots go to scripts/out/. Run `npm run build` first.
 //
 //   node scripts/smoke.mjs            the smoke run
@@ -129,6 +131,8 @@ async function main() {
     const restartMs = performance.now() - r0;
     check(restartMs < 300, `R restarts in ${restartMs.toFixed(0)} ms`);
 
+    await descent(page, url);
+
     if (QA) await qa(page, url);
 
     check(errors.length === 0, `no console errors${errors.length ? `:\n  ${errors.join('\n  ')}` : ''}`);
@@ -142,6 +146,43 @@ async function main() {
     process.exit(1);
   }
   console.log('\nsmoke: pass');
+}
+
+/** The Daily Descent with no chain needed: D, floor 1 on the generator's witness, the floor card, floor 2, R, a dare. */
+async function descent(page, url) {
+  await page.goto(`${url}?debug`, { waitUntil: 'load' });
+  await page.waitForSelector('body[data-state="title"]', { timeout: 10000 });
+  const day = Math.floor(Date.now() / 86400000);
+  await page.keyboard.press('KeyD');
+  await page.waitForFunction((d) => document.body.dataset.descent?.startsWith(`${d}:1:`), { timeout: 3000 }, day).catch(() => {});
+  const started = await page.evaluate(() => [document.body.dataset.descent, document.body.dataset.state, window.tb.room.name]);
+  check(/^\d+:1:\d+$/.test(started[0] ?? '') && started[1] === 'play' && started[2] === 'Descent floor 1/10', `D starts the descent on floor 1 (${started.join(' | ')})`);
+  const attempt = Number(started[0]?.split(':')[2]);
+  const witness = await page.evaluate((d) => JSON.parse(window.tbFloor(d, 1)).witness, Number(started[0]?.split(':')[0]));
+  await drive(page, witness);
+  await page.waitForSelector('#clear[data-mode="descent"]:not([hidden])', { timeout: 5000 }).catch(() => {});
+  const card = await page.evaluate(() => [document.body.dataset.state, document.querySelector('#clear .stamp').textContent, document.querySelector('#clear .stats').textContent]);
+  check(card[0] === 'clear' && card[1] === 'FLOOR 1' && /Floor 2 next with 3 hearts/.test(card[2]), `floor 1 cleared on its witness shows the floor card (${card.join(' | ')})`);
+  await sleep(1000);
+  await page.screenshot({ path: OUT + 'smoke-descent-card.png' });
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => /:2:/.test(document.body.dataset.descent ?? '') && document.body.dataset.state === 'play', { timeout: 3000 }).catch(() => {});
+  const f2 = await page.evaluate(() => [document.body.dataset.descent, window.tb.room.name, window.tb.run.snap.hp]);
+  check(/:2:/.test(f2[0]) && f2[1] === 'Descent floor 2/10' && f2[2] === 3, `Enter plays floor 2 with the HP carried (${f2.join(' | ')})`);
+  await sleep(300);
+  await page.screenshot({ path: OUT + 'smoke-descent-floor2.png' });
+  await page.keyboard.press('KeyR');
+  await page.waitForFunction((a) => document.body.dataset.descent?.endsWith(`:1:${a + 1}`), { timeout: 3000 }, attempt).catch(() => {});
+  const again = await page.evaluate(() => document.body.dataset.descent);
+  check(again?.endsWith(`:1:${attempt + 1}`), `R restarts the whole attempt (${again})`);
+  // The floor-1 clear is now this browser's best: floor 1 races it as a ghost.
+  const ghost = await page.evaluate(() => [!document.querySelector('#race').hidden, document.querySelector('#race .head').textContent]);
+  check(ghost[0] && /Your best on floor 1/.test(ghost[1]), `floor 1 races the local best (${ghost[1]})`);
+
+  await page.goto(`${url}?debug#/dare/descent/${day}/1/0/3/${witness}`, { waitUntil: 'load' });
+  await page.waitForFunction(() => document.body.dataset.dare, { timeout: 5000 }).catch(() => {});
+  const dare = await page.evaluate(() => [document.body.dataset.dare, document.querySelector('#race .head').textContent]);
+  check(dare[0] === 'local' && /Beat this run: \d+ beats on floor 1/.test(dare[1]), `a descent dare link opens the floor race (${dare.join(' | ')})`);
 }
 
 /** Plays a log from inside the page, synced to the beat clock: one key per beat, mid-beat. */

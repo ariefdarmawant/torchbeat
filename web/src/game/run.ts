@@ -13,6 +13,11 @@ export class RunLog {
   private chars: string[] = [];
   private done = false;
 
+  /** cap: the most beats a run may take, at most the sim's MAX_BEATS (a descent floor takes fewer). */
+  constructor(private readonly cap = MAX_BEATS) {
+    if (!Number.isInteger(cap) || cap < 1 || cap > MAX_BEATS) throw new Error(`bad beat cap ${cap}`);
+  }
+
   push(action: number): void {
     if (this.done) throw new Error('log ended');
     if (this.full) throw new Error('log full');
@@ -36,7 +41,7 @@ export class RunLog {
   }
 
   get full(): boolean {
-    return this.chars.length >= MAX_BEATS;
+    return this.chars.length >= this.cap;
   }
 
   get length(): number {
@@ -64,6 +69,14 @@ export interface BeatResult {
   late: boolean;
 }
 
+/** A run that is not the room's default: a descent floor's carried HP and shorter beat cap. */
+export interface RunOpts {
+  /** Starting HP; 0 or absent starts at the relic's max. */
+  hp?: number;
+  /** Beats before the run is out of time; absent means the sim's MAX_BEATS. */
+  maxBeats?: number;
+}
+
 /**
  * A run starts armed: beats pass without stepping until the first action, so
  * the log (and the beat count against par) starts with the player's first move.
@@ -71,7 +84,7 @@ export interface BeatResult {
 export class Run {
   state: RunState = 'armed';
   endReason: EndReason = '';
-  log = new RunLog();
+  log: RunLog;
   /** history[0] is the spawn; history[n] is the state after beat n. */
   history: Snapshot[];
   private game: SimGame;
@@ -82,8 +95,10 @@ export class Run {
     private readonly sim: SimApi,
     readonly room: Room,
     readonly relic: number,
+    readonly opts: RunOpts = {},
   ) {
-    this.game = new SimGame(sim, room, relic);
+    this.log = new RunLog(opts.maxBeats);
+    this.game = new SimGame(sim, room, relic, opts.hp ?? 0);
     this.history = [this.game.initial];
   }
 
@@ -129,9 +144,9 @@ export class Run {
   /** Back to the spawn, armed. */
   restart(): void {
     this.game.free();
-    this.game = new SimGame(this.sim, this.room, this.relic);
+    this.game = new SimGame(this.sim, this.room, this.relic, this.opts.hp ?? 0);
     this.history = [this.game.initial];
-    this.log = new RunLog();
+    this.log = new RunLog(this.opts.maxBeats);
     this.state = 'armed';
     this.endReason = '';
     this.lastKind = 'other';

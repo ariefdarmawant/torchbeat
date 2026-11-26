@@ -21,9 +21,13 @@ export class GhostPath {
     readonly log: string,
   ) {}
 
-  /** Replays `log` with `relic` in a fresh sim game, stopping when the run wins or dies. */
-  static fromLog(sim: SimApi, room: Pick<Room, 'grid' | 'props' | 'objective'>, relic: number, log: string): GhostPath {
-    const game = new SimGame(sim, room, relic);
+  /**
+   * Replays `log` with `relic` from `hp` (0: the relic's max; a descent floor
+   * passes the HP its run started with) in a fresh sim game, stopping when the
+   * run wins or dies.
+   */
+  static fromLog(sim: SimApi, room: Pick<Room, 'grid' | 'props' | 'objective'>, relic: number, log: string, hp = 0): GhostPath {
+    const game = new SimGame(sim, room, relic, hp);
     try {
       const frames: GhostFrame[] = [{ x: game.initial.hx, y: game.initial.hy, ev: 0 }];
       let cleared = false;

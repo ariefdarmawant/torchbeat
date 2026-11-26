@@ -6,47 +6,11 @@
 package main
 
 import (
-	"strconv"
 	"syscall/js"
 
+	"torchbeat/wasm/gen"
 	"torchbeat/wasm/sim"
 )
-
-// resultJSON renders a sim.Result by hand (encoding/json would add ~0.5MB).
-func resultJSON(r sim.Result) string {
-	b := make([]byte, 0, 160)
-	b = append(b, `{"cleared":`...)
-	b = strconv.AppendBool(b, r.Cleared)
-	b = append(b, `,"beats":`...)
-	b = strconv.AppendUint(b, uint64(r.Beats), 10)
-	b = append(b, `,"damage":`...)
-	b = strconv.AppendUint(b, uint64(r.Damage), 10)
-	b = append(b, `,"kills":`...)
-	b = strconv.AppendUint(b, uint64(r.Kills), 10)
-	b = append(b, `,"chest":`...)
-	b = strconv.AppendBool(b, r.Chest)
-	b = append(b, `,"route":`...)
-	b = strconv.AppendUint(b, uint64(r.RouteHash), 10)
-	b = append(b, `,"failBeat":`...)
-	b = strconv.AppendUint(b, uint64(r.FailBeat), 10)
-	b = append(b, `,"reason":`...)
-	b = appendJSONString(b, r.Reason)
-	b = append(b, '}')
-	return string(b)
-}
-
-// run mirrors the realm's check: parse and validate the room, then replay the log.
-// A room that fails Parse or Validate yields reason "map:<code>".
-func run(grid, props, objective string, relic uint8, log string) string {
-	m, why := sim.Parse(grid, props, objective)
-	if why == "" {
-		why = sim.Validate(&m)
-	}
-	if why != "" {
-		return resultJSON(sim.Result{Reason: "map:" + why})
-	}
-	return resultJSON(sim.Run(&m, relic, log))
-}
 
 // Live sessions by id. The JS side is single-threaded, so no locking.
 var (
@@ -61,14 +25,24 @@ func sessionArg(args []js.Value) *session {
 	return sessions[args[0].Int()]
 }
 
+// optHP reads the optional hp argument at i (see hpArg).
+func optHP(args []js.Value, i int) int8 {
+	if len(args) <= i || args[i].Type() != js.TypeNumber {
+		return 0
+	}
+	return hpArg(args[i].Float())
+}
+
 func main() {
-	// tbNew(grid, props, objective, relic) -> session id (number), or
+	// tbNew(grid, props, objective, relic, hp?) -> session id (number), or
 	// "error:<code>" ("error:args", or "error:map:<parse or validate code>").
+	// hp is the HP carried in from an earlier floor; absent or 0 starts at the
+	// relic's max.
 	js.Global().Set("tbNew", js.FuncOf(func(this js.Value, args []js.Value) interface{} {
-		if len(args) != 4 {
+		if len(args) != 4 && len(args) != 5 {
 			return "error:args"
 		}
-		s, why := newSession(args[0].String(), args[1].String(), args[2].String(), uint8(args[3].Int()))
+		s, why := newSession(args[0].String(), args[1].String(), args[2].String(), uint8(args[3].Int()), optHP(args, 4))
 		if why != "" {
 			return "error:" + why
 		}
@@ -109,12 +83,30 @@ func main() {
 		}
 		return nil
 	}))
-	// tbRun(grid, props, objective, relic, log) -> JSON string of the Result.
+	// tbRun(grid, props, objective, relic, log, hp?) -> JSON string of the
+	// Result, replayed from hp (absent or 0: the relic's max).
 	js.Global().Set("tbRun", js.FuncOf(func(this js.Value, args []js.Value) interface{} {
-		if len(args) != 5 {
+		if len(args) != 5 && len(args) != 6 {
 			return resultJSON(sim.Result{Reason: "args"})
 		}
-		return run(args[0].String(), args[1].String(), args[2].String(), uint8(args[3].Int()), args[4].String())
+		return run(args[0].String(), args[1].String(), args[2].String(), uint8(args[3].Int()), optHP(args, 5), args[4].String())
+	}))
+	// tbFloor(day, n) -> JSON {grid, props, objective, witness, pattern,
+	// patternName, hasChest, chestRelic} for floor n (1..10) of a UTC day, as
+	// the descent realm draws it, or "error:args", "error:day", "error:floor".
+	js.Global().Set("tbFloor", js.FuncOf(func(this js.Value, args []js.Value) interface{} {
+		if len(args) != 2 || args[0].Type() != js.TypeNumber || args[1].Type() != js.TypeNumber {
+			return "error:args"
+		}
+		return floorJSON(args[0].Float(), args[1].Float())
+	}))
+	// tbDescentMaxBeats() -> the longest floor log the descent realm replays.
+	js.Global().Set("tbDescentMaxBeats", js.FuncOf(func(this js.Value, args []js.Value) interface{} {
+		return gen.DescentMaxBeats
+	}))
+	// tbDescentFloors() -> the number of floors in a day's descent.
+	js.Global().Set("tbDescentFloors", js.FuncOf(func(this js.Value, args []js.Value) interface{} {
+		return gen.Floors
 	}))
 	select {}
 }

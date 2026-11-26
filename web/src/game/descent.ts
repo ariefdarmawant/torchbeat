@@ -1,0 +1,333 @@
+// The Daily Descent, played locally: ten floors a UTC day drawn by the same
+// generator the descent realm runs (through the WASM sim), one attempt carrying
+// HP and a chest relic from floor to floor, and this browser's bests per day.
+//
+// DescentRun.next mirrors the realm's Reveal (gno/r/tbdev/torchbeat/descent,
+// descent.gno): a clear adds its beats and damage and carries HP minus the
+// damage; the day's chest, if this run opened it, sets the relic and clamps HP
+// to the new max; arriving at floors 4 and 8 heals 1 up to the max; a death
+// ends the attempt; clearing floor 10 ends it "cleared". The tests replay the
+// realm's own test vectors so the two cannot drift silently. Pure logic (no
+// DOM): the shell drives it.
+
+import type { Room } from './rooms';
+import type { DescentFloor, RunResult, SimApi } from './simbridge';
+import { RELICS } from './progress';
+
+/** The first UTC day of the descent (2026-11-26), the first day the generator's proof covers. */
+export const DESCENT_FIRST_DAY = 20783;
+
+/** Arriving at these floors heals 1 HP, up to the relic's max (descent.gno healFloorA, healFloorB). */
+const HEAL_FLOORS: readonly number[] = [4, 8];
+
+const MS_PER_DAY = 86_400_000;
+
+/** What the generator fixes: floors a day and the longest floor log the realm replays. */
+export interface DescentRules {
+  floors: number;
+  maxBeats: number;
+}
+
+/** The rules as the WASM build of gen states them, so the client never hard-codes them. */
+export function descentRules(sim: SimApi): DescentRules {
+  return { floors: sim.tbDescentFloors(), maxBeats: sim.tbDescentMaxBeats() };
+}
+
+/** The hero's max HP with a relic, as sim.NewGameFrom sets it (the test checks it against the sim). */
+export function maxHp(relic: number): number {
+  return relic === 1 ? 2 : relic === 2 ? 4 : 3;
+}
+
+/** The UTC day of a time: whole days since 1970-01-01 (gen.DayOf). */
+export function todayUTC(now = Date.now()): number {
+  return Math.floor(now / MS_PER_DAY);
+}
+
+/** The playable room for a floor: its id names the day and floor, its name the floor n/10 and any relic carried. */
+export function floorRoom(day: number, n: number, f: DescentFloor, rules: DescentRules, relic: number): Room {
+  const name = `Descent floor ${n}/${rules.floors}${relic ? `, ${RELICS[relic]!.name}` : ''}`;
+  return {
+    slug: `descent-${n}`,
+    id: `descent:${day}:${n}`,
+    name,
+    objective: f.objective,
+    grid: f.grid.replace(/^\n/, ''),
+    props: f.props,
+    chest: f.hasChest ? f.chestRelic : 0,
+    // The witness is the generator's proof, not a par to show: the HUD counts beats only.
+    proof: '',
+    par: 0,
+    x: 0,
+    y: 0,
+  };
+}
+
+export type DescentOutcome = 'next' | 'done' | 'dead';
+
+/** One cleared floor of an attempt, with what a ghost or a dare replays it from. */
+export interface FloorClear {
+  floor: number;
+  /** The relic and HP the run started from. */
+  relic: number;
+  hp: number;
+  beats: number;
+  damage: number;
+  log: string;
+}
+
+/** An attempt's result as the day's board ranks it. */
+export interface DescentSummary {
+  day: number;
+  attempt: number;
+  /** Floors cleared. */
+  floors: number;
+  beats: number;
+  damage: number;
+  /** When it was set (ms), the tie-break: earlier first, as the realm breaks ties by commit height. */
+  at: number;
+}
+
+/** The realm's board order (board.gno Row.better): more floors, then fewer beats, less damage, earlier. */
+export function betterSummary(a: DescentSummary, b: DescentSummary): boolean {
+  if (a.floors !== b.floors) return a.floors > b.floors;
+  if (a.beats !== b.beats) return a.beats < b.beats;
+  if (a.damage !== b.damage) return a.damage < b.damage;
+  return a.at < b.at;
+}
+
+const LOG_RE = /^[0-8]+$/;
+
+/** One attempt at a day's descent: floor 1, full HP (3), no relic. */
+export class DescentRun {
+  /** The floor to play next (stays on the last floor once the descent is cleared). */
+  floor = 1;
+  /** HP carried into `floor` (0 after a death, as the realm reports it). */
+  hp = maxHp(0);
+  relic = 0;
+  /** The cleared floors' logs, in order. */
+  logs: string[] = [];
+  clears: FloorClear[] = [];
+  /** Totals over cleared floors. */
+  beats = 0;
+  damage = 0;
+  ended: '' | 'dead' | 'cleared' = '';
+  /** Why a 'dead' attempt ended: a death in the sim, or out of time (maxBeats without a clear). */
+  reason: '' | 'dead' | 'time' = '';
+
+  constructor(
+    /** The UTC day it started; it plays that day's floors even past midnight. */
+    readonly day: number,
+    readonly attempt: number,
+    readonly rules: DescentRules,
+  ) {}
+
+  /** Floors cleared. */
+  get cleared(): number {
+    return this.ended === 'cleared' ? this.rules.floors : this.floor - 1;
+  }
+
+  /**
+   * Applies the sim's result of replaying `log` on the current floor (from
+   * this.hp and this.relic) and moves the attempt on. A run that neither clears,
+   * dies nor uses up the beat cap is refused with "run:<reason>", as the realm
+   * refuses it, and changes nothing.
+   */
+  next(log: string, res: RunResult, floor: Pick<DescentFloor, 'hasChest' | 'chestRelic'>): DescentOutcome {
+    if (this.ended) throw new Error(`descent: the attempt has ended (${this.ended})`);
+    if (!LOG_RE.test(log) || log.length > this.rules.maxBeats) throw new Error(`descent: bad log (${log.length} beats)`);
+    if (res.cleared) return this.clear(log, res, floor);
+    if (res.reason === 'dead' || log.length >= this.rules.maxBeats) {
+      this.ended = 'dead';
+      this.reason = res.reason === 'dead' ? 'dead' : 'time';
+      if (this.reason === 'dead') this.hp = 0;
+      return 'dead';
+    }
+    throw new Error(`run:${res.reason}`);
+  }
+
+  summary(at: number): DescentSummary {
+    return { day: this.day, attempt: this.attempt, floors: this.cleared, beats: this.beats, damage: this.damage, at };
+  }
+
+  private clear(log: string, res: RunResult, floor: Pick<DescentFloor, 'hasChest' | 'chestRelic'>): DescentOutcome {
+    const n = this.floor;
+    this.clears.push({ floor: n, relic: this.relic, hp: this.hp, beats: res.beats, damage: res.damage, log });
+    this.logs.push(log);
+    this.beats += res.beats;
+    this.damage += res.damage;
+    this.hp -= res.damage;
+    if (floor.hasChest && res.chest) {
+      this.relic = floor.chestRelic;
+      this.hp = Math.min(this.hp, maxHp(this.relic));
+    }
+    if (n === this.rules.floors) {
+      this.ended = 'cleared';
+      return 'done';
+    }
+    this.floor++;
+    if (HEAL_FLOORS.includes(this.floor) && this.hp < maxHp(this.relic)) this.hp++;
+    return 'next';
+  }
+}
+
+// ----- this browser's bests -----
+
+type Store = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+
+const KEY = 'torchbeat/descent/v1';
+/** Days kept: the newest day stored and the six before it. */
+const KEEP_DAYS = 7;
+
+/** The best clear of one floor of a day: what the ghost replays. */
+export interface FloorBest {
+  beats: number;
+  damage: number;
+  log: string;
+  relic: number;
+  hp: number;
+  at: number;
+}
+
+interface DayData {
+  /** Attempts started. */
+  a: number;
+  b?: DescentSummary;
+  /** Floor bests by floor number. */
+  f: Record<string, FloorBest>;
+}
+
+interface Saved {
+  days: Record<string, DayData>;
+}
+
+const isCount = (v: unknown, max = Number.MAX_SAFE_INTEGER): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= max;
+
+function readSummary(day: number, v: unknown): DescentSummary | undefined {
+  const s = v as Partial<DescentSummary> | null;
+  if (!s || typeof s !== 'object') return undefined;
+  if (!(isCount(s.attempt) && isCount(s.floors, 99) && isCount(s.beats) && isCount(s.damage) && isCount(s.at))) return undefined;
+  return { day, attempt: s.attempt, floors: s.floors, beats: s.beats, damage: s.damage, at: s.at };
+}
+
+function readFloor(v: unknown): FloorBest | undefined {
+  const f = v as Partial<FloorBest> | null;
+  if (!f || typeof f !== 'object') return undefined;
+  if (!(typeof f.log === 'string' && LOG_RE.test(f.log) && isCount(f.beats) && isCount(f.damage) && isCount(f.relic, 2) && isCount(f.hp, 4) && f.hp >= 1 && isCount(f.at)))
+    return undefined;
+  return { beats: f.beats, damage: f.damage, log: f.log, relic: f.relic, hp: f.hp, at: f.at };
+}
+
+/** Parses the stored JSON, dropping anything malformed (storage is user-editable). */
+function load(store: Store | null): Saved {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(store?.getItem(KEY) ?? '{}');
+  } catch {
+    return { days: {} };
+  }
+  const days: Record<string, DayData> = {};
+  const src = (raw as { days?: unknown } | null)?.days;
+  if (!src || typeof src !== 'object' || Array.isArray(src)) return { days };
+  for (const [k, v] of Object.entries(src as Record<string, unknown>)) {
+    const day = Number(k);
+    if (!isCount(day) || !v || typeof v !== 'object') continue;
+    const d = v as { a?: unknown; b?: unknown; f?: unknown };
+    const f: Record<string, FloorBest> = {};
+    if (d.f && typeof d.f === 'object') {
+      for (const [n, fv] of Object.entries(d.f as Record<string, unknown>)) {
+        const fb = readFloor(fv);
+        if (fb && isCount(Number(n), 99)) f[n] = fb;
+      }
+    }
+    days[k] = { a: isCount(d.a) ? d.a : 0, b: readSummary(day, d.b), f };
+  }
+  return { days };
+}
+
+/** localStorage, or null when the browser refuses it. */
+function defaultStore(): Store | null {
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * This browser's descent record: attempts started, the best attempt and each
+ * floor's best clear, per day, for the last 7 days. Every storage call is
+ * guarded: without storage it works for the page and keeps nothing.
+ */
+export class DescentStore {
+  private data: Saved;
+
+  constructor(private readonly store: Store | null = defaultStore()) {
+    this.data = load(store);
+  }
+
+  /** Starts an attempt on day: its number within the day, from 1. */
+  nextAttempt(day: number): number {
+    const d = this.day(day);
+    d.a++;
+    this.save();
+    return d.a;
+  }
+
+  best(day: number): DescentSummary | null {
+    return this.data.days[day]?.b ?? null;
+  }
+
+  floorBest(day: number, n: number): FloorBest | null {
+    return this.data.days[day]?.f[n] ?? null;
+  }
+
+  /** Records the attempt's latest clear: that floor's best and the day's best attempt, each only if better. */
+  noteClear(run: DescentRun, at = Date.now()): void {
+    const c = run.clears[run.clears.length - 1];
+    if (!c) return;
+    const d = this.day(run.day);
+    const old = d.f[c.floor];
+    const better = !old || c.beats < old.beats || (c.beats === old.beats && c.damage < old.damage);
+    if (better) d.f[c.floor] = { beats: c.beats, damage: c.damage, log: c.log, relic: c.relic, hp: c.hp, at };
+    const s = run.summary(at);
+    if (!d.b || betterSummary(s, d.b)) d.b = s;
+    this.save();
+  }
+
+  private day(day: number): DayData {
+    this.data.days[day] ??= { a: 0, f: {} };
+    return this.data.days[day]!;
+  }
+
+  private save(): void {
+    const keys = Object.keys(this.data.days).map(Number);
+    const newest = Math.max(...keys);
+    for (const k of keys) if (k <= newest - KEEP_DAYS) delete this.data.days[k];
+    try {
+      this.store?.setItem(KEY, JSON.stringify(this.data));
+    } catch {
+      // Quota or blocked storage: kept for this page only.
+    }
+  }
+}
+
+/** This browser's best attempt of a day, or null. */
+export function localBest(day: number, store: Store | null = defaultStore()): DescentSummary | null {
+  return new DescentStore(store).best(day);
+}
+
+/** A run to race on a floor: its log and the relic and HP it started from. */
+export interface FloorGhost {
+  log: string;
+  relic: number;
+  hp: number;
+  beats: number;
+  /** Where it came from. Only 'local' (this browser's best) for now; the chain's FloorBest can join later. */
+  source: 'local';
+}
+
+/** The ghost to race on floor n of day: this browser's best clear of it, or null. */
+export function floorGhost(store: DescentStore, day: number, n: number): FloorGhost | null {
+  const b = store.floorBest(day, n);
+  return b ? { log: b.log, relic: b.relic, hp: b.hp, beats: b.beats, source: 'local' } : null;
+}

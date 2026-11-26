@@ -5,12 +5,56 @@ import type { Room } from './rooms';
 
 /** Globals that wasm/main.go installs. */
 export interface SimApi {
-  tbNew(grid: string, props: string, objective: string, relic: number): number | string;
+  /** hp: carried in from an earlier floor; absent or 0 starts at the relic's max. */
+  tbNew(grid: string, props: string, objective: string, relic: number, hp?: number): number | string;
   tbSnap(id: number): string;
   tbStep(id: number, action: number): string;
   tbUndo(id: number): boolean;
   tbFree(id: number): void;
-  tbRun(grid: string, props: string, objective: string, relic: number, log: string): string;
+  tbRun(grid: string, props: string, objective: string, relic: number, log: string, hp?: number): string;
+  /** Floor n (1..10) of a UTC day as gen draws it: DescentFloor JSON, or "error:<code>". */
+  tbFloor(day: number, n: number): string;
+  tbDescentMaxBeats(): number;
+  tbDescentFloors(): number;
+}
+
+/** The sim's Result (tbRun). */
+export interface RunResult {
+  cleared: boolean;
+  beats: number;
+  damage: number;
+  kills: number;
+  chest: boolean;
+  route: number;
+  failBeat: number;
+  /** "" on a clear, else "dead", "unfinished", "trailing", "map:<code>", ... */
+  reason: string;
+}
+
+/** A generated descent floor (gen.Make plus the day's chest relic). */
+export interface DescentFloor {
+  grid: string;
+  props: string;
+  objective: 'EXIT' | 'SLAY';
+  /** A log that clears the floor with zero damage under every relic from 1 HP. */
+  witness: string;
+  pattern: number;
+  patternName: string;
+  hasChest: boolean;
+  /** The relic the day's chest holds (1 Featherboots, 2 Ironheart). */
+  chestRelic: number;
+}
+
+/** Floor n of a UTC day, from the same generator the descent realm runs. Throws on a bad day or floor. */
+export function descentFloor(api: SimApi, day: number, n: number): DescentFloor {
+  const json = api.tbFloor(day, n);
+  if (json.startsWith('error:')) throw new Error(`sim ${json}`);
+  return JSON.parse(json) as DescentFloor;
+}
+
+/** Replays log on a room from hp (0: the relic's max), as a realm verifies it. */
+export function replay(api: SimApi, room: Pick<Room, 'grid' | 'props' | 'objective'>, relic: number, log: string, hp = 0): RunResult {
+  return JSON.parse(api.tbRun(room.grid, room.props, room.objective, relic, log, hp)) as RunResult;
 }
 
 /** Event bits, the sim's Ev* constants (game.gno). */
@@ -122,12 +166,14 @@ export class SimGame {
   private tiles: Uint8Array;
   private prevTiles: Uint8Array | null = null;
 
+  /** hp: carried in from an earlier floor; 0 starts at the relic's max. */
   constructor(
     private readonly api: SimApi,
     room: Pick<Room, 'grid' | 'props' | 'objective'>,
     relic: number,
+    hp = 0,
   ) {
-    const id = api.tbNew(room.grid, room.props, room.objective, relic);
+    const id = api.tbNew(room.grid, room.props, room.objective, relic, hp);
     if (typeof id !== 'number') throw new Error(`sim ${id}`);
     this.id = id;
     const rows = room.grid.replace(/^\n/, '').split('\n');
