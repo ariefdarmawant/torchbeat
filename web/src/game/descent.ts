@@ -341,8 +341,9 @@ export class DescentStore {
    * apart by DescentRun.id).
    */
   nextAttempt(day: number): number {
-    const d = this.day(day);
-    d.a = Math.max(d.a, load(this.store).days[day]?.a ?? 0) + 1;
+    const mine = this.data.days[day]?.a ?? 0;
+    const d = this.fresh(day);
+    d.a = Math.max(d.a, mine) + 1;
     this.save(day);
     return d.a;
   }
@@ -366,7 +367,7 @@ export class DescentStore {
   noteClear(run: DescentRun, at = Date.now()): void {
     const c = run.clears[run.clears.length - 1];
     if (!c) return;
-    const d = this.day(run.day);
+    const d = this.fresh(run.day);
     const old = d.f[c.floor];
     const better = !old || c.beats < old.beats || (c.beats === old.beats && c.damage < old.damage);
     if (better) d.f[c.floor] = { beats: c.beats, damage: c.damage, log: c.log, relic: c.relic, hp: c.hp, at };
@@ -385,10 +386,7 @@ export class DescentStore {
    * ended. (Clearing all floors is recorded by noteClear.)
    */
   noteEnd(run: DescentRun): void {
-    // Another tab may have written this day since this page loaded; without storage, memory stands.
-    const fresh = load(this.store).days[run.day];
-    if (fresh) this.data.days[run.day] = fresh;
-    const r = this.data.days[run.day]?.r;
+    const r = this.fresh(run.day).r;
     if (!r || r.id !== run.id || r.e) return;
     r.e = true;
     this.save(run.day);
@@ -400,13 +398,32 @@ export class DescentStore {
   }
 
   /**
+   * The day as storage has it now, for a change to it: another tab may have
+   * written it since this page loaded. Without storage (or nothing stored for
+   * the day), this page's copy stands.
+   */
+  private fresh(day: number): DayData {
+    const stored = load(this.store).days[day];
+    if (stored) this.data.days[day] = stored;
+    return this.day(day);
+  }
+
+  /**
    * Writes the record, first dropping days outside the window around today:
    * older than the last 7, or later than tomorrow (left by a clock that was
    * wrong). The day being written always stays, so an attempt that started
    * before a clock change keeps its record.
    */
+  /**
+   * Writes the day `writing` (refreshed by fresh() before it changed) over
+   * what storage holds now: the other days stay as other tabs left them, and
+   * this page reads them too.
+   */
   private save(writing: number): void {
     const today = todayUTC(this.now());
+    const stored = load(this.store);
+    // Days only this page has (storage refused an earlier write) are kept.
+    this.data = { days: { ...this.data.days, ...stored.days, [writing]: this.day(writing) } };
     for (const k of Object.keys(this.data.days).map(Number)) {
       if (k !== writing && (k <= today - KEEP_DAYS || k > today + 1)) delete this.data.days[k];
     }

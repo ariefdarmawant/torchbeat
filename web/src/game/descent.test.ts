@@ -336,6 +336,28 @@ describe('DescentStore and localBest', () => {
     expect(best.clears.map((c) => c.log)).toEqual(['2'.repeat(10), '2'.repeat(12)]);
   });
 
+  it("a clear in a tab loaded earlier never erases another tab's records (M7)", () => {
+    const mem = memStore();
+    const tabA = new DescentStore(mem);
+    const tabB = new DescentStore(mem);
+    const a = new DescentRun(dayD, tabA.nextAttempt(dayD), RULES);
+    // Tab B plays a better run to its end, and a run of the day before.
+    const b = recorded(tabB, dayD, [[8, 0], [9, 0]], 100);
+    tabB.noteEnd(b);
+    recorded(tabB, dayD - 1, [[7, 0]], 50);
+    // Tab A, still holding the day as it loaded it, clears a slower floor 1.
+    a.next('2'.repeat(10), clear(10, 0), plain);
+    tabA.noteClear(a, 200);
+    const fresh = new DescentStore(mem);
+    expect(fresh.bestRun(dayD)).toMatchObject({ id: b.id, ended: true });
+    expect(fresh.floorBest(dayD, 1)).toMatchObject({ beats: 8 });
+    expect(fresh.floorBest(dayD, 2)).toMatchObject({ beats: 9 });
+    expect(fresh.best(dayD - 1)).toMatchObject({ beats: 7 });
+    expect(fresh.nextAttempt(dayD)).toBe(3);
+    // And tab A reads what tab B wrote.
+    expect(tabA.bestRun(dayD)).toMatchObject({ id: b.id });
+  });
+
   it('records that the best run has ended, in storage every tab shares', () => {
     const mem = memStore();
     const store = new DescentStore(mem);
