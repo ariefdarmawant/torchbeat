@@ -1,0 +1,226 @@
+// Smoke test: serves the production build with `vite preview` on a free port,
+// opens it in the system Chrome (puppeteer-core), plays Cellar Door with its
+// proof log at one key per beat, and checks that the CLEAR card shows the same
+// log, that R restarts fast, and that nothing logged a console error.
+// Screenshots go to scripts/out/. Run `npm run build` first.
+//
+//   node scripts/smoke.mjs            the smoke run
+//   node scripts/smoke.mjs --qa       also captures death, rewind and every room (visual QA)
+
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { fileURLToPath } from 'node:url';
+import puppeteer from 'puppeteer-core';
+
+const ROOT = fileURLToPath(new URL('..', import.meta.url));
+const OUT = fileURLToPath(new URL('./out/', import.meta.url));
+const CHROME = process.env.CHROME_PATH ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const PROOF = '2222223344444433222222';
+const BEAT = 160;
+const KEY = { 1: 'ArrowUp', 2: 'ArrowRight', 3: 'ArrowDown', 4: 'ArrowLeft', 5: 'ShiftLeft' };
+const QA = process.argv.includes('--qa');
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const s = createServer();
+    s.once('error', reject);
+    s.listen(0, '127.0.0.1', () => {
+      const { port } = s.address();
+      s.close(() => resolve(port));
+    });
+  });
+}
+
+async function waitForServer(url, ms = 15000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    try {
+      const r = await fetch(url);
+      if (r.ok) return;
+    } catch {
+      // not up yet
+    }
+    await sleep(100);
+  }
+  throw new Error(`server did not start at ${url}`);
+}
+
+const failures = [];
+function check(ok, msg) {
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${msg}`);
+  if (!ok) failures.push(msg);
+}
+
+async function main() {
+  if (!existsSync(ROOT + 'dist/index.html')) throw new Error('no dist/: run `npm run build` first');
+  if (!existsSync(CHROME)) throw new Error(`Chrome not found at ${CHROME} (set CHROME_PATH)`);
+  mkdirSync(OUT, { recursive: true });
+
+  const port = await freePort();
+  const url = `http://127.0.0.1:${port}/`;
+  const appUrl = `${url}?debug`;
+  const server = spawn(ROOT + 'node_modules/.bin/vite', ['preview', '--port', String(port), '--strictPort', '--host', '127.0.0.1'], {
+    cwd: ROOT,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let serverLog = '';
+  server.stdout.on('data', (d) => (serverLog += d));
+  server.stderr.on('data', (d) => (serverLog += d));
+
+  const browser = await puppeteer.launch({
+    executablePath: CHROME,
+    headless: true,
+    args: ['--autoplay-policy=no-user-gesture-required', '--window-size=1280,800', '--mute-audio'],
+    defaultViewport: { width: 1280, height: 800, deviceScaleFactor: 1 },
+  });
+  try {
+    await waitForServer(url);
+    const page = await browser.newPage();
+    const errors = [];
+    page.on('console', (m) => {
+      if (m.type() === 'error') errors.push(`console: ${m.text()}`);
+    });
+    page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
+    page.on('requestfailed', (r) => errors.push(`requestfailed: ${r.url()} ${r.failure()?.errorText}`));
+    page.on('response', (r) => {
+      if (r.status() >= 400) errors.push(`HTTP ${r.status()}: ${r.url()}`);
+    });
+
+    const t0 = Date.now();
+    await page.goto(appUrl, { waitUntil: 'load' });
+    await page.waitForSelector('body[data-state="title"]', { timeout: 10000 });
+    check(true, `title card up in ${Date.now() - t0} ms`);
+    await sleep(500);
+    await page.screenshot({ path: OUT + 'smoke-title.png' });
+
+    // Beat 0 fires on the first key; later keys land mid-beat so each is buffered for its beat.
+    const start = performance.now();
+    await page.keyboard.press(KEY[PROOF[0]]);
+    for (let k = 1; k < PROOF.length; k++) {
+      await sleep(start + (k - 0.5) * BEAT - performance.now());
+      await page.keyboard.press(KEY[PROOF[k]]);
+      // After 8 beats the hero stands beside the slime, which squashes before it acts.
+      if (k === 8) await page.screenshot({ path: OUT + 'smoke-mid.png' });
+    }
+    await page.waitForSelector('body[data-state="clear"]', { timeout: 3000 }).catch(() => {});
+    const state = await page.evaluate(() => document.body.dataset.state);
+    check(state === 'clear', `CLEAR state reached (state=${state})`);
+    if (state !== 'clear') {
+      console.log('debug:', await page.evaluate(() => {
+        const a = window.tb;
+        const c = a.clock;
+        return JSON.stringify({ trace: a.trace, last: c.lastBeat, now: c.now(), next: c.beatTime(c.lastBeat + 1), locked: a.locked, paused: c.paused, log: a.run.log.text, audio: a.audio?.ctx?.state, perf: performance.now() });
+      }));
+    }
+    const log = await page.$eval('#clear', (el) => el.dataset.log ?? '');
+    check(log === PROOF, `clear log matches the proof (${log})`);
+    await sleep(1300);
+    await page.screenshot({ path: OUT + 'smoke-clear.png' });
+
+    // R restarts in under 300 ms.
+    const r0 = performance.now();
+    await page.keyboard.press('KeyR');
+    await page.waitForFunction(() => document.body.dataset.state === 'play' && document.querySelector('#clear').hidden, { timeout: 1000 });
+    const restartMs = performance.now() - r0;
+    check(restartMs < 300, `R restarts in ${restartMs.toFixed(0)} ms`);
+
+    if (QA) await qa(page, url);
+
+    check(errors.length === 0, `no console errors${errors.length ? `:\n  ${errors.join('\n  ')}` : ''}`);
+  } finally {
+    await browser.close();
+    server.kill();
+  }
+  if (failures.length) {
+    console.error(`\nsmoke: ${failures.length} failure(s)`);
+    if (serverLog) console.error(serverLog);
+    process.exit(1);
+  }
+  console.log('\nsmoke: pass');
+}
+
+/** Plays a log from inside the page, synced to the beat clock: one key per beat, mid-beat. */
+function drive(page, log) {
+  return page.evaluate(async (log) => {
+    const tb = window.tb;
+    const KEY = { 1: 'ArrowUp', 2: 'ArrowRight', 3: 'ArrowDown', 4: 'ArrowLeft' };
+    const send = (code, type) => window.dispatchEvent(new KeyboardEvent(type, { code }));
+    const tap = (c) => {
+      const a = Number(c);
+      if (a === 0) return;
+      const k = KEY[((a - 1) & 3) + 1];
+      send(k, 'keydown');
+      send(k, 'keyup');
+      if (a >= 5) {
+        send('ShiftLeft', 'keydown');
+        send('ShiftLeft', 'keyup');
+      }
+    };
+    tap(log[0]);
+    for (let k = 1; k < log.length; k++) {
+      while (!(tb.run.log.length >= k && tb.clock.sinceBeat() > 60)) await new Promise((r) => setTimeout(r, 4));
+      tap(log[k]);
+    }
+  }, log);
+}
+
+async function openRoom(page, url, slug) {
+  await page.goto(`${url}?debug&room=${slug}`, { waitUntil: 'load' });
+  await page.waitForSelector('body[data-state="title"]', { timeout: 10000 });
+}
+
+/** Visual QA captures: a fall, a death by damage and its rewind, then every launch room played through its proof. */
+async function qa(page, url) {
+  // Fall: The Leap has a pit two tiles east of the start; hold Right.
+  await openRoom(page, url, 'leap');
+  await page.keyboard.down('ArrowRight');
+  await page.waitForSelector('body[data-state="dying"]', { timeout: 5000 });
+  await page.keyboard.up('ArrowRight');
+  await sleep(250);
+  await page.screenshot({ path: OUT + 'qa-fall.png' });
+  await page.waitForSelector('body[data-state="play"]', { timeout: 4000 });
+  check(true, 'qa: falling into a pit rewinds and restarts');
+
+  // Damage: in Cellar Door, stop beside the slime and let it hit three times.
+  await openRoom(page, url, 'cellar');
+  await drive(page, '22222233');
+  await page.waitForSelector('body[data-state="dying"]', { timeout: 8000 });
+  await sleep(120);
+  await page.screenshot({ path: OUT + 'qa-death.png' });
+  await page.waitForSelector('body[data-state="rewind"]', { timeout: 3000 });
+  await sleep(450);
+  await page.screenshot({ path: OUT + 'qa-rewind.png' });
+  await page.waitForSelector('body[data-state="play"]', { timeout: 3000 });
+  check(true, 'qa: death by damage rewinds and restarts');
+
+  // Each room's proof, plus the moment worth a screenshot (a telegraph on screen).
+  const rooms = {
+    cellar: ['2222223344444433222222', 's.beat >= 8'],
+    leap: ['262222611115', 's.beat >= 7'],
+    waltz: ['1444444444112222222011144444444', 's.beat >= 4'],
+    gallery: ['11500000100000', 's.mons.some((m) => m.aim)'],
+    // The run starts on the first action, so the proof's two opening waits become bumps into the south wall.
+    gate: ['3354404502225', 's.mons.some((m) => m.k === 3 && m.wind > 0)'],
+    bridge: ['22622226333448440483332622226', 's.projs.some((p) => p.fire) && s.beat >= 10'],
+  };
+  for (const [slug, [proof, when]] of Object.entries(rooms)) {
+    await openRoom(page, url, slug);
+    const driving = drive(page, proof);
+    await page.waitForFunction(`(() => { const s = window.tb.run.snap; return ${when}; })()`, { timeout: 15000, polling: 'raf' });
+    await page.screenshot({ path: OUT + `qa-${slug}.png` });
+    await driving;
+    await page.waitForSelector('body[data-state="clear"]', { timeout: 5000 }).catch(() => {});
+    const got = await page.evaluate(() => [document.body.dataset.state, document.querySelector('#clear').dataset.log]);
+    check(got[0] === 'clear' && got[1] === proof, `qa: ${slug} cleared with its proof (state=${got[0]}, log=${got[1]})`);
+  }
+  await sleep(1300);
+  await page.screenshot({ path: OUT + 'qa-clear-bridge.png' });
+}
+
+main().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});

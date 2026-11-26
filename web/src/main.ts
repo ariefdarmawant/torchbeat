@@ -1,0 +1,470 @@
+// Torchbeat client: boots the sim, art and audio, then runs the play loop.
+// Flow: the page opens on Cellar Door behind a title card; the first key starts
+// the audio and the run. R restarts, death rewinds the last two seconds then
+// restarts, a clear shows the CLEAR stamp, stars and "Next room".
+
+import '@fontsource/pixelify-sans/latin-400.css';
+import './style.css';
+import { Clock, perfTime } from './game/clock';
+import { InputBuffer, E, GRACE_MS, type Dir, type Taken } from './game/input';
+import { ROOMS } from './game/rooms';
+import { Run, bumpAudible, type BeatResult } from './game/run';
+import { EV, T, loadSim, type SimApi, type Snapshot } from './game/simbridge';
+import { Atlas } from './render/atlas';
+import { Renderer } from './render/renderer';
+import { spikeState } from './render/scene';
+import { AudioEngine } from './audio/audio';
+
+const BASE = import.meta.env.BASE_URL;
+const DEATH_HOLD_MS = 380;
+const REWIND_MS = 1200;
+const REWIND_SPAN_MS = 2000;
+const CLEAR_DELAY_MS = 200;
+/** Fallback beat before the audio manifest is known: a 16th note at 94 BPM. */
+const DEFAULT_BEAT_MS = 60000 / 94 / 4;
+
+type Mode = 'title' | 'play' | 'dying' | 'rewind' | 'clear';
+
+const KEYS: Record<string, Dir | 'dash'> = {
+  ArrowUp: 1,
+  KeyW: 1,
+  ArrowRight: 2,
+  KeyD: 2,
+  ArrowDown: 3,
+  KeyS: 3,
+  ArrowLeft: 4,
+  KeyA: 4,
+  ShiftLeft: 'dash',
+  ShiftRight: 'dash',
+  Space: 'dash',
+};
+
+const $ = <T extends HTMLElement>(sel: string) => document.querySelector<T>(sel)!;
+
+class App {
+  private mode: Mode = 'title';
+  private roomIdx = 0;
+  private run: Run;
+  private readonly input = new InputBuffer();
+  private readonly clock: Clock;
+  private locked = false;
+  private audioStallSince = -1;
+  private facing: Dir = E;
+  private last: BeatResult | null = null;
+  private deathAt = 0;
+  private rewindAt = 0;
+  private rewindFrames: Snapshot[] = [];
+  private clearAt = 0;
+  private stepAt = -1e9;
+  private dashReadyAt = -1e9;
+  private paused = false;
+
+  constructor(
+    private readonly sim: SimApi,
+    private readonly renderer: Renderer,
+    private readonly audio: AudioEngine | null,
+  ) {
+    this.clock = new Clock(audio?.beatMs ?? DEFAULT_BEAT_MS, perfTime);
+    // ?room=<slug> opens another launch room (handy for testing a room).
+    const slug = new URLSearchParams(location.search).get('room');
+    this.roomIdx = Math.max(0, ROOMS.findIndex((r) => r.slug === slug));
+    this.run = new Run(sim, ROOMS[this.roomIdx]!, 0);
+    renderer.setRoom(this.run.room, this.run.snap);
+    this.layoutDom();
+    this.setState('title');
+    $('#title').hidden = false;
+
+    addEventListener('keydown', (e) => this.onKeyDown(e));
+    addEventListener('keyup', (e) => this.onKeyUp(e));
+    addEventListener('blur', () => this.input.releaseAll());
+    addEventListener('resize', () => {
+      this.renderer.resize();
+      this.layoutDom();
+    });
+    document.addEventListener('visibilitychange', () => this.onVisibility());
+    $('#clear').addEventListener('click', (e) => {
+      const act = (e.target as HTMLElement).closest('button')?.dataset.act;
+      if (act === 'next') this.nextRoom();
+      else if (act === 'retry') this.restart();
+    });
+    requestAnimationFrame(() => this.frame());
+  }
+
+  // ----- input -----
+
+  private onKeyDown(e: KeyboardEvent): void {
+    const key = KEYS[e.code];
+    if (key !== undefined || e.code === 'Enter') e.preventDefault();
+    if (e.repeat) return;
+    if (this.paused) {
+      this.unpause();
+      return;
+    }
+    if (this.mode === 'title') this.start();
+
+    switch (e.code) {
+      case 'KeyR':
+        this.restart();
+        return;
+      case 'KeyM':
+        this.audio?.toggleMute();
+        return;
+      case 'Enter':
+        if (this.mode === 'clear') this.nextRoom();
+        return;
+    }
+    if (key === undefined) return;
+    const late = this.input.down(key, this.clock.now());
+    if (this.trace) this.trace.push(['key', e.code, Math.round(performance.now()), Math.round(this.clock.now()), !!late]);
+    if (late && (this.mode === 'play' || (this.mode === 'dying' && performance.now() - this.deathAt <= GRACE_MS))) {
+      this.applyLate(late);
+    }
+    // The very first key lands on beat 0 right away instead of on the next frame.
+    if (this.mode === 'play') this.tick();
+  }
+
+  private onKeyUp(e: KeyboardEvent): void {
+    const key = KEYS[e.code];
+    if (typeof key === 'number') this.input.up(key);
+  }
+
+  // ----- flow -----
+
+  private start(): void {
+    $('#title').hidden = true;
+    this.setState('play');
+    this.mode = 'play';
+    this.clock.start();
+    void this.audio?.unlock().then(() => this.syncMusic());
+  }
+
+  private restart(): void {
+    this.run.restart();
+    this.input.clearPresses();
+    this.renderer.reset(this.run.snap);
+    this.last = null;
+    this.facing = E;
+    this.mode = 'play';
+    $('#clear').hidden = true;
+    this.setState('play');
+  }
+
+  private nextRoom(): void {
+    this.audio?.blip(880, 0.07);
+    this.roomIdx = (this.roomIdx + 1) % ROOMS.length;
+    this.run.free();
+    this.run = new Run(this.sim, ROOMS[this.roomIdx]!, 0);
+    this.renderer.setRoom(this.run.room, this.run.snap);
+    this.layoutDom();
+    this.restart();
+  }
+
+  private onVisibility(): void {
+    if (document.hidden) {
+      if (!this.clock.running) return;
+      this.clock.setHidden(true);
+      this.audio?.suspend();
+      this.paused = true;
+      $('#paused').hidden = false;
+      document.body.dataset.paused = '1';
+    } else {
+      this.clock.setHidden(false);
+    }
+  }
+
+  private unpause(): void {
+    this.paused = false;
+    $('#paused').hidden = true;
+    delete document.body.dataset.paused;
+    this.input.releaseAll();
+    this.audio?.resume();
+    this.clock.resume();
+    this.audioStallSince = -1;
+  }
+
+  // ----- beats -----
+
+  private frame(): void {
+    const now = performance.now();
+    if (!this.paused) {
+      this.watchAudio(now);
+      this.tick();
+    }
+    this.sequences(now);
+    if (!this.locked) this.syncMusic();
+    this.draw(now);
+    requestAnimationFrame(() => this.frame());
+  }
+
+  trace: unknown[] | null = null;
+
+  private tick(): void {
+    const b = this.clock.poll();
+    if (b !== null && this.trace) this.trace.push(['beat', b, Math.round(performance.now()), Math.round(this.clock.beatTime(b)), Math.round(this.clock.now())]);
+    if (b === null || this.mode !== 'play') return;
+    const taken = this.input.take(this.clock.beatTime(b), this.facing);
+    const res = this.run.beat(taken);
+    if (res) this.present(res, null);
+  }
+
+  private applyLate(taken: Taken): void {
+    const undone = this.last;
+    const res = this.run.late(taken);
+    if (!res) return;
+    this.mode = 'play';
+    this.setState('play');
+    this.present(res, undone);
+  }
+
+  private present(res: BeatResult, undone: BeatResult | null): void {
+    const now = performance.now();
+    const a = res.taken.action;
+    if (a > 0) this.facing = (((a - 1) & 3) + 1) as Dir;
+    const bumpQuiet = !!(res.snap.ev & EV.Bump) && !bumpAudible(undone ?? this.last, res);
+    this.renderer.beat(res, now, bumpQuiet);
+    this.sounds(res, undone, bumpQuiet);
+    this.stepAt = now;
+    if (res.snap.dashCd === 0 && res.prev.dashCd > 0) this.dashReadyAt = now;
+    this.last = res;
+    if (this.run.state === 'won') {
+      this.mode = 'clear';
+      this.clearAt = now + CLEAR_DELAY_MS;
+      this.input.clearPresses();
+    } else if (this.run.state === 'dead') {
+      this.mode = 'dying';
+      this.deathAt = now;
+      this.setState('dying');
+    }
+  }
+
+  /** Death hold, rewind playback, and the delayed clear card. */
+  private sequences(now: number): void {
+    if (this.mode === 'dying' && now - this.deathAt > DEATH_HOLD_MS) {
+      const keep = Math.ceil(REWIND_SPAN_MS / this.clock.period) + 1;
+      this.rewindFrames = this.run.history.slice(-keep);
+      this.rewindAt = now;
+      this.mode = 'rewind';
+      this.setState('rewind');
+    }
+    if (this.mode === 'rewind') {
+      const frames = this.rewindFrames;
+      const p = (now - this.rewindAt) / REWIND_MS;
+      if (p >= 1 || frames.length < 2) {
+        this.restart();
+        return;
+      }
+      // Ease in and out so the rewind gathers speed and settles on the spawn-side frame.
+      const q = p * p * (3 - 2 * p);
+      const pos = q * (frames.length - 1);
+      const i = Math.min(frames.length - 2, Math.floor(pos));
+      const n = frames.length - 1;
+      this.renderer.rewind(frames[n - i]!, frames[n - i - 1]!, pos - i);
+    }
+    if (this.mode === 'clear' && this.clearAt > 0 && now >= this.clearAt) {
+      this.clearAt = 0;
+      this.showClear();
+    }
+  }
+
+  // ----- clear -----
+
+  private showClear(): void {
+    const run = this.run;
+    const snap = run.snap;
+    const beats = run.log.length;
+    const par = run.room.par;
+    const stars = [
+      { on: true, label: 'Clear' },
+      { on: snap.damage === 0, label: 'Flawless' },
+      { on: beats <= par, label: 'Par' },
+    ];
+    const el = $('#clear');
+    el.dataset.log = run.log.text;
+    el.dataset.room = run.room.id;
+    const starsEl = el.querySelector<HTMLElement>('.stars')!;
+    starsEl.replaceChildren(
+      ...stars.map((s, i) => {
+        const d = document.createElement('div');
+        d.className = `star${s.on ? ' on' : ''}`;
+        d.style.animationDelay = `${250 + i * 140}ms`;
+        d.append(this.spriteEl(s.on ? 'star' : 'star_empty'), s.label);
+        return d;
+      }),
+    );
+    const split = beats - par;
+    const stats = el.querySelector<HTMLElement>('.stats')!;
+    const splitText = split === 0 ? 'on par' : split < 0 ? `${-split} under par` : `${split} over par`;
+    stats.innerHTML = '';
+    stats.append(`${beats} beats, par ${par}. `);
+    const sp = document.createElement('span');
+    sp.className = split <= 0 ? 'under' : 'over';
+    sp.textContent = splitText.charAt(0).toUpperCase() + splitText.slice(1) + '.';
+    stats.append(sp);
+    el.hidden = false;
+    this.setState('clear');
+    this.audio?.play('clear_stamp');
+    stars.forEach((s, i) => {
+      if (s.on) this.audio?.blip(660 * Math.pow(1.26, i), 0.07, 0.25 + i * 0.14, 0.08);
+    });
+    // Kept for submission (Task 13 listens for this).
+    window.dispatchEvent(
+      new CustomEvent('torchbeat:clear', {
+        detail: { roomId: run.room.id, relic: run.relic, log: run.log.text, beats, damage: snap.damage, kills: snap.kills, chest: snap.chest },
+      }),
+    );
+  }
+
+  private spriteEl(name: string): HTMLElement {
+    const f = this.renderer.atlasFrame(name);
+    const d = document.createElement('div');
+    d.className = 'sprite';
+    d.style.backgroundImage = `url(${BASE}atlas.png)`;
+    d.style.backgroundSize = `calc(var(--px) * ${this.renderer.atlasSize.w}) calc(var(--px) * ${this.renderer.atlasSize.h})`;
+    d.style.backgroundPosition = `calc(var(--px) * ${-f.x}) calc(var(--px) * ${-f.y})`;
+    return d;
+  }
+
+  // ----- audio -----
+
+  private sounds(res: BeatResult, undone: BeatResult | null, bumpQuiet: boolean): void {
+    const au = this.audio;
+    if (!au) return;
+    // A late re-play only sounds what the undone beat did not already sound.
+    const ev = undone ? res.snap.ev & ~undone.snap.ev : res.snap.ev;
+    if (ev & EV.Shove) au.play('shove');
+    else if (ev & EV.Dash) au.play('dash');
+    else if (ev & EV.Move) au.play('step');
+    if (ev & EV.Bump && !bumpQuiet) au.play('bump');
+    if (ev & EV.Kill) au.play('kill');
+    else if (ev & EV.Hit) au.play('hit');
+    if (ev & EV.Hurt) au.play('hurt');
+    if (ev & EV.Fall) au.play('fall');
+    if (ev & EV.Chest) au.play('chest');
+    if (ev & EV.Gate) au.play('gate');
+    if (ev & EV.Crumble) au.play('crumble');
+    if (ev & EV.Fire) {
+      const snap = res.snap;
+      const fresh = snap.projs.filter((p) => snap.mons.some((m) => m.alive && m.x === p.x && m.y === p.y));
+      if (fresh.some((p) => p.fire)) au.play('fireball');
+      if (fresh.some((p) => !p.fire)) au.play('arrow');
+    }
+    // Spikes about to rise under or beside the hero rattle.
+    const s = res.snap;
+    const w = this.run.room.grid.indexOf('\n');
+    for (let i = 0; i < s.tiles.length; i++) {
+      if (s.tiles[i] !== T.Spikes) continue;
+      const x = i % w;
+      const y = Math.floor(i / w);
+      if (Math.abs(x - s.hx) + Math.abs(y - s.hy) <= 1 && spikeState(s.beat, x, y) === 'rattle') {
+        au.play('spike_rattle');
+        break;
+      }
+    }
+  }
+
+  /**
+   * Starts the music on a quarter-note beat far enough ahead to schedule, and
+   * locks the clock to the audio output from there on.
+   */
+  private syncMusic(): void {
+    const au = this.audio;
+    if (!au || this.locked || !au.clockReady || !au.hasMusic || !this.clock.running || this.clock.paused) return;
+    const horizon = au.scheduleHorizon * 1000;
+    let n = this.clock.lastBeat + 1;
+    while (n % 4 !== 0 || au.heardAt(this.clock.beatTime(n)) < horizon) n++;
+    const at = au.heardAt(this.clock.beatTime(n));
+    au.startMusic(at);
+    if (this.trace) {
+      const ts = au.ctx!.getOutputTimestamp();
+      this.trace.push(['lock', n, Math.round(performance.now()), Math.round(this.clock.beatTime(n)), Math.round(at), au.ctx!.currentTime, ts.contextTime, ts.performanceTime]);
+    }
+    this.clock.lockTo(au.timeSource(), at, n);
+    this.locked = true;
+  }
+
+  /** If the audio stalls while visible (device change, OS interruption), fall back to the perf clock. */
+  private watchAudio(now: number): void {
+    const au = this.audio;
+    if (!au || !this.locked) return;
+    if (au.running) {
+      this.audioStallSince = -1;
+      return;
+    }
+    if (this.audioStallSince < 0) {
+      this.audioStallSince = now;
+      au.resume();
+      return;
+    }
+    if (now - this.audioStallSince < 300) return;
+    const next = this.clock.lastBeat + 1;
+    const remaining = Math.max(0, this.clock.beatTime(next) - this.clock.now());
+    this.clock.lockTo(perfTime, now + Math.min(remaining, this.clock.period), next);
+    au.stopMusic();
+    this.locked = false;
+    this.audioStallSince = -1;
+  }
+
+  // ----- drawing -----
+
+  private draw(now: number): void {
+    const snap = this.renderer.snapshot;
+    this.renderer.draw(now, this.clock.running ? this.clock.lastBeat : -1, {
+      hp: snap.hp,
+      maxHp: snap.maxHp,
+      dashCd: snap.dashCd,
+      dashMax: snap.dashMax,
+      beats: snap.beat,
+      par: this.run.room.par,
+      name: this.run.room.name,
+      objective: this.run.room.objective,
+      hurtAt: this.renderer.hurtAt,
+      dashReadyAt: this.dashReadyAt,
+      stepAt: this.stepAt,
+      rewinding: false,
+    }, { rewinding: this.mode === 'rewind' });
+  }
+
+  private layoutDom(): void {
+    const { css, s, dpr } = this.renderer.layout;
+    const stage = $('#stage');
+    stage.style.left = `${css.left}px`;
+    stage.style.top = `${css.top}px`;
+    stage.style.width = `${css.width}px`;
+    stage.style.height = `${css.height}px`;
+    document.documentElement.style.setProperty('--px', `${s / dpr}px`);
+  }
+
+  private setState(s: string): void {
+    document.body.dataset.state = s;
+  }
+}
+
+async function boot(): Promise<void> {
+  try {
+    const [sim, atlas, audio] = await Promise.all([
+      loadSim(BASE),
+      Atlas.load(`${BASE}atlas.png`),
+      AudioEngine.load(BASE).catch((e: unknown) => {
+        console.warn('audio unavailable, playing silent', e);
+        return null;
+      }),
+      document.fonts.load('16px "Pixelify Sans"').catch(() => undefined),
+    ]);
+    const canvas = $<HTMLCanvasElement>('#screen');
+    const app = new App(sim, new Renderer(canvas, atlas), audio);
+    // ?debug exposes the app for console inspection.
+    if (new URLSearchParams(location.search).has('debug')) {
+      app.trace = [];
+      (window as unknown as { tb: App }).tb = app;
+    }
+  } catch (e) {
+    console.error('Torchbeat could not start', e);
+    const err = $('#boot-error');
+    err.textContent = `Could not start: ${e instanceof Error ? e.message : String(e)}`;
+    err.hidden = false;
+    $('#title').hidden = false;
+    document.body.dataset.state = 'error';
+  }
+}
+
+void boot();
