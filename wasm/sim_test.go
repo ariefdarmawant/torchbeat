@@ -1,3 +1,6 @@
+// Run ./build.sh first on a fresh checkout: it generates wasm/sim/ from the Gno
+// sources, which this package imports.
+
 package main
 
 import (

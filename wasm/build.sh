@@ -3,6 +3,7 @@
 # filetests) into wasm/sim/*.go, builds the browser bundle and copies Go's JS glue.
 set -euo pipefail
 cd "$(dirname "$0")"
+echo "build.sh: generating wasm/sim from the Gno sources (go test ./... needs this first on a fresh checkout)"
 
 SRC=../gno/p/tbdev/torchbeat/sim
 rm -rf sim
