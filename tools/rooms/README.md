@@ -32,3 +32,18 @@ which is why the admin publishes these six.
 The order is also the player path: clearing needs a cleared neighbour (the hub
 counts), so cellar is the entrance, leap and waltz follow, then gallery, gate
 and bridge. `tools/e2e.sh` runs the whole sequence against a local gnodev node.
+
+## Gas (gnodev, measured by `tools/e2e.sh`)
+
+| tx | gas used |
+|----|---------:|
+| publish cellar  | 17,459,861 |
+| publish leap    | 20,221,147 |
+| publish waltz   | 22,603,418 |
+| publish gallery | 22,882,328 |
+| publish gate    | 24,384,440 |
+| publish bridge  | 30,087,949 |
+| reveal cellar (22 beats) | 16,141,569 |
+
+Publish gas grows with the number of rooms already on the map and with the
+room's size. Figures vary slightly between runs.
