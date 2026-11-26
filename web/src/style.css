@@ -289,6 +289,27 @@ kbd {
   color: var(--dim);
 }
 
+/* ---- held: a run paused while the player signs in or types; the page stays in view ---- */
+
+#held {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  translate: -50% -50%;
+  margin: 0;
+  padding: 8px 14px;
+  max-width: 90%;
+  text-align: center;
+  font-size: 18px;
+  color: var(--gold);
+  background: rgba(20, 17, 15, 0.9);
+  border: 2px solid var(--stone);
+}
+
+#held[hidden] {
+  display: none;
+}
+
 /* ---- clear card extras ---- */
 
 .race-result {

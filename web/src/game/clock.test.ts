@@ -89,6 +89,22 @@ describe('Clock', () => {
     expect(run(clock, time, 6000)).toEqual([]);
   });
 
+  it('hold() pauses a running clock until resume(), dropping what fell due (F2)', () => {
+    const time = new FakeTime(0);
+    const clock = new Clock(160, time);
+    clock.hold(); // not started: nothing to hold
+    expect(clock.paused).toBe(false);
+    clock.start();
+    expect(run(clock, time, 500)).toEqual([0, 1, 2, 3]);
+    clock.hold();
+    expect(clock.paused).toBe(true);
+    expect(run(clock, time, 30_000)).toEqual([]); // a long sign-in: no beats, no stall
+    clock.resume();
+    expect(clock.paused).toBe(false);
+    time.t = 30_080; // beat 188 at 30080: the next grid point, no burst
+    expect(clock.poll()).toEqual([188]);
+  });
+
   it('does not catch up after resume: the next beat is the next grid point', () => {
     const time = new FakeTime(0);
     const clock = new Clock(160, time);

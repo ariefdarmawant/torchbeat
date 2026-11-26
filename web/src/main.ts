@@ -5,7 +5,8 @@
 // world map (src/ui/shell.ts owns the map, races, dares, sign-in and saves)
 // and F the Forge, the room editor (src/forge). D on the title card (or its
 // button, or the map's) starts the Daily Descent, which the shell runs: a
-// death there ends the attempt on a card instead of rewinding.
+// death there ends the attempt on a card instead of rewinding. The sign-in modal
+// and a text field with the keyboard pause a run in play (src/game/hold.ts).
 
 import '@fontsource/pixelify-sans/latin-400.css';
 import './style.css';
@@ -14,6 +15,7 @@ import { InputBuffer, E, GRACE_MS, type Dir, type Hold, type Taken } from './gam
 import { ROOMS } from './game/rooms';
 import { Run, bumpAudible, type BeatResult, type EndReason, type RunOpts } from './game/run';
 import { FrameLoop } from './game/loop';
+import { BeatHold, holdReason, isTextEntry, type HoldReason } from './game/hold';
 import { EV, T, loadSim, type SimApi, type Snapshot } from './game/simbridge';
 import { Atlas } from './render/atlas';
 import { Renderer } from './render/renderer';
@@ -111,6 +113,8 @@ export class App {
   private paused = false;
   /** Bumped on every pause, so a resume that resolves after a newer pause is ignored. */
   private pauseSeq = 0;
+  /** Pauses a run in play while the sign-in modal is open or a text field has the keyboard. */
+  private readonly beatHold = new BeatHold();
   private readonly loop: FrameLoop;
 
   constructor(
@@ -187,6 +191,8 @@ export class App {
   private onKeyDown(e: KeyboardEvent): void {
     // The map or a panel has the keyboard.
     if (this.mode === 'menu' || document.body.dataset.modal) return;
+    // A text field has the keyboard: what is typed there is not a move, a shortcut or a resume.
+    if (isTextEntry(e.target instanceof HTMLElement ? e.target : null)) return;
     // A header or panel control reached with Tab takes its own Enter and Space.
     const t = e.target instanceof HTMLElement ? e.target : null;
     if (t?.closest('#app') && t.matches('button, input, textarea, select, a[href]') && ['Enter', 'NumpadEnter', 'Space'].includes(e.code)) return;
@@ -387,13 +393,36 @@ export class App {
     }
   }
 
-  /** Paused (hidden tab, or a frame stall too long to catch up): no beats, the board hidden, audio suspended. */
-  private pause(): void {
+  /**
+   * Paused (hidden tab, or a frame stall too long to catch up): no beats, the
+   * board hidden, audio suspended. A hold (the sign-in modal, a text field)
+   * pauses the same way but leaves the page in view, with a line on the board.
+   */
+  private pause(hold: HoldReason | null = null): void {
     this.pauseSeq++;
     this.paused = true;
     this.audio?.suspend();
-    $('#paused').hidden = false;
-    document.body.dataset.paused = '1';
+    if (hold) {
+      const held = $('#held');
+      held.textContent = hold === 'modal' ? 'Paused while you sign in' : 'Paused while you type. Click the board to play on.';
+      held.hidden = false;
+    } else {
+      $('#held').hidden = true;
+      $('#paused').hidden = false;
+    }
+    document.body.dataset.paused = hold ?? '1';
+  }
+
+  /** Pauses a run in play while the page holds the beats, and resumes it from the same beat when the hold lifts. */
+  private syncHold(): void {
+    const reason = holdReason({ modal: !!document.body.dataset.modal, active: document.activeElement as HTMLElement | null });
+    const act = this.beatHold.step(reason, { playing: this.mode === 'play' && this.clock.running, paused: this.paused, hidden: document.hidden });
+    if (act === 'pause') {
+      this.clock.hold();
+      this.pause(reason);
+    } else if (act === 'resume') {
+      this.unpause();
+    }
   }
 
   /**
@@ -404,6 +433,7 @@ export class App {
   private unpause(): void {
     this.paused = false;
     $('#paused').hidden = true;
+    $('#held').hidden = true;
     delete document.body.dataset.paused;
     this.input.releaseAll();
     const seq = this.pauseSeq;
@@ -420,6 +450,7 @@ export class App {
 
   private frame(_t: number): void {
     const now = performance.now();
+    this.syncHold();
     if (!this.paused) {
       this.watchAudio(now);
       this.tick();

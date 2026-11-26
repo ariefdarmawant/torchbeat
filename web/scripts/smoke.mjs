@@ -3,7 +3,8 @@
 // proof log at one key per beat, and checks that the CLEAR card shows the same
 // log, that R restarts fast, and that nothing logged a console error. Then the
 // Daily Descent: D on the title card, floor 1 cleared on its witness, the
-// between-floor card, floor 2, R for a new attempt, and a floor dare link.
+// between-floor card, floor 2, R for a new attempt, the sign-in modal and the
+// chat box holding the beats mid-floor, and a floor dare link.
 // Screenshots go to scripts/out/. Run `npm run build` first.
 //
 //   node scripts/smoke.mjs            the smoke run
@@ -201,6 +202,47 @@ async function descent(page, url) {
   // The floor-1 clear is now this browser's best: floor 1 races it as a ghost.
   const ghost = await page.evaluate(() => [!document.querySelector('#race').hidden, document.querySelector('#race .head').textContent]);
   check(ghost[0] && /Your best on floor 1/.test(ghost[1]), `floor 1 races the local best (${ghost[1]})`);
+
+  // The sign-in modal (its body flag: this build has no hub, so the panel itself cannot open) and the
+  // Tavern chat box with the keyboard each hold the beats mid-floor; letting go goes on from the same beat.
+  await page.keyboard.press('KeyZ');
+  await page.waitForFunction(() => window.tb.run.log.length >= 1, { timeout: 2000 }).catch(() => {});
+  const held = await page.evaluate(async () => {
+    const tb = window.tb;
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const grew = async (n) => {
+      for (let i = 0; i < 40 && tb.run.log.length <= n; i++) await wait(20);
+      return tb.run.log.length;
+    };
+    const out = {};
+    document.body.dataset.modal = '1';
+    await wait(50);
+    const m0 = tb.run.log.length;
+    await wait(1500);
+    out.modal = [m0, tb.run.log.length, document.body.dataset.paused, document.querySelector('#held').hidden];
+    delete document.body.dataset.modal;
+    out.afterModal = [await grew(m0), document.body.dataset.paused ?? '', tb.mode];
+    const input = document.querySelector('.chat-input');
+    input.focus();
+    await wait(50);
+    const c0 = tb.run.log.length;
+    await wait(1500);
+    out.chat = [c0, tb.run.log.length, document.body.dataset.paused, document.activeElement === input];
+    input.blur();
+    out.afterChat = [await grew(c0), document.body.dataset.paused ?? '', tb.mode];
+    return out;
+  });
+  check(
+    held.modal[0] === held.modal[1] && held.modal[2] === 'modal' && held.modal[3] === false && held.afterModal[0] === held.modal[1] + 1 && held.afterModal[1] === '' && held.afterModal[2] === 'play',
+    `the sign-in modal holds the beats mid-floor and closing it goes on from the same beat (${JSON.stringify([held.modal, held.afterModal])})`,
+  );
+  check(
+    held.chat[3] === true && held.chat[0] === held.chat[1] && held.chat[2] === 'typing' && held.afterChat[0] === held.chat[1] + 1 && held.afterChat[1] === '' && held.afterChat[2] === 'play',
+    `the chat box with the keyboard holds the beats mid-floor and leaving it goes on (${JSON.stringify([held.chat, held.afterChat])})`,
+  );
+  // A fresh attempt for the death-hold check below.
+  await page.keyboard.press('KeyR');
+  await page.waitForFunction(() => window.tb.run.log.length === 0 && document.body.dataset.state === 'play', { timeout: 3000 }).catch(() => {});
 
   // M during the death hold: forfeit, never a fresh floor 1. A death route is found with the sim itself.
   const deathLog = await page.evaluate((d) => {

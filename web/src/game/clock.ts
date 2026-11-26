@@ -98,6 +98,11 @@ export class Clock {
     if (hidden) this.held = true;
   }
 
+  /** Pauses a started clock until resume() (the page holds the beats: a modal, a text field). */
+  hold(): void {
+    if (this.started) this.held = true;
+  }
+
   /** Resumes after a pause. Beats that fell due meanwhile are dropped, not caught up. */
   resume(): void {
     if (this.hidden || !this.held) return;
