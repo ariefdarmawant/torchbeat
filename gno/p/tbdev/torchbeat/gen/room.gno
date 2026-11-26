@@ -122,7 +122,11 @@ func (r *room) fromA(lx, ly int) int {
 	return lx + d
 }
 
+// addStep appends a plan step. More than maxSteps is a pattern bug: it panics.
 func (r *room) addStep(op uint8, at, dir int) {
+	if r.ns >= maxSteps {
+		panic("gen: more than maxSteps plan steps in a room")
+	}
 	r.steps[r.ns] = step{op: op, at: at, dir: dir}
 	r.ns++
 }

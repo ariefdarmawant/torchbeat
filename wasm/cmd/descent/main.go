@@ -369,8 +369,8 @@ func beamSample(from uint32, count, beam int) bool {
 // heavy ranks the floors from -from to -to by the engine work of replaying
 // their witness (per beat: a base cost, each live monster, each projectile in
 // flight), which is what a reveal's replay pays for, and prints the top ones
-// with their witness. The gas filetest pins the heaviest after measuring the
-// top few in Gno.
+// with their witness. It is a quick Go-side proxy; cmd/gasrank measures every
+// floor's gas in Gno, and the gas filetests pin its worst floors.
 func heavy(from, to uint32, top int) {
 	type rec struct {
 		day     uint32

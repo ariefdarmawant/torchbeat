@@ -259,25 +259,49 @@ func TestFormerChestTraps(t *testing.T) {
 	checkChestRoute(t, 21139, 4)
 }
 
-// Archer galleries from floor 4 on mostly hold two archers or more.
+// Archer galleries mostly hold two archers or more: at least 70% on floors
+// 4-7 (the full range measures 76%) and 90% on floors 8-10 (99%).
 func TestArcherGalleriesHoldSeveral(t *testing.T) {
 	fs := floors(t)
-	total, several := 0, 0
+	var total, several [2]int
 	for d := 0; d < testDays; d++ {
 		for n := 4; n <= Floors; n++ {
 			f := fs[d][n-1]
 			if f.Pattern != PatArchers {
 				continue
 			}
-			total++
+			b := 0
+			if n >= 8 {
+				b = 1
+			}
+			total[b]++
 			if strings.Count(f.Grid, "a") >= 2 {
-				several++
+				several[b]++
 			}
 		}
 	}
-	if total == 0 || several*10 < total*8 {
-		t.Fatalf("%d of %d archer galleries on floors 4+ hold two archers or more, want 80%%", several, total)
+	for b, bar := range [2]int{70, 90} {
+		if total[b] == 0 || several[b]*100 < total[b]*bar {
+			t.Fatalf("floors %s: %d of %d archer galleries hold two archers or more, want %d%%",
+				[2]string{"4-7", "8-10"}[b], several[b], total[b], bar)
+		}
 	}
+}
+
+// A room's plan has room for maxSteps steps; one more is a pattern bug and
+// must fail loudly.
+func TestAddStepPanicsPastMax(t *testing.T) {
+	var r room
+	for i := 0; i < maxSteps; i++ {
+		r.addStep(opGoto, i, 0)
+	}
+	defer func() {
+		msg, _ := recover().(string)
+		if !strings.Contains(msg, "gen: more than") {
+			t.Fatalf("addStep past maxSteps: recovered %q, want a gen panic", msg)
+		}
+	}()
+	r.addStep(opGoto, 99, 0)
 }
 
 // No two gargoyles stand next to each other (a wall of fire), and no monster

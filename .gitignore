@@ -11,3 +11,5 @@ tools/e2e-out/
 # Local env files (secrets such as TB_DEV_MNEMONIC); an example file may be committed.
 .env*
 !.env.example
+# Scratch package written and removed by wasm/cmd/gasrank.
+gno/p/tbdev/torchbeat/zzgasrank/
