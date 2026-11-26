@@ -35,6 +35,21 @@ export function signOutNotice(r: SignOutResult): { text: string; tone: 'info' | 
   }
   return { text: 'Signed out.', tone: 'info' };
 }
+/** "Claim your @name": what a name is, before the form. */
+export const NAME_LINE = 'Your name shows on boards, races and in the Tavern. It is nym-, then 5 to 13 lowercase letters, then 3 digits.';
+
+/** The claim form's cost line: the registry's price (ugnot), or only the approval when it could not be read. */
+export function namePriceLine(price: bigint | null): string {
+  if (price === null) return 'One Adena approval.';
+  if (price === 0n) return 'Free. One Adena approval.';
+  return `Costs ${Number(price) / 1_000_000} GNOT, paid to the registry. One Adena approval.`;
+}
+
+/** The claim is for a signed-in player whose name is known to be missing; the dev key has no Adena to sign it. */
+export function canClaimName(o: { signedIn: boolean; name: string | null; nameKnown: boolean; mode: SignMode | null }): boolean {
+  return o.signedIn && o.nameKnown && !o.name && o.mode !== 'direct';
+}
+
 export const ADENA_URL = 'https://adena.app';
 export const FAUCET_URL = 'https://faucet.gno.land';
 
@@ -67,9 +82,14 @@ export interface SigninView {
   claim: { count: number; skipped: string[]; offline: boolean; loading: boolean };
   /** Signed in, but the play key cannot sign the descent and chat (made before them, or Adena per save). */
   renew: boolean;
+  /** "Claim your @name" (canClaimName), with what was typed, the last error and the registry's price; null hides it. */
+  nym: { value: string; error: string | null; href: string | null; price: bigint | null } | null;
 }
 
-export type SigninAction = 'connect' | 'network' | 'recheck' | 'copy' | 'session' | 'wallet' | 'dev' | 'claim' | 'signout' | 'close';
+export type SigninAction = 'connect' | 'network' | 'recheck' | 'copy' | 'session' | 'wallet' | 'dev' | 'claim' | 'name' | 'signout' | 'close';
+
+/** The claim form's input, kept focused across re-renders. */
+export const NYM_INPUT_ID = 'nym-input';
 
 const MODE_LINE: Record<SignMode, string> = {
   session: 'Play key active. Saves need no popups.',
@@ -93,8 +113,39 @@ function ext(href: string, label: string, primary = false): HTMLAnchorElement {
   return h('a', { href, target: '_blank', rel: 'noopener', className: `btn${primary ? ' primary' : ''}`, textContent: label });
 }
 
+function nymForm(n: NonNullable<SigninView['nym']>, busy: boolean): HTMLElement {
+  const input = h('input', {
+    id: NYM_INPUT_ID,
+    type: 'text',
+    value: n.value,
+    placeholder: 'nym-torch123',
+    maxLength: 20,
+    autocomplete: 'off',
+    spellcheck: false,
+    disabled: busy,
+  });
+  input.setAttribute('autocapitalize', 'none');
+  input.setAttribute('aria-label', 'Your name');
+  const box = h(
+    'div',
+    { className: 'nym' },
+    h('h3', { textContent: 'Claim your @name' }),
+    h('p', { className: 'quiet', textContent: `${NAME_LINE} ${namePriceLine(n.price)}` }),
+    h('div', { className: 'row' }, input, act('name', 'Claim', true, busy || !n.value.trim())),
+  );
+  if (n.error) {
+    const err = h('p', { className: 'error', textContent: n.error });
+    if (n.href) err.append(' ', ext(n.href, 'Open the registry'));
+    box.append(err);
+  }
+  return box;
+}
+
 /** Draws the sign-in card for one state. Buttons carry data-act; the shell handles clicks. */
 export function renderSignin(root: HTMLElement, v: SigninView): void {
+  // A re-render (a queue event, say) must not take the claim input away from someone typing in it.
+  const typing = document.activeElement?.id === NYM_INPUT_ID ? (document.activeElement as HTMLInputElement) : null;
+  const caret: [number | null, number | null] | null = typing ? [typing.selectionStart, typing.selectionEnd] : null;
   const card = h('div', { className: 'card signin-card' });
   const head = h('header', {}, h('h2', { id: 'signin-title', textContent: v.step === 'done' ? 'Your account' : 'Save to gno.land' }), act('close', 'Close'));
   head.lastElementChild!.className = 'close';
@@ -146,6 +197,7 @@ export function renderSignin(root: HTMLElement, v: SigninView): void {
       if (v.address) step.append(h('p', { className: 'quiet mono', textContent: v.address }));
       if (v.mode) step.append(h('p', { className: 'mode', textContent: MODE_LINE[v.mode] }));
       if (v.renew) step.append(act('session', RENEW_LINE, true, busy));
+      if (v.nym) step.append(nymForm(v.nym, busy));
       const c = v.claim;
       if (c.offline) step.append(h('p', { className: 'quiet', textContent: 'Claims need gno.land. Offline for now.' }));
       else if (c.loading) step.append(h('p', { className: 'quiet', textContent: 'Loading your record...' }));
@@ -160,4 +212,9 @@ export function renderSignin(root: HTMLElement, v: SigninView): void {
   if (v.busy) card.append(h('p', { className: 'busy', textContent: v.busy }));
   if (v.error) card.append(h('p', { className: 'error', textContent: v.error }));
   root.replaceChildren(card);
+  const again = caret && card.querySelector<HTMLInputElement>(`#${NYM_INPUT_ID}`);
+  if (again && !again.disabled) {
+    again.focus();
+    again.setSelectionRange(caret[0], caret[1]);
+  }
 }

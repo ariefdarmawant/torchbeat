@@ -6,7 +6,10 @@
 //   2. Cellar Door is played as a guest, saved with the dev key through
 //      "Claim your 1 clear", and the tray reaches VERIFIED with a room page link
 //   3. the World shows Cellar Door cleared and The Leap unlocked
-//   4. "Race the best" draws the ghost and the live split
+//   4. "Race the best" draws the ghost and the live split; then, at 1440 x 900,
+//      the player (a clearer now) posts to the Tavern with Enter from the chat
+//      panel: the post shows, the cooldown counts down, a second post follows,
+//      and letters typed there never reach the game's shortcuts
 //   5. a copied dare link round-trips: Verify passes, the race header shows;
 //      a tampered dare is rejected and the room plays normally
 //   6. with the RPC blocked, the launch rooms play offline with the banner
@@ -293,6 +296,39 @@ async function main() {
     const split = await page.$eval('#race .split', (e) => e.textContent);
     check(split === 'Ghost ahead by 2 beats', `live split: "${split}"`);
     await page.screenshot({ path: OUT + 'world-race.png' });
+
+    // 4b. The Tavern: posts signed by the page's key (no popup), shown within a few seconds.
+    await page.setViewport({ width: 1440, height: 900, deviceScaleFactor: 1 });
+    await page.waitForFunction(() => !document.querySelector('.chat-form').hidden && !document.querySelector('.chat-input').disabled, { timeout: 15_000 });
+    const say = async (msg) => {
+      await page.click('.chat-input');
+      await page.keyboard.type(msg);
+      const t = Date.now();
+      await page.keyboard.press('Enter');
+      await page.waitForFunction((m) => [...document.querySelectorAll('.chat-list .post.mine .msg')].some((e) => e.textContent === m), { timeout: 30_000 }, msg);
+      return ((Date.now() - t) / 1000).toFixed(1);
+    };
+    const first = 'Lit the torches fast. Mind the slime!';
+    const took = await say(first);
+    const typedAway = await page.evaluate(() => [document.body.dataset.state, !!document.querySelector('#world:not([hidden])'), document.activeElement?.className]);
+    check(typedAway[0] !== 'menu' && !typedAway[1], `typing in the chat opened no map or Forge (state ${typedAway[0]}, focus ${typedAway[2]})`);
+    // The post can show from a feed read while its own send is still settling ("Sending..."): wait for the line to change.
+    await page.waitForFunction(() => document.querySelector('.chat-state').textContent !== 'Sending...', { timeout: 5000, polling: 50 });
+    const cool = await page.evaluate(() => [document.querySelector('.chat-state').textContent, document.querySelector('.chat-input').disabled]);
+    check(/^One message every 5 blocks\. Next in [1-5]\.$/.test(cool[0]) && cool[1], `post shown ${took} s after Enter; cooldown: "${cool[0]}", input disabled`);
+    await page.screenshot({ path: OUT + 'tavern-cooldown.png' });
+    await page.waitForFunction(() => !document.querySelector('.chat-input').disabled, { timeout: 30_000 });
+    check(true, 'the cooldown ends and the input opens again');
+    const second = "Second torch lit. Who's next?";
+    await say(second);
+    const shown = await page.$$eval('.chat-list .post', (li) => li.map((l) => [l.querySelector('.who').textContent, l.querySelector('.msg').textContent]));
+    check(shown.length === 2 && shown[0][1] === first && shown[1][1] === second, `the Tavern panel shows both posts, oldest first (${shown.map((x) => x.join(': ')).join(' | ')})`);
+    const since = run('gnokey', ['query', 'vm/qeval', '-remote', rpc, '-data', 'gno.land/r/tbother/tavern.Since(0)']);
+    check(since.includes(first) && since.includes(player), 'the tavern realm holds the posts, by the player');
+    await sleep(300);
+    await page.screenshot({ path: OUT + 'tavern-chat.png' });
+    await page.keyboard.press('Escape'); // leaves the chat input
+    await page.setViewport({ width: 1280, height: 800, deviceScaleFactor: 1 });
 
     // 5. Dare link round trip.
     await page.keyboard.press('KeyR');

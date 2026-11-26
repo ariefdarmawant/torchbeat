@@ -1,6 +1,6 @@
 // The panels around the board: the header's room line, the run on the left
 // (hearts, dash, relic, this room, the descent), the social side on the right
-// (the Tavern and today's descent board, filled by later tasks), and the beat
+// (the Tavern, drawn by ui/chat.ts into chatBody, and today's descent board), and the beat
 // lane along the bottom. Below 1000 x 560 px the side panels collapse behind
 // two header toggles, one open at a time, and the board keeps the window.
 //
@@ -54,8 +54,6 @@ export interface DescentView {
   bestToday: number | null;
 }
 
-/** What the client knows about the Tavern (Task 8 fills the messages). */
-export type ChatStatus = 'no-tavern' | 'offline' | 'guest' | 'signed-in';
 /** What the client knows about the descent board (Task 9 fills the rows). */
 export type BoardStatus = 'no-descent' | 'offline' | 'online';
 
@@ -65,7 +63,6 @@ export interface PanelState {
   /** Beats taken in this run. */
   beats: number;
   descent: DescentView;
-  chat: ChatStatus;
   board: BoardStatus;
 }
 
@@ -84,13 +81,6 @@ export interface PanelEls {
 }
 
 const OBJECTIVE: Record<Objective, string> = { EXIT: 'Find the exit', SLAY: 'Slay every foe to open the exit' };
-
-const CHAT_TEXT: Record<ChatStatus, string> = {
-  'no-tavern': 'This build has no Tavern set.',
-  offline: 'Offline. The Tavern is on gno.land.',
-  guest: 'Players who cleared a room post here. Sign in to post.',
-  'signed-in': 'Players who cleared a room post here.',
-};
 
 const BOARD_TEXT: Record<BoardStatus, string> = {
   'no-descent': 'This build has no descent board.',
@@ -111,7 +101,6 @@ const DEFAULT: PanelState = {
   room: { name: '', author: null, par: 0, objective: 'EXIT', kind: 'room', best: null },
   beats: 0,
   descent: { day: 0, floors: 10, live: null, bestToday: null },
-  chat: 'offline',
   board: 'offline',
 };
 
@@ -136,12 +125,11 @@ export class Panels {
   private readonly roomRest: HTMLElement;
   private readonly descentRows: HTMLElement;
   private readonly descentSec: HTMLElement;
-  private readonly chatNote: HTMLElement;
   private readonly boardHead: HTMLElement;
   private readonly boardNote: HTMLElement;
   private readonly ticks: HTMLElement[];
   private readonly warn: HTMLElement;
-  /** Task 8 fills this with the Tavern. */
+  /** The Tavern panel (ui/chat.ts) draws here. */
   readonly chatBody: HTMLElement;
   /** Task 9 fills this with today's board. */
   readonly boardBody: HTMLElement;
@@ -168,8 +156,7 @@ export class Panels {
     els.runPanel.prepend(runSec, this.roomSec);
     els.runPanel.append(this.descentSec);
 
-    this.chatNote = h('p', 'note');
-    this.chatBody = h('div', 'chat-body', this.chatNote);
+    this.chatBody = h('div', 'chat-body');
     this.boardHead = h('h3');
     this.boardNote = h('p', 'note');
     this.boardBody = h('div', 'board-body', this.boardNote);
@@ -248,9 +235,6 @@ export class Panels {
       case 'descent':
         this.renderDescent();
         return this.renderBoard();
-      case 'chat':
-        this.chatNote.textContent = CHAT_TEXT[this.state.chat];
-        return;
       case 'board':
         return this.renderBoard();
     }

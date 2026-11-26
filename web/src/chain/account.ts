@@ -12,6 +12,7 @@ import { AdenaHubSigner, adenaConnect, ensureNetwork, getAdena, type AdenaApi } 
 import type { ChainConfig } from './config';
 import { QUEUE_EVENTS, SubmitQueue, hubChain, queueKey, type Clear, type HubSigner, type QueueItem, type SignMode } from './queue';
 import { Rpc } from './rpc';
+import { claimName, registerPrice } from './names';
 import { DescentReader } from './descent';
 import { DescentSubmitter, descentChain, descentKey, type DescentChain, type LocalAttempt, type SubmitState } from './descentq';
 import { SessionError } from './rpc';
@@ -254,6 +255,23 @@ export class Account {
     this.attach(signer);
     void this.drain();
     void this.resumeDescent();
+  }
+
+  /**
+   * "Claim your @name": one Adena approval registering name in
+   * r/sys/namereg/v0 for this account, with the registry's current price
+   * attached. Resolves once the block has it (names.ts claimName).
+   */
+  claimName(name: string): Promise<void> {
+    return claimName(
+      {
+        adena: this.adena(),
+        caller: this.master,
+        price: () => registerPrice(this.d.rpc),
+        waitTx: (hash) => this.d.rpc.waitTx(hash, { timeoutMs: 60_000, pollMs: 1000 }),
+      },
+      name,
+    );
   }
 
   /** No play key: each Commit and Reveal opens an Adena approval. */

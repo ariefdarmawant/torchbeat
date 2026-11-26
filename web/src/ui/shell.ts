@@ -21,6 +21,8 @@ import type { App } from '../main';
 import { chainConfig } from '../chain/config';
 import { NetError, Rpc } from '../chain/rpc';
 import { DESCENT_EVENT, QUEUE_EVENTS } from '../chain/hold';
+import { tavernFeed, type PostResult, type TavernFeed } from '../chain/tavern';
+import { claimErrorText, registerPrice, validNym } from '../chain/names';
 import { DescentReader } from '../chain/descent';
 import type { SubmitState } from '../chain/descentq';
 import type { Account, AccountDeps } from '../chain/account';
@@ -47,7 +49,8 @@ import type { Atlas } from '../render/atlas';
 import type { Forge } from '../forge/editor';
 import { WorldScreen, type PickCell, type RoomDetails, type WorldModel } from './world';
 import { Notices, Tray, reasonText } from './toasts';
-import { renderSignin, signOutNotice, signinStep, type SigninAction, type SigninView } from './signin';
+import { NYM_INPUT_ID, canClaimName, renderSignin, signOutNotice, signinStep, type SigninAction, type SigninView } from './signin';
+import { ChatPanel, chatGate } from './chat';
 import { dareUrl, descentDareUrl, parseDare, parseDescentDare, type Dare, type DescentDare, type DescentDareLimits } from './dare';
 import { SaveDesk, type SaveOutcome } from './saves';
 import { descentNote } from './descentnote';
@@ -57,6 +60,8 @@ type Store = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 const PREFS = 'torchbeat/prefs/v1';
 const DARE_TIMEOUT_MS = 4000;
 const AUTHOR_TIMEOUT_MS = 10_000;
+/** The Tavern feed stops after the page has been hidden this long, and resumes when it is shown. */
+const TAVERN_IDLE_MS = 60_000;
 /** The room ID of a Forge test-play (forge/editor.ts TEST_ROOM_ID): never saved, claimed or shared. */
 const FORGE_TEST_ID = 'forge:draft';
 /** Descent floors are not hub rooms: never saved as guest runs, claimed or given a hub relic. */
@@ -156,6 +161,12 @@ export class Shell {
     walletChain: null,
     balance: null,
   };
+  /** The "Claim your @name" form: what was typed, the last error (and a link), the registry's price once read. */
+  private nym: { value: string; error: string | null; href: string | null; price: bigint | null | undefined } = { value: '', error: null, href: null, price: undefined };
+  /** The Tavern panel and its feed (one per page; null feed: the build has no Tavern). */
+  private chat: ChatPanel | null = null;
+  private tavern: TavernFeed | null = null;
+  private tavernIdle = 0;
 
   constructor(
     private readonly app: App,
@@ -218,6 +229,7 @@ export class Shell {
 
   /** Runs after the first frame: wires the UI, loads the world, resumes a saved account, opens a dare. */
   async start(): Promise<void> {
+    this.startChat();
     this.bind();
     this.updateChips();
     const dare = parseDare(location.hash);
@@ -249,6 +261,17 @@ export class Shell {
       if (t === $('#signin')) return this.closeSignin();
       const act = t.closest<HTMLButtonElement>('button[data-act]')?.dataset.act as SigninAction | undefined;
       if (act) void this.signinAction(act);
+    });
+    $('#signin').addEventListener('input', (e) => {
+      const t = e.target as HTMLInputElement;
+      if (t.id !== NYM_INPUT_ID) return;
+      this.nym = { ...this.nym, value: t.value, error: null, href: null };
+      const btn = $('#signin').querySelector<HTMLButtonElement>('button[data-act="name"]');
+      if (btn) btn.disabled = !t.value.trim() || !!this.si.busy;
+      $('#signin').querySelector('.nym .error')?.remove();
+    });
+    $('#signin').addEventListener('keydown', (e) => {
+      if ((e.target as HTMLElement).id === NYM_INPUT_ID && e.key === 'Enter' && !e.isComposing) void this.signinAction('name');
     });
     addEventListener('keydown', (e) => {
       if (this.si.open && e.code === 'Escape') this.closeSignin();
@@ -325,10 +348,60 @@ export class Shell {
     const offline = this.loaded.source === 'offline';
     this.app.panels.update({
       descent: { day, floors: this.rules.floors, live: d && !d.run.ended ? { floor: d.run.floor, attempt: d.run.attempt } : null, bestToday: best ? best.floors : null },
-      chat: !this.cfg.tavernPath ? 'no-tavern' : offline ? 'offline' : this.account?.canSign && !this.needsSignin ? 'signed-in' : 'guest',
       board: !this.cfg.descentPath ? 'no-descent' : offline ? 'offline' : 'online',
     });
+    this.syncChat();
     this.app.syncPanels();
+  }
+
+  // ----- the Tavern -----
+
+  /** The Tavern panel, and its feed when the build has a Tavern: one feed per page, idle while the page is hidden. */
+  private startChat(): void {
+    this.chat = new ChatPanel(this.app.panels.chatBody, {
+      post: (msg) => this.postChat(msg),
+      signin: () => void this.openSignin(),
+      renew: () => void this.openSignin(),
+      height: () => this.rpc.height(),
+    });
+    this.tavern = tavernFeed(this.rpc, this.cfg, {
+      signer: () => this.account?.chatSigner() ?? null,
+      onPosts: (b) => this.chat?.add(b),
+      onChange: () => this.syncChat(),
+    });
+    this.syncChat();
+    if (!this.tavern) return;
+    this.tavern.start();
+    document.addEventListener('visibilitychange', () => {
+      clearTimeout(this.tavernIdle);
+      if (document.hidden) this.tavernIdle = window.setTimeout(() => this.tavern?.stop(), TAVERN_IDLE_MS);
+      else this.tavern?.start(); // a no-op while it runs
+    });
+  }
+
+  private async postChat(msg: string): Promise<PostResult> {
+    const r = await this.tavern!.post(msg);
+    // A refused play key marks the account for renewal: the panel shows the renew action.
+    this.syncChat();
+    return r;
+  }
+
+  /** Who may post now, from the account, its record and the feed. */
+  private syncChat(): void {
+    if (!this.chat) return;
+    const a = this.account;
+    const signedIn = !!a?.canSign && !this.needsSignin;
+    this.chat.update({
+      gate: chatGate({
+        tavern: !!this.tavern,
+        online: this.tavern?.online ?? false,
+        signedIn,
+        canSign: !!a?.chatSigner(),
+        cleared: this.player ? this.player.cleared : null,
+      }),
+      loaded: this.tavern?.loaded ?? false,
+      me: signedIn ? a!.master : null,
+    });
   }
 
   private chain(): Promise<typeof import('../chain/account')> {
@@ -416,6 +489,7 @@ export class Shell {
     this.account = a;
     this.player = null;
     this.accountName = null;
+    this.nym = { value: '', error: null, href: null, price: this.nym.price };
     this.desk.setAccount(a);
   }
 
@@ -1260,12 +1334,61 @@ export class Shell {
         loading: signed && plan === null && this.loaded.source !== 'offline',
       },
       renew: signed && !!a?.needsRenew,
+      nym: null,
     };
+    // The name is "@..." once r/sys/users has one, the short address when it has none, null before it is read.
+    if (canClaimName({ signedIn: signed, name: view.name, nameKnown: this.accountName !== null, mode: a?.mode ?? null })) {
+      if (this.nym.price === undefined) {
+        this.nym.price = null;
+        void registerPrice(this.rpc).then((p) => {
+          this.nym.price = p;
+          this.renderSigninPanel();
+        });
+      }
+      view.nym = { value: this.nym.value, error: this.nym.error, href: this.nym.href, price: this.nym.price };
+    }
     renderSignin($('#signin'), view);
+  }
+
+  /** "Claim your @name": one Adena approval, then the new name everywhere (header, chat, boards, bylines). */
+  private async claimNym(): Promise<void> {
+    const a = this.account;
+    if (!a || this.si.busy) return;
+    const name = this.nym.value.trim();
+    const bad = validNym(name);
+    if (bad) {
+      this.nym = { ...this.nym, error: bad, href: null };
+      return this.renderSigninPanel();
+    }
+    this.si = { ...this.si, busy: 'Approve the name in Adena, then wait for its block...', error: null };
+    this.nym = { ...this.nym, error: null, href: null };
+    this.renderSigninPanel();
+    try {
+      await a.claimName(name);
+      // Bylines were cached as names; read them again as rooms come up.
+      this.authors.clear();
+      this.authorReads.clear();
+      this.nym = { value: '', error: null, href: null, price: this.nym.price };
+      this.hub.forgetName(a.master);
+      if (this.account === a) {
+        this.accountName = await this.hub.displayName(a.master);
+        this.chat?.rename(a.master, name);
+      }
+      this.notices.show(`Your name is @${name} now.`, 'ok', 4200);
+    } catch (e) {
+      const t = claimErrorText(e, this.cfg) ?? { text: walletMessage(e) };
+      this.nym = { ...this.nym, error: t.text, href: t.href ?? null };
+    }
+    // "No name" was cached as final; a claim that landed late shows on the next read.
+    this.hub.forgetName(a.master);
+    this.si.busy = null;
+    this.updateChips();
+    this.app.syncPanels();
   }
 
   private async signinAction(act: SigninAction): Promise<void> {
     if (act === 'close') return this.closeSignin();
+    if (act === 'name') return this.claimNym();
     if (act === 'copy') {
       try {
         await navigator.clipboard.writeText(this.account?.master ?? '');

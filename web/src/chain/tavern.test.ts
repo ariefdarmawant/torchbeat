@@ -48,6 +48,24 @@ describe('TavernFeed.poll', () => {
     expect(batches.map((b) => b.posts.map((p) => p.seq))).toEqual([[1, 2, 3], [4]]);
   });
 
+  it('says once when the first read has landed, so an empty Tavern can show as empty', async () => {
+    const t = new FakeTavern();
+    let changes = 0;
+    const { feed, batches } = feedOf(t, { onChange: () => changes++ });
+    expect(feed.loaded).toBe(false);
+    t.down = true;
+    await feed.poll().catch(() => undefined);
+    expect(feed.loaded).toBe(false);
+    t.down = false;
+    changes = 0;
+    await feed.poll();
+    expect(feed.loaded).toBe(true);
+    expect(changes).toBe(2); // back online, and loaded
+    await feed.poll();
+    expect(changes).toBe(2);
+    expect(batches).toEqual([]);
+  });
+
   it('drops posts it has already handed out, even when the node answers with old ones', async () => {
     const t = new FakeTavern();
     t.sloppy = true;

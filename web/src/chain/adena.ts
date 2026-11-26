@@ -126,6 +126,11 @@ function txFailure(log: string, error: string): TxError | SessionError {
   return chainError(type ? { '@type': `/std.${type}` } : null, log || error);
 }
 
+/** A MsgCall as Adena's DoContract takes it, made by `caller`, with `send` attached (e.g. "1000ugnot", or "" for none). */
+export function mCall(caller: string, pkg: string, func: string, args: string[], send = ''): AdenaMessage {
+  return { type: '/vm.m_call', value: { caller, send, max_deposit: '', pkg_path: pkg, func, args } };
+}
+
 /** Signs each hub call through an Adena popup (fallback mode). */
 export class AdenaHubSigner implements HubSigner {
   readonly mode = 'wallet' as const;
@@ -136,7 +141,7 @@ export class AdenaHubSigner implements HubSigner {
   ) {}
 
   async send(call: HubCall): Promise<{ hash: string }> {
-    const value = { caller: this.master, send: '', max_deposit: '', pkg_path: call.pkg ?? requireHub(this.cfg), func: call.func, args: call.args };
-    return adenaContract(this.adena, [{ type: '/vm.m_call', value }], 'torchbeat').then((hash) => ({ hash }));
+    const msg = mCall(this.master, call.pkg ?? requireHub(this.cfg), call.func, call.args);
+    return adenaContract(this.adena, [msg], 'torchbeat').then((hash) => ({ hash }));
   }
 }

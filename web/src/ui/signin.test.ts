@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SESSION_LINE, SIGNOUT_LINE, signOutNotice, signinStep } from './signin';
+import { NAME_LINE, SESSION_LINE, SIGNOUT_LINE, canClaimName, namePriceLine, signOutNotice, signinStep } from './signin';
 import { SESSION_SPEND_LIMIT, SESSION_TTL_S } from '../chain/session';
 
 describe('sign-in steps', () => {
@@ -33,5 +33,25 @@ describe('sign-in steps', () => {
       tone: 'bad',
     });
     expect(signOutNotice('none')).toEqual({ text: 'Signed out.', tone: 'info' });
+  });
+});
+
+describe('Claim your @name', () => {
+  it('is offered to a signed-in player without a name, never for the dev key', () => {
+    expect(canClaimName({ signedIn: true, name: null, nameKnown: true, mode: 'session' })).toBe(true);
+    expect(canClaimName({ signedIn: true, name: null, nameKnown: true, mode: 'wallet' })).toBe(true);
+    expect(canClaimName({ signedIn: true, name: '@nym-arief123', nameKnown: true, mode: 'session' })).toBe(false);
+    expect(canClaimName({ signedIn: false, name: null, nameKnown: true, mode: null })).toBe(false);
+    expect(canClaimName({ signedIn: true, name: null, nameKnown: true, mode: 'direct' })).toBe(false);
+    // Not before the account's name has been looked up: it may have one.
+    expect(canClaimName({ signedIn: true, name: null, nameKnown: false, mode: 'session' })).toBe(false);
+  });
+
+  it('says what it costs: nothing by default, else the registry’s price in GNOT', () => {
+    expect(namePriceLine(0n)).toBe('Free. One Adena approval.');
+    expect(namePriceLine(null)).toBe('One Adena approval.');
+    expect(namePriceLine(1_500_000n)).toBe('Costs 1.5 GNOT, paid to the registry. One Adena approval.');
+    expect(NAME_LINE).toBe('Your name shows on boards, races and in the Tavern. It is nym-, then 5 to 13 lowercase letters, then 3 digits.');
+    for (const s of [NAME_LINE, namePriceLine(1n)]) expect(s).not.toMatch(/\u2014/);
   });
 });

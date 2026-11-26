@@ -160,6 +160,11 @@ export class HubReader {
     });
   }
 
+  /** Forgets addr's name, so the next displayName asks r/sys/users again (after a claim). */
+  forgetName(addr: string): void {
+    this.cache.delete(`name:${addr}`);
+  }
+
   /** Drops cached reads that a new clear changes: the world's counts, the room, its board, the player. */
   invalidate(roomID?: string, player?: string): void {
     this.cache.delete('world');

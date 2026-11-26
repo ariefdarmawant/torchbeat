@@ -593,12 +593,134 @@ button.link.gold {
 .chat-sec {
   display: flex;
   flex-direction: column;
-  min-height: 0;
+  flex: 1 1 auto;
+  min-height: 240px;
 }
 
 .chat-body {
+  position: relative;
   display: flex;
   flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  gap: 8px;
+}
+
+/* The Tavern: newest at the bottom, its own scroll. */
+.chat-list {
+  flex: 1 1 auto;
+  min-height: 120px;
+  margin: 0;
+  padding: 0 4px 0 0;
+  list-style: none;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+  scrollbar-color: var(--stone) transparent;
+  font-size: 14px;
+  line-height: 1.35;
+}
+
+.chat-list[hidden] {
+  display: none;
+}
+
+.chat-list li {
+  padding: 4px 0;
+  border-bottom: 1px solid var(--rule);
+}
+
+.chat-list li:last-child {
+  border-bottom: 0;
+}
+
+.chat-list .who {
+  display: block;
+  color: var(--gold);
+  font-size: 13px;
+}
+
+.chat-list .mine .who {
+  color: var(--flame);
+}
+
+.chat-list .gap,
+.chat-list .empty {
+  color: var(--dim);
+  font-style: italic;
+}
+
+.chat-new {
+  position: absolute;
+  left: 50%;
+  bottom: 64px;
+  translate: -50% 0;
+  font: inherit;
+  font-size: 13px;
+  color: var(--bg);
+  background: var(--gold);
+  border: 0;
+  box-shadow: 0 2px 0 #000;
+  padding: 4px 10px 3px;
+  cursor: pointer;
+}
+
+.chat-new[hidden],
+.chat-form[hidden] {
+  display: none;
+}
+
+.panel .chat-state {
+  margin: 0;
+  font-size: 13px;
+}
+
+.panel .chat-state:empty {
+  display: none;
+}
+
+.panel .chat-state.error {
+  color: var(--red);
+}
+
+.chat-state button.link {
+  font-size: 13px;
+  color: var(--gold);
+  text-align: left;
+}
+
+.chat-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.chat-input {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  font-size: 14px;
+  color: var(--ink);
+  background: #1c1815;
+  border: 2px solid #3a312a;
+  padding: 6px 8px 5px;
+}
+
+.chat-input:focus {
+  border-color: var(--flame);
+  outline: none;
+}
+
+.chat-input:disabled {
+  color: var(--dim);
+  opacity: 0.6;
+}
+
+.chat-count {
+  color: var(--dim);
+  font-size: 11px;
+  min-width: 46px;
+  text-align: right;
 }
 
 .board-body {
@@ -1209,6 +1331,46 @@ body[data-world] #tray {
 .signin-card .error {
   color: var(--red);
   margin-top: 10px;
+}
+
+/* "Claim your @name" */
+.signin-card .nym {
+  margin: 14px 0 4px;
+  padding-top: 12px;
+  border-top: 2px solid #2f2822;
+}
+
+.signin-card .nym h3 {
+  margin: 0 0 6px;
+  font-size: 18px;
+  font-weight: 400;
+  color: var(--gold);
+}
+
+.signin-card .nym .row {
+  flex-wrap: nowrap;
+}
+
+.signin-card .nym input {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  font-size: 16px;
+  color: var(--ink);
+  background: #1c1815;
+  border: 2px solid #3a312a;
+  padding: 6px 8px 5px;
+}
+
+.signin-card .nym input:focus {
+  border-color: var(--flame);
+  outline: none;
+}
+
+.signin-card .nym .error .btn {
+  font-size: 14px;
+  padding: 4px 8px 3px;
+  margin-left: 4px;
 }
 
 .signin-card .skipped-head {

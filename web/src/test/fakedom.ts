@@ -8,9 +8,16 @@ export interface FakeEvent {
   type: string;
   target: FakeEl;
   code?: string;
+  key?: string;
+  isComposing?: boolean;
   defaultPrevented: boolean;
+  propagationStopped?: boolean;
   preventDefault(): void;
+  stopPropagation?(): void;
 }
+
+/** Each child row is this tall in the fake layout (scrollHeight). */
+export const ROW_PX = 20;
 
 export class FakeEl {
   readonly tagName: string;
@@ -21,6 +28,13 @@ export class FakeEl {
   title = '';
   type = '';
   id = '';
+  value = '';
+  placeholder = '';
+  maxLength = -1;
+  disabled = false;
+  focused = false;
+  scrollTop = 0;
+  clientHeight = 0;
   readonly dataset: Record<string, string> = {};
   readonly style: Record<string, string> = {};
   private readonly attrs = new Map<string, string>();
@@ -28,6 +42,19 @@ export class FakeEl {
 
   constructor(tag: string) {
     this.tagName = tag.toUpperCase();
+  }
+
+  /** A fake layout: every child row is ROW_PX tall. */
+  get scrollHeight(): number {
+    return this.children.length * ROW_PX;
+  }
+
+  focus(): void {
+    this.focused = true;
+  }
+
+  blur(): void {
+    this.focused = false;
   }
 
   get children(): FakeEl[] {
@@ -128,9 +155,12 @@ export class FakeEl {
       preventDefault() {
         this.defaultPrevented = true;
       },
+      stopPropagation() {
+        this.propagationStopped = true;
+      },
       ...extra,
     };
-    for (let el: FakeEl | null = this; el; el = el.parent) for (const f of el.listeners.get(type) ?? []) f(e);
+    for (let el: FakeEl | null = this; el && !e.propagationStopped; el = el.parent) for (const f of el.listeners.get(type) ?? []) f(e);
     return e;
   }
 

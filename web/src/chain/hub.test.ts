@@ -198,6 +198,18 @@ describe('HubReader', () => {
     const hub2 = new HubReader(q2, cfg);
     expect(await hub2.displayName(addr)).toBe(shortAddr(addr));
   });
+
+  it('asks again after forgetName: a name claimed this session shows', async () => {
+    const addr = 'g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5';
+    let name: string | null = null;
+    const q: HubQuery = { qevalString: async () => (name === null ? Promise.reject(new TxError('nil pointer', true)) : name) };
+    const hub = new HubReader(q, cfg);
+    expect(await hub.displayName(addr)).toBe(shortAddr(addr));
+    name = 'nym-arief123';
+    expect(await hub.displayName(addr)).toBe(shortAddr(addr)); // still the final answer
+    hub.forgetName(addr);
+    expect(await hub.displayName(addr)).toBe('@nym-arief123');
+  });
 });
 
 describe('room data', () => {

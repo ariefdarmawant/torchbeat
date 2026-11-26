@@ -94,7 +94,7 @@ export interface TavernFeedDeps {
   /** Waits for a post's tx; without it, a post counts once the node takes it. */
   waitTx?(hash: string): Promise<TxOutcome>;
   onPosts?(batch: TavernBatch): void;
-  /** The feed went on or offline, or changed how it follows. */
+  /** The feed went on or offline, landed its first read, or changed how it follows. */
   onChange?(): void;
   /** Defaults to globalThis.WebSocket; null polls only. */
   WebSocket?: SocketCtor | null;
@@ -116,6 +116,8 @@ export class TavernFeed {
   since = 0;
   /** The last read reached the node. */
   online = true;
+  /** A read has landed (until then, no posts does not mean an empty Tavern). */
+  loaded = false;
   /** How new blocks are noticed. */
   mode: 'stopped' | 'poll' | 'socket' = 'stopped';
 
@@ -173,6 +175,10 @@ export class TavernFeed {
     if (posts.length) this.since = posts.at(-1)!.seq;
     this.setOnline(true);
     if (posts.length || reset) this.d.onPosts?.({ posts, gap });
+    if (!this.loaded) {
+      this.loaded = true;
+      this.d.onChange?.();
+    }
     return posts;
   }
 

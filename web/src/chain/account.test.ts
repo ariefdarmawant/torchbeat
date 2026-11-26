@@ -94,3 +94,33 @@ describe('Account renewal and hand-over (fix round 1)', () => {
     expect(acct.handOverLocal(null)).toBeNull();
   });
 });
+
+describe('Account.claimName', () => {
+  it('registers through Adena as the account itself, attaching the price the registry reads, and waits for the block', async () => {
+    const asked: string[] = [];
+    const node = new Rpc('http://node', {
+      fetch: (async (_u: string, init: { body: string }) => {
+        const { method, params } = JSON.parse(init.body) as { method: string; params: { path?: string; data?: string } };
+        asked.push(method === 'abci_query' ? `${params.path} ${atob(params.data!)}` : method);
+        const result =
+          method === 'abci_query'
+            ? { response: { ResponseBase: { Error: null, Data: btoa('(1000 int64)'), Log: '' } } }
+            : { height: '9', tx_result: { ResponseBase: { Error: null, Log: '' } } };
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result }));
+      }) as unknown as typeof fetch,
+    });
+    const sent: unknown[] = [];
+    const adena = {
+      DoContract: async (p: unknown) => (sent.push(p), { code: 0, status: 'success', type: 'TRANSACTION_SUCCESS', message: '', data: { hash: 'ab'.repeat(32) } }),
+    };
+    const key = await newSessionKey();
+    const signer = new KeyHubSigner({ rpc: offline, cfg, master: MASTER, privateKey: key.privateKey, session: true, allowPaths: sessionPaths(cfg) });
+    const acct = Account.withSigner({ cfg, rpc: node, storage: memStorage(), events: new EventTarget(), adena: () => adena as never }, signer);
+    await acct.claimName('nym-arief123');
+    expect(sent).toHaveLength(1);
+    expect((sent[0] as { messages: unknown[] }).messages).toEqual([
+      { type: '/vm.m_call', value: { caller: MASTER, send: '1000ugnot', max_deposit: '', pkg_path: 'gno.land/r/sys/namereg/v0', func: 'Register', args: ['nym-arief123'] } },
+    ]);
+    expect(asked).toEqual(['vm/qeval gno.land/r/sys/namereg/v0.registerPrice', 'tx']);
+  });
+});

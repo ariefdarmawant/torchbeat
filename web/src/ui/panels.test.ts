@@ -150,15 +150,19 @@ describe('Panels', () => {
     expect(sec().textContent).toContain('Not played today on this device.');
   });
 
-  it('gives the chat and board slots a heading and the state the client knows', () => {
+  it('gives the chat and board slots a heading; the chat body is left to the Tavern panel', () => {
     const { els, panels } = setup();
-    panels.update({ chat: 'offline', board: 'no-descent', descent: { day: 20784, floors: 10, live: null, bestToday: null } });
+    panels.update({ board: 'no-descent', descent: { day: 20784, floors: 10, live: null, bestToday: null } });
     const text = els.socialPanel.textContent;
     // Headings are title case in the DOM (CSS sets the small caps look).
     expect(text).toContain('The Tavern');
-    expect(text).toContain('Offline.');
     expect(text).toContain("Today's descent · 27 Nov");
     expect(text).toContain('This build has no descent board.');
+    const body = panels.chatBody as unknown as FakeEl;
+    expect(body.parent).toBe(els.socialPanel.byClass('chat-sec')[0]);
+    expect(body.children).toEqual([]);
+    panels.update({ board: 'offline' });
+    expect(els.socialPanel.textContent).toContain('Offline. The board is on gno.land.');
   });
 
   it('lays out the lane: ticks with the kick and threats, and a chip per warning', () => {
