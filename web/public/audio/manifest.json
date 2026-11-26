@@ -1,0 +1,75 @@
+{
+  "bpm": 94,
+  "music": {
+    "file": "music_loop.mp3",
+    "loopStart": 0,
+    "loopEnd": 20.426,
+    "gain": 0.5
+  },
+  "sfx": {
+    "step": {
+      "file": "step.mp3",
+      "gain": 0.6
+    },
+    "bump": {
+      "file": "bump.mp3",
+      "gain": 0.7
+    },
+    "dash": {
+      "file": "dash.mp3",
+      "gain": 0.7
+    },
+    "shove": {
+      "file": "shove.mp3",
+      "gain": 0.8
+    },
+    "hit": {
+      "file": "hit.mp3",
+      "gain": 0.8
+    },
+    "kill": {
+      "file": "kill.mp3",
+      "gain": 0.8
+    },
+    "hurt": {
+      "file": "hurt.mp3",
+      "gain": 0.8
+    },
+    "fall": {
+      "file": "fall.mp3",
+      "gain": 0.7
+    },
+    "arrow": {
+      "file": "arrow.mp3",
+      "gain": 0.7
+    },
+    "fireball": {
+      "file": "fireball.mp3",
+      "gain": 0.8
+    },
+    "gate": {
+      "file": "gate.mp3",
+      "gain": 0.8
+    },
+    "crumble": {
+      "file": "crumble.mp3",
+      "gain": 0.8
+    },
+    "chest": {
+      "file": "chest.mp3",
+      "gain": 0.8
+    },
+    "clear_stamp": {
+      "file": "clear_stamp.mp3",
+      "gain": 0.9
+    },
+    "verified_stamp": {
+      "file": "verified_stamp.mp3",
+      "gain": 0.8
+    },
+    "spike_rattle": {
+      "file": "spike_rattle.mp3",
+      "gain": 0.5
+    }
+  }
+}
