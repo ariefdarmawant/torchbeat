@@ -752,7 +752,10 @@ export class Shell {
 
   /** Enter on a descent card: the next floor, or a new attempt once this one is over. */
   private descentNext(): void {
-    if (this.descent!.advance()) this.playFloor();
+    const step = this.descent!.advance();
+    // Enter in the short delay after a winning beat: the clear lands now and its card shows.
+    if (step === null) return this.app.settle();
+    if (step === 'next') this.playFloor();
     else this.startDescent();
   }
 

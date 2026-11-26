@@ -160,6 +160,11 @@ async function descent(page, url) {
   const attempt = Number(started[0]?.split(':')[2]);
   const witness = await page.evaluate((d) => JSON.parse(window.tbFloor(d, 1)).witness, Number(started[0]?.split(':')[0]));
   await drive(page, witness);
+  // Enter inside the short delay between the winning beat and the card: the clear must still count.
+  await page.waitForFunction(() => window.tb.mode === 'clear', { timeout: 3000, polling: 'raf' }).catch(() => {});
+  const early = await page.evaluate(() => [window.tb.mode, document.querySelector('#clear').hidden]);
+  await page.keyboard.press('Enter');
+  check(early[0] === 'clear' && early[1] === true, `Enter pressed inside the card delay (mode ${early[0]}, card hidden ${early[1]})`);
   await page.waitForSelector('#clear[data-mode="descent"]:not([hidden])', { timeout: 5000 }).catch(() => {});
   const card = await page.evaluate(() => [document.body.dataset.state, document.querySelector('#clear .stamp').textContent, document.querySelector('#clear .stats').textContent]);
   check(card[0] === 'clear' && card[1] === 'FLOOR 1' && /Floor 2 next with 3 hearts/.test(card[2]), `floor 1 cleared on its witness shows the floor card (${card.join(' | ')})`);

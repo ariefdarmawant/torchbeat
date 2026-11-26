@@ -78,15 +78,20 @@ export class DescentSession {
     return { n: run.floor, floor: this.floor, room: this.room(), hp: run.hp, relic: run.relic, ghost: floorGhost(this.store, run.day, run.floor) };
   }
 
-  /** Enter on a card: true and the next floor goes live after a floor card; false once the attempt is over (start a new one). */
-  advance(): boolean {
-    if (this.phase === 'floor') return true;
-    if (this.phase === 'over' || this.run.ended) return false;
+  /**
+   * Enter on a card: 'next' after a floor card (the next floor goes live),
+   * 'new' once the attempt is over (start a new one). null while a floor is
+   * live: Enter in the short delay before a clear's card is not a card to
+   * leave, and must never replay the floor just won.
+   */
+  advance(): 'next' | 'new' | null {
+    if (this.phase === 'floor') return null;
+    if (this.phase === 'over' || this.run.ended) return 'new';
     this.phase = 'floor';
     this.card = null;
     this.floor = this.draw(this.run.day, this.run.floor);
     this.roomId = this.room().id;
-    return true;
+    return 'next';
   }
 
   /**

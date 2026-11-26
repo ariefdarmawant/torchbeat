@@ -36,10 +36,23 @@ describe('DescentSession: one attempt as the shell plays it', () => {
     });
     expect(s.phase).toBe('card');
     expect(s.lastDare).toEqual({ day: dayD, floor: 1, relic: 0, hp: 3, log: d1D1 });
-    expect(s.advance()).toBe(true);
+    expect(s.advance()).toBe('next');
     const p2 = s.play();
     expect([p2.n, p2.hp, p2.room.id]).toEqual([2, 2, `descent:${dayD}:2`]);
     expect(s.phase).toBe('floor');
+  });
+
+  it('Enter before the clear lands (the card delay) does nothing: the clear still counts and its card shows', async () => {
+    const { s } = await session();
+    const room1 = s.play().room.id;
+    // Enter while the floor is still live: not a card to leave, so nothing moves.
+    expect(s.advance()).toBeNull();
+    expect([s.phase, s.run.floor, s.roomId]).toEqual(['floor', 1, room1]);
+    // The clear then lands on the same floor and shows its card.
+    expect(s.cleared(room1, wD1)).toMatchObject({ stamp: 'FLOOR 1', next: 'Floor 2' });
+    expect(s.run.cleared).toBe(1);
+    expect(s.advance()).toBe('next');
+    expect(s.play().n).toBe(2);
   });
 
   it('map at the clear card: the card comes back and floor n never counts as floor n + 1', async () => {
@@ -57,7 +70,7 @@ describe('DescentSession: one attempt as the shell plays it', () => {
     expect(store.floorBest(dayD, 2)).toBeNull();
     expect(s.lastDare).toMatchObject({ floor: 1, log: wD1 });
     // Enter from the returned card goes on to floor 2 as before.
-    expect(s.advance()).toBe(true);
+    expect(s.advance()).toBe('next');
     expect(s.cleared(`descent:${dayD}:2`, wD2)).toMatchObject({ stamp: 'FLOOR 2' });
   });
 
@@ -79,7 +92,7 @@ describe('DescentSession: one attempt as the shell plays it', () => {
       dare: false,
     });
     expect(s.cleared(room2, wD2)).toBeNull();
-    expect(s.advance()).toBe(false);
+    expect(s.advance()).toBe('new');
   });
 
   it('map during the dying hold forfeits too (the hero is dying: the run has beats in)', async () => {
@@ -126,7 +139,7 @@ describe('DescentSession: one attempt as the shell plays it', () => {
       dare: false,
     });
     expect(s.phase).toBe('over');
-    expect(s.advance()).toBe(false);
+    expect(s.advance()).toBe('new');
 
     const t = (await session()).s;
     const r = t.play().room.id;
@@ -143,7 +156,7 @@ describe('DescentSession: one attempt as the shell plays it', () => {
     expect(s.phase).toBe('over');
     expect(s.run.cleared).toBe(0);
     expect(store.floorBest(dayD, 1)).toBeNull();
-    expect(s.advance()).toBe(false);
+    expect(s.advance()).toBe('new');
 
     // The game said dead, the replay clears: not counted either.
     const t = (await session()).s;
