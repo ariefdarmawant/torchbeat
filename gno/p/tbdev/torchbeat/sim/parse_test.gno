@@ -52,8 +52,56 @@ func TestParseCRLFAndTrailingNewline(t *testing.T) {
 	}
 }
 
+// boxGrid builds a walled w x h room with the start at (1,1), the exit at (w-2,h-2)
+// and n slimes filling the interior in row-major order.
+func boxGrid(w, h, n int) string {
+	out := ""
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			c := "."
+			switch {
+			case x == 0 || y == 0 || x == w-1 || y == h-1:
+				c = "#"
+			case x == 1 && y == 1:
+				c = "@"
+			case x == w-2 && y == h-2:
+				c = "E"
+			case n > 0:
+				c = "s"
+				n--
+			}
+			out += c
+		}
+		if y < h-1 {
+			out += "\n"
+		}
+	}
+	return out
+}
+
+func zeros(n int) string {
+	s := ""
+	for i := 0; i < n; i++ {
+		s += "0"
+	}
+	return s
+}
+
+func TestParseBoundaries(t *testing.T) {
+	m, why := Parse(boxGrid(7, 7, 16), zeros(16), "EXIT")
+	if why != "" || m.NMons != 16 || m.Mons[15].Kind != KSlime {
+		t.Fatalf("16 monsters: %q %d", why, m.NMons)
+	}
+	m, why = Parse(boxGrid(20, 14, 1), "0", "EXIT")
+	if why != "" || m.W != 20 || m.H != 14 {
+		t.Fatalf("20x14: %q %d %d", why, m.W, m.H)
+	}
+	if m.Tiles[MaxTiles-1] != TWall {
+		t.Fatalf("last tile %c", m.Tiles[MaxTiles-1])
+	}
+}
+
 func TestParseRejects(t *testing.T) {
-	big := "#######\n#@...E#\n#sssss#\n#sssss#\n#sssss#\n#sssss#\n#######"
 	cases := []struct {
 		name, grid, props, obj, want string
 	}{
@@ -61,7 +109,9 @@ func TestParseRejects(t *testing.T) {
 		{"size", "######\n#@..E#\n#.s..#\n#....#\n#....#\n#....#\n######", "0", "EXIT", "size"},
 		{"two starts", "#######\n#@...E#\n#..s..#\n#.....#\n#.....#\n#....@#\n#######", "0", "EXIT", "start"},
 		{"no exit", "#######\n#@....#\n#..s..#\n#.....#\n#.....#\n#.....#\n#######", "0", "EXIT", "exit"},
-		{"17 monsters", big + "", "00000000000000000", "EXIT", "monsters"},
+		{"17 monsters", boxGrid(7, 7, 17), zeros(17), "EXIT", "monsters"},
+		{"21 wide", boxGrid(21, 7, 1), "0", "EXIT", "size"},
+		{"15 high", boxGrid(7, 15, 1), "0", "EXIT", "size"},
 		{"props length", room7, "00", "EXIT", "props"},
 		{"props not hex", room7, "z", "EXIT", "props"},
 		{"unknown glyph", "#######\n#@..x.#\n#..s..#\n#.....#\n#.....#\n#....E#\n#######", "0", "EXIT", "glyph"},

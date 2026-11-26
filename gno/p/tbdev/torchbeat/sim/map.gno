@@ -46,9 +46,9 @@ type Mon struct {
 // Map is a parsed room. Tiles is indexed y*W + x.
 type Map struct {
 	W, H           uint8
-	Tiles          [280]uint8
+	Tiles          [MaxTiles]uint8
 	StartX, StartY int8
-	Mons           [16]Mon
+	Mons           [MaxMonsters]Mon
 	NMons          uint8
 	Obj            uint8
 	HasChest       bool
