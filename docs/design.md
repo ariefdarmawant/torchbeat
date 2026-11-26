@@ -122,15 +122,16 @@ Identity always comes from `cur.Previous()`; no function trusts an address argum
   within 600 blocks. Preimage: `sha256("torchbeat/v1|" + owner + "|" + roomID + "|" + relic + "|" + log + "|" + salt)`,
   salt 32 hex chars. Relic must be owned. Room must be adjacent to a room the player has cleared (the hub counts; hidden
   rooms still count for adjacency). Replays; on success records best, stars, one-time rewards (relic from chest, author
-  renown per unique clearer), the room's top board (by route, first finder keeps the slot), deletes the commit, emits
-  `Clear`.
+  renown per unique clearer), the room's top board (by route, first finder keeps the slot; one slot per owner, so a
+  better run by the same owner replaces theirs and a worse one is ignored), deletes the commit, emits `Clear`.
 - Admin (an `ownable` owner set in `init`, transferable): `SetHidden(cur realm, roomID, hidden bool)` with an event and a
   visible "hidden" list. Nothing else: no minting, no editing rooms or scores.
 
 Read API, for clients through `vm/qeval` and for other realms: `Verify(roomID, log, relic, owner) string` (same replay
 as Reveal), `RoomData`, `Board`, `PlayerData`, `World`, and the composable predicates `HasCleared(addr, roomID) bool`,
-`RoomsCleared(addr) int`, `Renown(addr) int`. Events: `RoomOpened(room, author, cell)`, `Clear(room, player, beats,
-route, first)`. All getters return values or strings, never internal pointers.
+`RoomsCleared(addr) int`, `Renown(addr) int`, `RoomCounts(roomID) (clears, uniques int)`. Events: `RoomOpened(room,
+author, x, y)`, `Clear(room, player, beats, route, first)`, `RoomHidden(room, hidden)`. All getters return values or
+strings, never internal pointers.
 
 Storage: rooms (avl, static data pointer + counters); world (avl cell -> room); players (avl addr -> renown, relics
 bitmask, rooms cleared, stars); progress (avl owner|room -> best beats, damage, stars); boards (top 3 per room with packed
@@ -200,8 +201,9 @@ shooting another; chest: Featherboots. 5. Brute's Gate: shove the brute onto the
 
 Runs are public: the author's proof is in the room's source and every reveal's log is on chain, so anyone can replay a
 known route; the board keeps the first finder of each route, and stars are personal. Commit-reveal only protects a new
-route from being copied out of the mempool. Renown from unique clearers can be farmed with throwaway accounts; named
-accounts are shown separately. Bots can play a deterministic game. The admin can hide a room and nothing else.
+route from being copied out of the mempool. Renown from unique clearers can be farmed with throwaway accounts; players
+with an `r/sys/users` name are shown by that name, everyone else by a shortened address. Bots can play a deterministic
+game. The admin can hide a room and nothing else. The full list is in `docs/threat-model.md`.
 
 ## 15. Risks retired early, and cut order
 

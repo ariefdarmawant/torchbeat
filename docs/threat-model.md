@@ -1,0 +1,157 @@
+# Threat model and honest limits
+
+What Torchbeat's on-chain code promises, what it does not, and what nobody has
+checked yet. Paths are in the source tree's placeholder namespaces
+(`gno.land/p/tbdev/...`, `gno.land/r/tbdev/...`, `gno.land/r/tbother/tavern`);
+`tools/deploy.sh` rewrites them to yours.
+
+## What the chain enforces
+
+**A clear is a replay, not a claim.** The client never sends a result. It sends
+the inputs: one character per beat, at most 240. `Reveal` runs them through the
+same engine the client plays with (`gno.land/p/tbdev/torchbeat/sim`) and records
+a clear only if that replay clears the room
+(`gno/r/tbdev/torchbeat/v1/play.gno`, `Reveal` and `replay`). The client's copy
+of the engine is the same `.gno` source compiled to WebAssembly. Golden vectors
+with per-beat state hashes run under both `gno test` and `go test` (against the
+Go copy the WebAssembly is built from), so the two cannot drift silently; the
+commit-hash vectors also run under `vitest`.
+
+**The caller is always `cur.Previous()`.** No function takes an address argument
+as its caller. `Commit`, `Cancel` and `Reveal` accept user calls only
+(`IsUserCall`), so another realm cannot play on a player's behalf.
+
+**Commit, then reveal.** `Commit` stores a hash of
+`torchbeat/v1|owner|room|relic|log|salt`. `Reveal` must land in a strictly later
+block and within 600 blocks (`revealWindow` in `play.gno`). The owner is part of
+the hash, so a commit copied from the mempool is useless to anyone else.
+
+**Rooms are data, checked once.** A room realm calls `Publish` once. The hub
+checks that the caller is a realm, with no `cur.Sub` subpath, called directly
+by a user, and that the room's namespace belongs to that user
+(`r/sys/names.IsAuthorizedAddressForNamespace`). It then validates the name,
+objective, map glyphs, size, monster settings, a quality floor (par of at least
+12 beats, at least one monster or hazard), a unique canonical map and a free
+cell that touches the world, and replays the author's proof
+(`gno/r/tbdev/torchbeat/v1/publish.gno`). After that the hub holds a copy. No
+code from a room realm runs while anyone plays, so a hostile room cannot burn a
+player's gas or pad their storage. Hostile-realm cases are filetests in
+`gno/r/tbdev/torchbeat/v1/filetests/`.
+
+**Pages cannot be injected.** Everything `Render` prints comes from validated
+fields and goes through `p/nt/markdown/sanitize`
+(`z_inject_filetest.gno`).
+
+**The admin can do almost nothing.** The hub owner (the deployer, set in
+`init`) can hide or show a room (`SetHidden`, which emits `RoomHidden`) and hand
+the role to another address (`TransferAdmin`). There is no minting, no editing
+of rooms, scores or boards, and no way to remove a room.
+
+## What it does not promise
+
+### Runs are public
+
+The author's proof sits in the room realm's source, and every revealed log is on
+chain. Anyone can replay a known route. The board keeps the first finder of each
+route, and stars are personal, so copying a route earns stars but not someone
+else's board slot.
+
+### Commit-reveal only covers the mempool
+
+It stops a new route being copied between broadcast and inclusion, for the
+commit-to-reveal window. Once revealed, a log is public.
+
+### The board compares routes by position only
+
+`RouteHash` hashes the hero's position on every beat, not the inputs
+(`gno/p/tbdev/torchbeat/sim/run.gno`). Once a route is on a room's board, a
+different owner's run with the same positions never enters it, even with less
+damage (`rankRun` in `play.gno`).
+
+### One board slot per owner
+
+The board keeps the top 3 runs (`boardSize`). Each owner holds at most one slot.
+A better run by the same owner replaces theirs; a worse one is ignored.
+
+### Expired commits stay
+
+A commit older than 600 blocks can no longer be revealed (`expired`), but it is
+not deleted. It stays, with its storage deposit, until the player commits again
+(one pending commit per player, so the new one replaces it) or calls `Cancel`.
+A failed reveal also keeps the commit.
+
+### Renown can be farmed
+
+Renown counts unique clearers of the rooms you authored, the author excluded.
+Throwaway accounts can farm it. Players with an `r/sys/users` name are shown by
+that name and everyone else by a shortened address; there is no separate list
+of named accounts.
+
+### Bots can play
+
+The game is fully deterministic, with no randomness and no salt chosen by an
+admin. A program can search for good routes; this repo ships one
+(`wasm/cmd/solve`, a breadth-first solver used to find the launch rooms' proofs).
+
+### The namespace check fails open where `r/sys/names` is off
+
+`IsAuthorizedAddressForNamespace` returns true for everyone while the verifier
+is disabled (`examples/gno.land/r/sys/names/verifier.gno`: `if !isEnabled {
+return true }`). On such a chain, the hub's own namespace check does nothing,
+and only the chain's deploy rules decide who can deploy at a room's path. The
+design notes say Onyx enforces namespaces; check it before relying on it.
+
+### Hiding a room
+
+A hidden room cannot be revealed or verified (`hidden`), and its page says it is
+hidden. It keeps its cell and still counts for adjacency for players who
+cleared it before. `World()` marks it `"hidden": true`. The hub home has no list
+of hidden rooms; the `RoomHidden` events are the record.
+
+### Sessions allow every hub function
+
+The web client's session key is made in the browser, kept in `localStorage`,
+and allowed `vm/exec:<hub>` only, with a 50 GNOT spend limit and a 7-day expiry
+(`web/src/chain/session.ts`). Anyone who can read that browser profile can spend
+up to the limit on hub calls as the player until it expires. The allow path
+covers every hub function, so the hub admin should not sign in to the web client
+with the admin key: a session would carry `SetHidden` and `TransferAdmin`.
+
+### Unpaged reads
+
+`PlayerData` returns every room a player has cleared in one string. The map has
+at most 1,088 rooms (cells within 16 of the hub on both axes, minus the hub), so
+it is bounded, but it has not been measured at that size. `World()` lists every
+room the same way.
+
+### Storage deposits
+
+Every byte a transaction stores locks 100 ugnot (measured on gnodev: 24,128
+bytes cost 2,412,800 ugnot). A clear stores progress, board, player, explorer
+index and commit entries; one clear spent 1,032,400 ugnot from the session in
+`npm run e2e:chain`, mostly deposit. A Forge room locks about 1.3 GNOT at addpkg
+and 2.2 GNOT at `Publish` (12,943 and 22,333 bytes for the largest room built).
+Rooms are never removed, so their deposits are never returned. Trim storage
+before any mainnet launch.
+
+### Gas budgets
+
+The engine is written to a 100M gas budget per replay, which is ours, not the
+chain's. The worst pinned replays are 95.16M (16 monsters, 240 beats) and 98.12M
+(8 gates toggling every beat), leaving 1.9M of headroom
+(`gno/p/tbdev/torchbeat/sim/filetests/`). Queries such as `Verify` and `Render`
+run under the node's query ceiling of 3B gas (`DefaultQueryMaxGas` in
+gno.land's `pkg/sdk/vm/keeper.go`). The worst room page costs 255.6M gas to
+render (`render_gas_test.gno` probes).
+
+## Not verified
+
+- **Onyx.** Nothing has been deployed to Onyx yet. Everything here was run on
+  gnodev v1.8.0-rc.1. In particular, the hub's addpkg used 106.0M gas on gnodev,
+  and the design notes put Onyx's package enable step at about 100M; whether
+  that limit applies to the hub's upload has not been checked.
+- **Adena.** The sign-in and Forge publish flows were built against Adena's
+  source API and tested with a local signer, not with the Adena extension and a
+  real wallet.
+- **Audio.** The sound and music files pass loudness checks; nobody has
+  listened to them in the game yet.

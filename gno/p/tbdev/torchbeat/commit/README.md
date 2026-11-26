@@ -15,6 +15,14 @@ lowercase hex characters. `Hash` does not enforce the salt format, so the
 calling realm must. The JS client computes the same hash; both sides are tested
 against shared vectors.
 
+**Keep every field free of `|`.** The fields are joined with `|` and nothing
+else, so the preimage is only unambiguous while no field contains one:
+`owner="a|b", roomID="c"` and `owner="a", roomID="b|c"` hash the same. `Hash`
+does not check this. The calling realm must validate its inputs before hashing.
+The Torchbeat hub does: the owner is the caller's address, the room ID must be a
+published room (a package path), the log is digits `0`-`8`, the relic is an
+integer and the salt is lowercase hex, so none of them can hold a `|`.
+
 ## Usage
 
 ```go
@@ -38,6 +46,7 @@ func Commit(cur realm, hash string) {
 
 func Reveal(cur realm, roomID string, relic int, log, salt string) {
 	caller := cur.Previous().Address()
+	// Validate roomID, log and salt here first: none of them may contain "|".
 	var e commit.Entry
 	if v := entries.Get(caller.String()); v != nil {
 		e = v.(commit.Entry)
