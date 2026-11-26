@@ -1,0 +1,33 @@
+name: Cellar Door
+realm: gno.land/r/tbdev/torchbeat/rooms/cellar
+cell: 1,0
+chest: 0
+objective: EXIT
+props: 0
+grid:
+##########
+#@.......#
+#######..#
+#....s...#
+#..#######
+#.......E#
+##########
+
+teaches: walking, holding a direction to glide, bump-attacking, the exit.
+
+intended solution: glide east along the top hall, drop down the two-wide stair
+on the right, turn west. The slime crawls toward you along the middle hall;
+when it is one tile away, keep walking into it: the bump kills it (1 HP) and,
+because you moved up to it, it never gets a swing. Glide on west, down the
+left stair, east to the door. No dash needed: the proof is the walking route,
+so a new player who only walks and bumps earns all three stars.
+
+proof: 2222223344444433222222
+beats: 22
+damage: 0
+kills: 1
+
+solver (go run ./cmd/solve from wasm/):
+  -nodash -maxdmg 0      2222223344444433222222    22 beats, 0 damage (the proof)
+  exact BFS with dashes  622227444444722226        18 beats, 0 damage (beats par)
+  idle 3 beats at start  no damage

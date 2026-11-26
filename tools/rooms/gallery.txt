@@ -1,0 +1,39 @@
+name: Archers Gallery
+realm: gno.land/r/tbdev/torchbeat/rooms/gallery
+cell: -1,1
+chest: 1 (Featherboots)
+objective: SLAY
+props: 4c
+grid:
+#####E#####
+#a.......a#
+#.#.#.#.#.#
+#.........#
+#.#.#.#.#.#
+#C...@....#
+###########
+
+teaches: aim lines (an archer that sees you along a row or column turns, aims
+for two beats, then looses an arrow that flies one tile per beat and hits
+monsters too) and baiting.
+
+intended solution: walk up the middle column (no archer sees it) and step
+into the gallery row between the two archers. Both see you and draw. Stand
+there while they aim, then step north onto the sealed door the beat before
+the arrows reach you. The two arrows cross the empty row and each one kills
+the archer on the far side. With every foe dead the door opens under you.
+The proof dashes the last two tiles into the row to arrive early.
+
+chest: Featherboots sit in the bottom-left corner, under the west archer's
+column: grabbing them first means walking its aim line. +3 beats.
+
+proof: 11500000100000
+beats: 14
+damage: 0
+kills: 2 (each archer shot by the other)
+
+solver:
+  exact BFS              11500000100000            14 beats, 0 damage (the proof)
+  -nodash -maxdmg 0      111100000100000           15 beats, 0 damage
+  -chest -maxdmg 0       15133484332621115         17 beats, 0 damage, chest
+  idle 3 beats at start  no damage (the start is out of every line)

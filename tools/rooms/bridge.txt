@@ -1,0 +1,48 @@
+name: The Crumbling Bridge
+realm: gno.land/r/tbdev/torchbeat/rooms/bridge
+cell: 0,-1
+chest: 2 (Ironheart)
+objective: EXIT
+props: 900
+grid:
+#############
+######g######
+#@.%%%%%%%.s#
+#~~~~~~~~~..#
+#~~~~~~~~~..#
+#..%%%%%%%.C#
+#..~~~~~~~~~#
+#..~~~~~~~~~#
+#s.%%%%%%%.E#
+#############
+
+teaches: crumble tiles (each falls into the pit the beat after you leave it,
+taking anything standing on it), the gargoyle (unkillable; every 4 beats it
+breathes a fireball down its column, one row per beat, hitting anything in the
+way) and pressure from chasing slimes.
+
+intended solution: three spans cross the chasm in a zigzag, east, west, east,
+and the gargoyle's column cuts through the middle of each. The chasms between
+spans are two tiles wide, so there is no dashing down past a span. Cross the
+top span; the slime on the right ledge comes out to meet you, bump it. Drop
+down the right ledge, cross the middle span west and bump the second slime,
+which has climbed up the left ledge to meet you. Drop down the left ledge and
+cross the bottom span to the door. At each crossing of the middle column, wait
+off it for a fireball to pass, then go: the next one is four rows behind. The
+span falls away behind you as you go.
+
+chest: Ironheart sits at the end of the right ledge, one step aside from the
+drop. +1 beat.
+
+proof: 22622226333448440483332622226
+beats: 29
+damage: 0
+kills: 2 (both slimes bumped)
+
+solver:
+  -maxdmg 0              22622226333448440483332622226   29 beats, 0 damage (the proof)
+  exact BFS              2262222633348444483332622226    28 beats, 1 damage
+  -chest -maxdmg 0       022262222633348444483332622226  30 beats, 0 damage, chest
+  -nodash -maxdmg 0      00222222222233344444444333222222222  35 beats, 0 damage
+  idle 3 beats at start  no damage
+  exact search: 1.4M states, widest layer 346k (no beam needed)

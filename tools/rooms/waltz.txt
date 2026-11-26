@@ -1,0 +1,43 @@
+name: Spike Waltz
+realm: gno.land/r/tbdev/torchbeat/rooms/waltz
+cell: 0,1
+chest: 0
+objective: EXIT
+props:
+grid:
+#############
+#E^^^^^^^^^^#
+#^^^^^^^^^^^#
+#########^^^#
+#.^.^.^.^.^.#
+#^^##########
+#^^^^^^^^^^^#
+#^^^^^^^^^^@#
+#############
+
+teaches: spike rhythm. Spikes are up when (beat + x + y) % 4 >= 2, so the
+raised band rolls north-west one diagonal per beat. Moving west or north keeps
+you in the trough (beat and x+y change in step); moving east or south, or
+standing still too long, puts you on raised teeth.
+
+intended solution (the proof, walking only, flawless): ride west along the
+bottom band, climb the left gap, then go east along the checkered row, where
+every other tile is plain floor: stepping onto a spike there is safe when you
+arrive on the downbeat, and holding east keeps you on it. At the right end wait
+one breath on the floor tile, climb the right gap and ride west along the top
+band to the door. One wait in 31 beats.
+
+dash shortcut (beats par, for good players): a dash is invulnerable for its
+beat and moves the phase by a different step, so a well-timed dash skips the
+breath and the slow eastward walk. Four dashes on the right beats clear it in
+26 flawless.
+
+proof: 1444444444112222222011144444444
+beats: 31
+damage: 0
+kills: 0
+
+solver:
+  -nodash -maxdmg 0      1444444444112222222011144444444  31 beats, 0 damage (the proof)
+  exact BFS              08144444445222262111844448       26 beats, 0 damage (beats par)
+  idle 3 beats at start  no damage (the start tile is floor)

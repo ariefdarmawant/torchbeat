@@ -1,0 +1,43 @@
+name: The Leap
+realm: gno.land/r/tbdev/torchbeat/rooms/leap
+cell: 1,1
+chest: 0
+objective: EXIT
+props: 0
+grid:
+############
+#########E##
+#########.##
+#########.##
+#########s##
+#########.##
+#########.##
+#@.~......~#
+#..~.....###
+############
+
+teaches: the dash (crossing a pit) and the dash-shove (pushing a monster into
+a pit).
+
+intended solution: one step east, dash over the chasm, walk east along the
+hall. The slime slides down the exit shaft toward you and reaches the bend at
+the foot of the shaft (9,7) just as you arrive beside it; the hole behind it
+at (10,7) is the point. By then the dash has recharged: dash east into the
+slime, which is shoved into the hole and falls, and you stop at the bend.
+Climb the shaft and dash the last two tiles to the exit.
+
+why the shove is the clean route: bumping the slime kills it too, but leaves
+you a tile short of the bend and spends the beat you need; the shove moves you
+onto the bend in the same beat, and the shaft is six tiles, long enough for
+the dash to recharge once more. Bump route: 13 beats. Shove route: 12. With no
+dash the room cannot be cleared at all (the chasm needs one).
+
+proof: 262222611115
+beats: 12
+damage: 0
+kills: 1 (shoved into the hole)
+
+solver:
+  exact BFS              262222611115              12 beats, 0 damage (the proof)
+  -nodash                no clear (the chasm needs a dash)
+  idle 3 beats at start  no damage

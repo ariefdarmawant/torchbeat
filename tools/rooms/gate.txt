@@ -1,0 +1,41 @@
+name: Brutes Gate
+realm: gno.land/r/tbdev/torchbeat/rooms/gate
+cell: -1,0
+chest: 0
+objective: EXIT
+props: 8
+grid:
+###############
+#####E........#
+##_##|#######.#
+#.b.......###.#
+#.........###.#
+#.........###.#
+#....@........#
+###############
+
+teaches: plates and gates (a gate is open while anything stands on a plate),
+the brute (2 HP, its shield blocks hits from the tile it faces, it winds up
+for two beats before striking the tile it was facing) and the dash-shove on a
+heavy monster.
+
+intended solution: the brute lumbers toward you. Step around it so that you
+come at it from below while it stands under the plate alcove: you are at its
+flank, not in front of its shield. Dash into it and it is shoved up into the
+alcove, onto the plate, and the gate rises. It turns and winds up at you, and
+while it winds up it stays on the plate. Walk east out of its reach (its blow
+lands where you stood) and dash up through the open gate to the door.
+
+the long way: the corridor round the right side reaches the door without the
+gate in 17 beats, so killing the brute (flank it twice) never locks the room.
+
+proof: 0054404502225
+beats: 13
+damage: 0
+kills: 0
+
+solver:
+  exact BFS              0054404502225             13 beats, 0 damage (the proof)
+  gate walled up         62222611111844448         17 beats (the long way)
+  -nodash -maxdmg 0      222222221111144444444     21 beats (the long way, walking)
+  idle 3 beats at start  no damage
