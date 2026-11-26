@@ -362,6 +362,12 @@ export interface StoredSession {
    * may hold, so it is remembered until a new play key's tx revokes it.
    */
   status: 'pending' | 'active' | 'dead';
+  /**
+   * A pending key's predecessors, named for revocation in its tx: kept until
+   * the new key is seen on chain, so a renewal lost in the network still
+   * revokes them next time.
+   */
+  replaces?: StoredSession[];
 }
 
 const hexOf = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
@@ -403,7 +409,15 @@ export class SessionStore {
 async function deadRecord(rec: StoredSession): Promise<StoredSession> {
   if (rec.status === 'dead') return rec;
   const w = await Wallet.fromPrivateKey(bytesOfHex(rec.privateKey));
-  return { master: rec.master, address: rec.address, privateKey: '', publicKey: hexOf(await w.getSigner().getPublicKey()), expiresAt: rec.expiresAt, status: 'dead' };
+  return {
+    master: rec.master,
+    address: rec.address,
+    privateKey: '',
+    publicKey: hexOf(await w.getSigner().getPublicKey()),
+    expiresAt: rec.expiresAt,
+    status: 'dead',
+    ...(rec.replaces?.length ? { replaces: rec.replaces } : {}),
+  };
 }
 
 /** A stored key's public key, from the record (dead) or its private key. */
@@ -463,13 +477,27 @@ export async function createSessionWithAdena(
   const terms = sessionTerms(cfg);
   const prev = store.get(master);
   const messages: AdenaMessage[] = [];
-  if (prev && (await rpc.session(master, prev.address).catch(() => null))) {
-    // Revoking a key the chain no longer has would fail the whole tx, so it is named only while the
-    // chain holds it (expired ones stay until revoked). Revoke first: an account at the cap can renew.
-    messages.push(revokeSessionMessage(master, await publicKeyOf(prev)));
+  // The stored key and any a lost renewal left to revoke. Revoking a key the chain no longer has would
+  // fail the whole tx, so each is named only while the chain holds it (expired ones stay until revoked).
+  // Revoke first: an account at the 16-session cap can still renew.
+  const candidates = prev ? [prev, ...(prev.replaces ?? [])] : [];
+  const named: StoredSession[] = [];
+  for (const r of candidates) {
+    if (named.some((x) => x.address === r.address)) continue;
+    if (!(await rpc.session(master, r.address).catch(() => null))) continue;
+    messages.push(revokeSessionMessage(master, await publicKeyOf(r)));
+    const { replaces: _, ...flat } = r;
+    named.push(flat);
   }
   messages.push(createSessionMessage(master, key.publicKey, terms));
-  const rec: StoredSession = { master, address: key.address, privateKey: hexOf(key.privateKey), expiresAt: terms.expiresAt, status: 'pending' };
+  const rec: StoredSession = {
+    master,
+    address: key.address,
+    privateKey: hexOf(key.privateKey),
+    expiresAt: terms.expiresAt,
+    status: 'pending',
+    ...(named.length ? { replaces: named } : {}),
+  };
   store.put(rec);
   try {
     const hash = await adenaContract(adena, messages, 'torchbeat session');
@@ -486,7 +514,8 @@ export async function createSessionWithAdena(
   if (!(await awaitSession(rpc, master, key.address, opts.timeoutMs ?? 15_000, opts.pollMs ?? 1000))) {
     throw new NetError('session not visible on chain yet');
   }
-  store.put({ ...rec, status: 'active' });
+  const { replaces: _done, ...active } = rec; // seen on chain: its predecessors went with it
+  store.put({ ...active, status: 'active' });
   return new KeyHubSigner({ rpc, cfg, master, privateKey: key.privateKey, session: true, allowPaths: terms.allowPaths });
 }
 
@@ -519,7 +548,10 @@ export async function sessionSigner(rpc: Rpc, cfg: ChainConfig, master: string, 
     store.put(await deadRecord(rec));
     return null;
   }
-  if (rec.status === 'pending') store.put({ ...rec, status: 'active' });
+  if (rec.status === 'pending') {
+    const { replaces: _done, ...active } = rec; // seen on chain: the tx that made it revoked its predecessors
+    store.put({ ...active, status: 'active' });
+  }
   return new KeyHubSigner({ rpc, cfg, master, privateKey: bytesOfHex(rec.privateKey), session: true, allowPaths: onChain.allowPaths });
 }
 
@@ -554,14 +586,14 @@ export async function signOut(
   queue?.setSigner(null);
   const rec = store.get(master);
   if (!rec) return 'none';
-  if (rec.status === 'dead') {
-    store.remove(master); // it cannot sign; a later sign-in here would have revoked it
+  if (rec.status === 'dead' && !(await rpc.session(master, rec.address).catch(() => null))) {
+    store.remove(master); // gone from the chain already: nothing to revoke
     return 'none';
   }
   try {
     if (!adena) return 'forgotten';
-    const w = await Wallet.fromPrivateKey(bytesOfHex(rec.privateKey));
-    const hash = await adenaContract(adena, [revokeSessionMessage(master, await w.getSigner().getPublicKey())], 'torchbeat sign-out');
+    // A dead key still counts toward the 16-session cap until revoked: same path, by its public key.
+    const hash = await adenaContract(adena, [revokeSessionMessage(master, await publicKeyOf(rec))], 'torchbeat sign-out');
     const out = await rpc.waitTx(hash, { timeoutMs: opts.timeoutMs ?? 60_000, pollMs: opts.pollMs ?? 1000 });
     return out.error ? 'forgotten' : 'revoked';
   } catch {

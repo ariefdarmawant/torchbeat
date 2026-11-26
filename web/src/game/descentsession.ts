@@ -151,6 +151,7 @@ export class DescentSession {
     } catch (e) {
       return this.unconfirmed((e as Error).message);
     }
+    this.store.noteEnd(run);
     const time = run.reason === 'time';
     return this.show('over', {
       stamp: time ? 'OUT OF TIME' : 'FALLEN',
@@ -170,6 +171,7 @@ export class DescentSession {
     if (!this.live(roomId) || !started) return;
     const n = this.run.floor;
     this.run.forfeit();
+    this.store.noteEnd(this.run);
     this.show('over', {
       stamp: 'FORFEIT',
       tone: 'bad',
@@ -196,6 +198,7 @@ export class DescentSession {
   /** The live game and the replay disagree: the floor is never counted and the attempt ends. */
   private unconfirmed(why: string): DescentCard {
     console.error(`torchbeat: descent floor ${this.run.floor} not counted: ${why}`);
+    this.store.noteEnd(this.run); // the attempt is over: its floors so far are final
     return this.show('over', {
       stamp: 'NOT COUNTED',
       tone: 'bad',

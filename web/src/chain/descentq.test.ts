@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { BUSY, DESCENT_EVENT, DescentSubmitter, NOT_SENT, exclusive, type Exclusive, type SubmitState } from './descentq';
 import type { HubSigner } from './queue';
 import { NetError, SessionError, TxError } from './rpc';
+import { DescentRun, DescentStore } from '../game/descent';
 import { DAY, DESCENT, FakeDescent, ME, WINDOW, clear, floorsRevealed, memStorage, run } from '../test/fakedescent';
 
 function submitter(fake: FakeDescent, o: { storage?: ReturnType<typeof memStorage>; signer?: HubSigner | null; lock?: ReturnType<typeof exclusive>; events?: EventTarget } = {}) {
@@ -478,6 +479,107 @@ describe('DescentSubmitter', () => {
       fake.best = null;
       await s.submitAttempt(run(3, 2));
       expect(await s.submitAttempt(run(2, 3))).toMatchObject({ status: 'not-better', reason: NOT_SENT.betterRun });
+    });
+  });
+
+  describe('fix round 3', () => {
+    /** A's run as tab 1's DescentStore records it, floor by floor, in storage every tab shares. */
+    function storedRun(mem: ReturnType<typeof memStorage>, id: string, floors: number, end = false) {
+      const store = new DescentStore(mem, () => DAY * 86_400_000);
+      const r = new DescentRun(DAY, 1, { floors: 10, maxBeats: 160 }, id);
+      for (let f = 1; f <= floors; f++) {
+        const c = clear(f);
+        r.next(c.log, { cleared: true, beats: c.beats, damage: 0, kills: 0, chest: false, route: 0, failBeat: 0, reason: '' }, { hasChest: false, chestRelic: 0 });
+        store.noteClear(r, f);
+      }
+      if (end) store.noteEnd(r);
+      return store;
+    }
+
+    it("a reload in another tab hands over a run still live in tab 1 as live, so its final run is sent (N1, the reviewer's r2 case)", async () => {
+      const fake = new FakeDescent();
+      const storage = memStorage();
+      const A = submitter(fake, { storage }).s;
+      const B = submitter(fake, { storage }).s;
+      const a = (n: number, e = false) => run(n, 1, DAY, 'tab-a', clear, e);
+      const b = (n: number, e = false) => run(n, 2, DAY, 'tab-b', clear, e);
+      const c = (n: number, e = false) => run(n, 3, DAY, 'tab-c', clear, e);
+      await A.submitAttempt(a(1));
+      await A.submitAttempt(a(2));
+      await B.submitAttempt(b(3));
+      await B.submitAttempt(b(3, true));
+      await A.submitAttempt(a(3));
+      await A.submitAttempt(a(4));
+      // Tab 2 reloads: its hand-over comes from the shared DescentStore, which has not seen A end.
+      const best = storedRun(memStorage(), 'tab-a', 4).bestRun(DAY)!;
+      expect(best.ended).toBe(false);
+      expect(await submitter(fake, { storage }).s.submitAttempt(best)).toMatchObject({ status: 'not-better', reason: NOT_SENT.waiting });
+      await A.submitAttempt(a(5));
+      await B.submitAttempt(c(6)); // C overtakes, then dies
+      await B.submitAttempt(c(6, true));
+      for (let n = 6; n <= 9; n++) expect(await A.submitAttempt(a(n))).toMatchObject({ reason: NOT_SENT.waiting });
+      expect(await A.submitAttempt(a(10, true))).toMatchObject({ status: 'done', onChain: 10 });
+      expect(await fake.dayBest(ME, DAY)).toMatchObject({ floors: 10 });
+    });
+
+    it("a job replaced while its tx is being signed is not broadcast (N2, the reviewer's r2 case)", async () => {
+      const fake = new FakeDescent();
+      const storage = memStorage();
+      const lock = simpleLock();
+      const A = submitter(fake, { storage, lock }).s;
+      const B = submitter(fake, { storage, lock }).s;
+      const today = fake.today.bind(fake);
+      const height = fake.height.bind(fake);
+      let n = 0;
+      let armed = false;
+      let fromB: Promise<SubmitState> | null = null;
+      fake.today = async () => {
+        if (++n === 2) armed = true; // the check right before A's Start
+        return today();
+      };
+      fake.height = async () => {
+        if (armed) {
+          armed = false; // inside send(), after its replaced-job check
+          fromB = B.submitAttempt(run(2, 2, DAY, 'tab-b'));
+          await Promise.resolve();
+        }
+        return height();
+      };
+      await A.submitAttempt(run(1, 1, DAY, 'tab-a'));
+      expect(await fromB!).toMatchObject({ status: 'busy' });
+      await A.idle();
+      await B.idle();
+      expect(fake.story()).toEqual(['Start', 'Commit', 'Reveal:1', 'Commit', 'Reveal:2']);
+      expect(B.state()).toMatchObject({ id: 'tab-b', onChain: 2 });
+    });
+
+    it("a hand-over of the same run with no new floors never re-runs a stopped job (N3, the reviewer's r3 case)", async () => {
+      const fake = new FakeDescent();
+      const { s } = submitter(fake);
+      fake.failSend = (c) => (c.func === 'Reveal' ? new TxError('mismatch', true) : null);
+      expect(await s.submitAttempt(run(2, 1, DAY, 'tab-a', clear, false))).toMatchObject({ status: 'stopped' });
+      expect(await s.submitAttempt(run(2, 1, DAY, 'tab-a', clear, true))).toMatchObject({ status: 'stopped' }); // the death
+      expect(await s.submitAttempt(run(2, 1, DAY, 'tab-a', clear, true))).toMatchObject({ status: 'stopped' }); // the sign-in hand-over
+      expect(fake.calls.filter((c) => c.func === 'Reveal')).toHaveLength(1);
+    });
+
+    it("a run that ends not-better does not overwrite a longer hand-over another tab made meanwhile (after-busy race)", async () => {
+      const fake = new FakeDescent();
+      fake.best = { day: DAY, floors: 2, beats: 23, damage: 0, height: 5 };
+      const storage = memStorage();
+      const lock = simpleLock();
+      const A = submitter(fake, { storage, lock }).s;
+      const B = submitter(fake, { storage, lock }).s;
+      let fromB: Promise<SubmitState> | null = null;
+      const best = fake.dayBest.bind(fake);
+      fake.dayBest = async (o, d) => {
+        fromB ??= B.submitAttempt(run(3, 1, DAY, 'tab-a')); // the same run, a floor further, from a reloaded tab
+        return best(o, d);
+      };
+      expect(await A.submitAttempt(run(2, 1, DAY, 'tab-a'))).toMatchObject({ status: 'submitting', floors: 3 });
+      expect(await fromB!).toMatchObject({ status: 'busy' });
+      await B.idle();
+      expect(B.state()).toMatchObject({ status: 'caught-up', onChain: 3 });
     });
   });
 

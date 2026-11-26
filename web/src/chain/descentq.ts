@@ -171,12 +171,18 @@ interface Job {
 
 /** Statuses a resume() does not retry: only a new local result moves them. */
 const FINAL: SubmitStatus[] = ['stopped', 'old-day', 'not-better', 'done'];
-/** A run that ends like this while an attempt was handed over runs once more, for that attempt. */
-const RERUN: SubmitStatus[] = ['caught-up', 'done', 'not-better', 'paused'];
+/**
+ * A run that ends like this while an attempt was handed over runs once more,
+ * for that attempt ('submitting': the job changed under it, see finish).
+ */
+const RERUN: SubmitStatus[] = ['caught-up', 'done', 'not-better', 'paused', 'submitting'];
 /** Passes one run() may make: the first and two more for hand-overs that arrived during it. */
 const MAX_PASSES = 3;
 /** Realm refusals that mean "read the chain again after a block": a read was behind, or a tx raced ours. */
 const REREAD = new Set(['pending', 'none', 'early', 'expired', 'no attempt', 'done']);
+
+/** The job was replaced (another tab) while a tx for it was being signed: nothing was broadcast. */
+class JobReplaced extends Error {}
 
 class Finish {
   constructor(
@@ -315,6 +321,8 @@ export class DescentSubmitter {
         if (run.ended) job.ended = true;
         this.save(job);
       }
+      // Nothing new to send: a job that has finished for good (stopped, done, ...) is not run again.
+      if (!longer && FINAL.includes(job.status)) return Promise.resolve(this.stateOf(job));
       return this.run();
     }
     const notSent = (reason: string): Promise<SubmitState> =>
@@ -410,6 +418,8 @@ export class DescentSubmitter {
     for (;;) {
       const job = this.load();
       if (!job) return this.stateOf(null);
+      // Only a hand-over that changed the job (new floors, a better run) moves it out of a final status.
+      if (FINAL.includes(job.status)) return this.stateOf(job);
       if (!this.signer) return this.finish(job, 'needs-session', 'no play key');
       if (this.revealed > landed) {
         landed = this.revealed;
@@ -427,6 +437,7 @@ export class DescentSubmitter {
         failures = 0;
       } catch (e) {
         if (e instanceof Finish) return this.finish(job, e.status, e.reason);
+        if (e instanceof JobReplaced) continue; // read the job again: the next step works on its replacement
         if (e instanceof SessionError) return this.finish(job, 'needs-session', e.message);
         if (e instanceof NetError) {
           if (++failures >= MAX_ATTEMPTS) return this.finish(job, 'paused', `network: ${e.message}`);
@@ -553,8 +564,12 @@ export class DescentSubmitter {
     const at = await this.d.chain.height();
     let hash: string;
     try {
-      ({ hash } = await signer.send({ pkg: this.d.pkg, ...call }, (s) => this.update(job, (j) => (j.tx = { hash: s.hash, at }))));
+      ({ hash } = await signer.send({ pkg: this.d.pkg, ...call }, (s) => {
+        // Called before broadcast: if another tab replaced the job meanwhile, throwing here stops it going out.
+        if (!this.update(job, (j) => (j.tx = { hash: s.hash, at }))) throw new JobReplaced();
+      }));
     } catch (e) {
+      if (e instanceof JobReplaced) throw e;
       // Refused before it reached the mempool: nothing to wait for. A plain network error may have reached it.
       if (!(e instanceof NetError) || e instanceof SequenceError) this.update(job, (j) => delete j.tx);
       throw e;
@@ -590,7 +605,11 @@ export class DescentSubmitter {
   }
 
   private finish(job: Job, status: SubmitStatus, reason?: string): SubmitState {
+    const floors = job.clears.length;
     this.update(job, (j) => {
+      // Compare and set: a hand-over with more floors (another tab) since this run decided leaves the job
+      // 'submitting' for the run that hand-over started, instead of a verdict on fewer floors.
+      if (j.clears.length !== floors) return;
       j.status = status;
       if (reason) j.reason = reason;
       else delete j.reason;

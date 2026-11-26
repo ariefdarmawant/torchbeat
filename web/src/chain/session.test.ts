@@ -404,6 +404,24 @@ describe('createSessionWithAdena', () => {
     expect(store.get(MASTER)).toMatchObject({ status: 'active' });
   });
 
+  it('keeps the key it replaces until the new one is seen on chain, so a renewal lost in the network still revokes it next time', async () => {
+    const old = await newSessionKey();
+    const store = new SessionStore(memStorage(), cfg.chainId);
+    const oldRec = { master: MASTER, address: old.address, privateKey: '', publicKey: Buffer.from(old.publicKey).toString('hex'), expiresAt: 1, status: 'dead' as const };
+    store.put(oldRec);
+    const { adena, requests } = fakeAdena({ code: 0, status: 'success', type: 'TRANSACTION_SUCCESS', message: '', data: { hash: 'ab'.repeat(32) } });
+    const { rpc } = fakeNode({ sessions: [{ address: old.address, expires_at: 1 }] });
+    rpc.waitTx = async () => {
+      throw new NetError('tx not included in time');
+    };
+    await expect(createSessionWithAdena(adena, rpc, cfg, MASTER, store, { pollMs: 1, timeoutMs: 1 })).rejects.toBeInstanceOf(NetError);
+    expect(store.get(MASTER)).toMatchObject({ status: 'pending', replaces: [oldRec] });
+    // The renewal never landed; the next one still revokes the old key (the pending key is not on chain: not named).
+    await expect(createSessionWithAdena(adena, rpc, cfg, MASTER, store, { pollMs: 1, timeoutMs: 1 })).rejects.toBeInstanceOf(NetError);
+    expect(requests[1]!.messages.map((m) => m.type)).toEqual(['/auth.m_revoke_session', '/auth.m_create_session']);
+    expect(PubKeySecp256k1.decode(base64ToBytes((requests[1]!.messages[0]!.value as { session_key: { value: string } }).session_key.value)).key).toEqual(old.publicKey);
+  });
+
   it('keeps the old play key when the new one is declined', async () => {
     const old = await newSessionKey();
     const store = new SessionStore(memStorage(), cfg.chainId);
@@ -500,7 +518,19 @@ describe('signOut', () => {
     expect(store.get(MASTER)).toBeNull();
   });
 
-  it('forgets a dead play key at sign-out without asking Adena', async () => {
+  it('revokes a dead play key the chain still holds at sign-out, by its public key (it counts toward the cap)', async () => {
+    const old = await newSessionKey();
+    const store = new SessionStore(memStorage(), cfg.chainId);
+    store.put({ master: MASTER, address: old.address, privateKey: '', publicKey: Buffer.from(old.publicKey).toString('hex'), expiresAt: 1, status: 'dead' });
+    const { adena, requests } = adenaReplying(OK);
+    expect(await signOut(adena, fakeNode({ sessions: [{ address: old.address, expires_at: 1 }] }).rpc, store, MASTER, null, opts)).toBe('revoked');
+    const [msg] = requests[0]!.messages;
+    expect(msg!.type).toBe('/auth.m_revoke_session');
+    expect(PubKeySecp256k1.decode(base64ToBytes((msg!.value as { session_key: { value: string } }).session_key.value)).key).toEqual(old.publicKey);
+    expect(store.get(MASTER)).toBeNull();
+  });
+
+  it('forgets a dead play key the chain no longer has without asking Adena', async () => {
     const old = await newSessionKey();
     const store = new SessionStore(memStorage(), cfg.chainId);
     store.put({ master: MASTER, address: old.address, privateKey: '', publicKey: Buffer.from(old.publicKey).toString('hex'), expiresAt: 1, status: 'dead' });

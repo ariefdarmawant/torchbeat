@@ -220,6 +220,8 @@ export interface StoredRun {
   day: number;
   attempt: number;
   id: string;
+  /** The run has ended (death, out of time, forfeit, all floors): recorded by the tab that played it. */
+  ended: boolean;
   clears: FloorClear[];
 }
 
@@ -227,8 +229,8 @@ interface DayData {
   /** Attempts started. */
   a: number;
   b?: DescentSummary;
-  /** The best attempt's id and floors (b's run), so it can be sent after sign-in. */
-  r?: { id: string; clears: FloorClear[] };
+  /** The best attempt's id and floors (b's run), so it can be sent after sign-in; e once it has ended. */
+  r?: { id: string; clears: FloorClear[]; e?: boolean };
   /** Floor bests by floor number. */
   f: Record<string, FloorBest>;
 }
@@ -256,7 +258,7 @@ function readFloor(v: unknown): FloorBest | undefined {
 
 /** The best attempt's stored floors, if they add up to its summary. */
 function readRun(v: unknown, b: DescentSummary): DayData['r'] {
-  const r = v as { id?: unknown; clears?: unknown } | null;
+  const r = v as { id?: unknown; clears?: unknown; e?: unknown } | null;
   if (!r || typeof r.id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(r.id) || !Array.isArray(r.clears)) return undefined;
   const clears: FloorClear[] = [];
   for (const [i, c] of (r.clears as Partial<FloorClear>[]).entries()) {
@@ -268,7 +270,7 @@ function readRun(v: unknown, b: DescentSummary): DayData['r'] {
   const beats = clears.reduce((t, c) => t + c.beats, 0);
   const damage = clears.reduce((t, c) => t + c.damage, 0);
   if (clears.length !== b.floors || beats !== b.beats || damage !== b.damage) return undefined;
-  return { id: r.id, clears };
+  return { id: r.id, clears, ...(r.e === true ? { e: true } : {}) };
 }
 
 /** Parses the stored JSON, dropping anything malformed (storage is user-editable). */
@@ -346,7 +348,7 @@ export class DescentStore {
   bestRun(day: number): StoredRun | null {
     const d = this.data.days[day];
     if (!d?.b || !d.r) return null;
-    return { day, attempt: d.b.attempt, id: d.r.id, clears: d.r.clears.map((c) => ({ ...c })) };
+    return { day, attempt: d.b.attempt, id: d.r.id, ended: !!d.r.e, clears: d.r.clears.map((c) => ({ ...c })) };
   }
 
   floorBest(day: number, n: number): FloorBest | null {
@@ -364,8 +366,24 @@ export class DescentStore {
     const s = run.summary(at);
     if (!d.b || betterSummary(s, d.b)) {
       d.b = s;
-      d.r = { id: run.id, clears: run.clears.map((c) => ({ ...c })) };
+      d.r = { id: run.id, clears: run.clears.map((c) => ({ ...c })), ...(run.ended ? { e: true } : {}) };
     }
+    this.save(run.day);
+  }
+
+  /**
+   * The run has ended (a death, out of time, a forfeit, a floor the replay
+   * refused): if it is the day's best, mark it final, so another tab that
+   * hands it over after a reload does not take a run still being played as
+   * ended. (Clearing all floors is recorded by noteClear.)
+   */
+  noteEnd(run: DescentRun): void {
+    // Another tab may have written this day since this page loaded; without storage, memory stands.
+    const fresh = load(this.store).days[run.day];
+    if (fresh) this.data.days[run.day] = fresh;
+    const r = this.data.days[run.day]?.r;
+    if (!r || r.id !== run.id || r.e) return;
+    r.e = true;
     this.save(run.day);
   }
 

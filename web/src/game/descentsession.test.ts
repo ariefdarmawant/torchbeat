@@ -58,6 +58,21 @@ describe('DescentSession: one attempt as the shell plays it', () => {
     expect(new Set(asked)).toEqual(new Set([`${dayD}:1`, `${dayD}:2`])); // asked for the live floor only
   });
 
+  it('records the end of the run (a death, a forfeit) in the store, so another tab knows it is final', async () => {
+    const died = await session();
+    died.s.cleared(died.s.play().room.id, wD1);
+    died.s.advance();
+    expect(died.store.bestRun(dayD)?.ended).toBe(false);
+    // 160 waits on floor 2: out of time, or dead, or not confirmed; either way the attempt is over.
+    expect(died.s.died(died.s.play().room.id, '0'.repeat(160))).not.toBeNull();
+    expect(died.store.bestRun(dayD)?.ended).toBe(true);
+    const left = await session();
+    left.s.cleared(left.s.play().room.id, wD1);
+    left.s.advance();
+    left.s.leave(left.s.play().room.id, true);
+    expect(left.store.bestRun(dayD)?.ended).toBe(true);
+  });
+
   it('Enter before the clear lands (the card delay) does nothing: the clear still counts and its card shows', async () => {
     const { s } = await session();
     const room1 = s.play().room.id;

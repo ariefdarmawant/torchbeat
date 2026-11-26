@@ -332,8 +332,21 @@ describe('DescentStore and localBest', () => {
     const r1 = recorded(store, dayD, [[10, 0], [12, 1]], 100);
     recorded(store, dayD, [[9, 0]], 200); // fewer floors: not the best
     const best = new DescentStore(mem).bestRun(dayD)!;
-    expect(best).toEqual({ day: dayD, attempt: r1.attempt, id: r1.id, clears: r1.clears });
+    expect(best).toEqual({ day: dayD, attempt: r1.attempt, id: r1.id, ended: false, clears: r1.clears });
     expect(best.clears.map((c) => c.log)).toEqual(['2'.repeat(10), '2'.repeat(12)]);
+  });
+
+  it('records that the best run has ended, in storage every tab shares', () => {
+    const mem = memStore();
+    const store = new DescentStore(mem);
+    const r = recorded(store, dayD, [[10, 0], [12, 0]], 100);
+    expect(new DescentStore(mem).bestRun(dayD)?.ended).toBe(false); // still being played
+    store.noteEnd(r);
+    expect(new DescentStore(mem).bestRun(dayD)).toMatchObject({ id: r.id, ended: true });
+    // A run that is not the best changes nothing.
+    const other = recorded(store, dayD, [[9, 0]], 200);
+    store.noteEnd(other);
+    expect(new DescentStore(mem).bestRun(dayD)).toMatchObject({ id: r.id, ended: true });
   });
 
   it('keeps only the last 7 days, counted from today', () => {

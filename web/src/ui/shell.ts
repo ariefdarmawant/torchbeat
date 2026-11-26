@@ -808,12 +808,9 @@ export class Shell {
 
   /** After sign-in or a new play key: today's best run played signed out, if it beats the chain best. */
   private handOverDescent(): void {
+    // Ended only if the tab that played it recorded its end: it may still be live in another tab.
     const best = this.descents.bestRun(todayUTC());
-    if (!best) return;
-    // A stored run is over, unless it is the attempt still being played in this tab.
-    const live = this.descent?.run;
-    const ended = !(live && live.id === best.id && !live.ended);
-    void this.account?.handOverLocal({ ...best, ended });
+    if (best) void this.account?.handOverLocal(best);
   }
 
   /** The submitter moved: if it is about the attempt in play, its card line follows. */
@@ -858,6 +855,8 @@ export class Shell {
     if (!s) return;
     this.app.settle();
     s.leave(this.app.room.id, this.app.runStarted);
+    // A forfeit ends the run like a death: its floors so far are final.
+    if (s.run.ended && s.run.cleared > 0) this.sendDescent(s);
     if (s.card) this.descentCard(s.card);
   }
 
