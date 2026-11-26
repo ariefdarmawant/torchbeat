@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   GuestStore,
+  countedRooms,
+  retryLater,
   SKINS,
   claimOrder,
   isUnlocked,
@@ -70,6 +72,21 @@ describe('unlock rule (same as the hub)', () => {
   });
 });
 
+describe('local clears count like the hub would count them', () => {
+  it('a guest clear of a locked room (say, through a dare) opens nothing until a neighbour is cleared', () => {
+    // far (3,0) was cleared through a dare while locked: it must not open east (2,0)'s other side or itself count.
+    expect([...countedRooms(WORLD, new Set(), [id('far')])]).toEqual([]);
+    expect(unlockedRooms(WORLD, countedRooms(WORLD, new Set(), [id('far')])).has(id('east'))).toBe(false);
+    // Once cellar and east are cleared, far is reachable and counts.
+    expect([...countedRooms(WORLD, new Set(), [id('far'), id('east'), id('cellar')])].sort()).toEqual([id('cellar'), id('east'), id('far')].sort());
+  });
+
+  it('chain clears always count, and open the way for guest clears', () => {
+    const counted = countedRooms(WORLD, new Set([id('cellar')]), [id('east')]);
+    expect([...counted].sort()).toEqual([id('cellar'), id('east')].sort());
+  });
+});
+
 describe('guest-claim ordering', () => {
   it('orders by BFS from the hub over the cleared set, so every claim is adjacent when it lands', () => {
     // Stored in the worst order: far first, hub-adjacent last.
@@ -118,6 +135,14 @@ describe('guest-claim ordering', () => {
   it('a relic already owned on chain needs no chest clear', () => {
     const plan = claimOrder([run('cellar', { relic: 2 })], WORLD, { rooms: new Map(), relics: 1 << 2 });
     expect(plan.order).toHaveLength(1);
+  });
+});
+
+describe('which Verify rejections may pass later', () => {
+  it('re-lists only locked and relic, which a later clear or chest can fix', () => {
+    expect(retryLater('locked')).toBe(true);
+    expect(retryLater('relic')).toBe(true);
+    for (const r of ['run:dead', 'run:unfinished', 'unknown', 'hidden', 'log', 'owner']) expect(retryLater(r), r).toBe(false);
   });
 });
 
@@ -194,6 +219,17 @@ describe('GuestStore', () => {
     expect(s.unclaimed(owner)).toEqual([]);
     s.unmarkClaimed(id('leap'), 'z', 0, owner);
     expect(s.unclaimed(owner).map((r) => r.log)).toEqual(['z']);
+  });
+
+  it('keeps a permanent Verify rejection on the run: no longer unclaimed, listed with its reason', () => {
+    const s = new GuestStore(memStorage());
+    s.record(run('cellar', { log: 'bad' }));
+    const owner = 'g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5';
+    s.markRejected(id('cellar'), 'bad', 0, owner, 'run:dead');
+    expect(s.unclaimed(owner)).toEqual([]);
+    expect(s.rejected(owner).map((r) => [r.run.log, r.reason])).toEqual([['bad', 'run:dead']]);
+    // Another account may still claim it.
+    expect(s.unclaimed('g1other').map((r) => r.log)).toEqual(['bad']);
   });
 
   it('works without storage (private mode) and ignores corrupt data', () => {

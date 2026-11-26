@@ -25,6 +25,8 @@ export interface GuestRun {
   at: number;
   /** Accounts this run was handed to the submit queue for. */
   claimed?: string[];
+  /** Per account: a Verify rejection that will not change (the run fails its replay, the room is gone). */
+  rejected?: Record<string, string>;
 }
 
 /** The player's on-chain record (PlayerData). */
@@ -69,6 +71,36 @@ export function isUnlocked(room: { x: number; y: number }, world: readonly World
 export function unlockedRooms(world: readonly WorldRoom[], cleared: ReadonlySet<string>): Set<string> {
   const cells = reachedCells(world, cleared);
   return new Set(world.filter((r) => !r.hidden && touches(cells, r.x, r.y)).map((r) => r.id));
+}
+
+/**
+ * Rooms that count as cleared for unlocking: every room cleared on chain, plus
+ * guest clears whose room the hub would have accepted, that is a room next to
+ * the hub or to another counted room. A guest clear of a locked room (played
+ * through a dare) opens nothing until a path reaches it.
+ */
+export function countedRooms(world: readonly WorldRoom[], chainCleared: ReadonlySet<string>, guestRooms: Iterable<string>): Set<string> {
+  const byId = new Map(world.map((r) => [r.id, r]));
+  const counted = new Set(chainCleared);
+  const cells = reachedCells(world, counted);
+  let pending = [...new Set(guestRooms)].filter((id) => !counted.has(id) && byId.has(id));
+  for (let grew = true; grew; ) {
+    grew = false;
+    pending = pending.filter((id) => {
+      const r = byId.get(id)!;
+      if (r.hidden || !touches(cells, r.x, r.y)) return true;
+      counted.add(id);
+      cells.add(cellKey(r.x, r.y));
+      grew = true;
+      return false;
+    });
+  }
+  return counted;
+}
+
+/** Verify reasons a later clear or chest can fix; anything else (the replay fails, the room is gone or hidden) is final. */
+export function retryLater(reason: string): boolean {
+  return reason === 'locked' || reason === 'relic';
 }
 
 // ----- claiming -----
@@ -262,8 +294,26 @@ export class GuestStore {
     this.write(all);
   }
 
+  /** Records a final Verify rejection for this account: the run is not offered for claiming again. */
+  markRejected(roomID: string, log: string, relic: number, owner: string, reason: string): void {
+    const all = this.read();
+    for (const r of all) {
+      if (r.roomID === roomID && r.log === log && r.relic === relic) {
+        r.rejected = { ...r.rejected, [owner]: reason };
+        if (r.claimed) r.claimed = r.claimed.filter((o) => o !== owner);
+      }
+    }
+    this.write(all);
+  }
+
+  rejected(owner: string): { run: GuestRun; reason: string }[] {
+    return this.runs()
+      .filter((r) => r.rejected?.[owner])
+      .map((r) => ({ run: r, reason: r.rejected![owner]! }));
+  }
+
   unclaimed(owner: string): GuestRun[] {
-    return this.runs().filter((r) => !r.claimed?.includes(owner));
+    return this.runs().filter((r) => !r.claimed?.includes(owner) && !r.rejected?.[owner]);
   }
 
   /** Room IDs cleared in this browser. */

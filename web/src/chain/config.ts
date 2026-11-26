@@ -1,5 +1,5 @@
-// Network presets. VITE_TB_NETWORK picks one (default onyx); VITE_TB_RPC
-// overrides the RPC URL (handy for a gnodev on another port).
+// Network presets. The build variable VITE_TB_NETWORK picks one (default onyx);
+// VITE_TB_RPC overrides the RPC URL (handy for a gnodev on another port).
 
 export type NetworkName = 'local' | 'onyx';
 
@@ -40,12 +40,20 @@ export const NETWORKS: Record<NetworkName, ChainConfig> = {
   },
 };
 
-// Read key by key: passing import.meta.env whole would inline every VITE_ variable into the bundle.
-const BUILD_ENV = { VITE_TB_NETWORK: import.meta.env?.VITE_TB_NETWORK, VITE_TB_RPC: import.meta.env?.VITE_TB_RPC };
+/** What a build chose: the network preset (VITE_TB_NETWORK, default onyx) and an optional RPC override (VITE_TB_RPC). */
+export interface BuildChoice {
+  network?: string;
+  rpc?: string;
+}
 
-export function chainConfig(env: Record<string, string | undefined> = BUILD_ENV): ChainConfig {
-  const name = env.VITE_TB_NETWORK ?? 'onyx';
-  if (name !== 'local' && name !== 'onyx') throw new Error(`VITE_TB_NETWORK must be local or onyx, not ${name}`);
+// Plain property access on import.meta.env, key by key: Vite replaces each with
+// its value. Anything else (passing import.meta.env, or `import.meta.env?.X`)
+// makes Vite inline the whole env object, every VITE_ variable included.
+const BUILD: BuildChoice = { network: import.meta.env.VITE_TB_NETWORK, rpc: import.meta.env.VITE_TB_RPC };
+
+export function chainConfig(b: BuildChoice = BUILD): ChainConfig {
+  const name = b.network ?? 'onyx';
+  if (name !== 'local' && name !== 'onyx') throw new Error(`the network preset must be local or onyx, not ${name}`);
   const base = NETWORKS[name];
-  return env.VITE_TB_RPC ? { ...base, rpcUrl: env.VITE_TB_RPC } : base;
+  return b.rpc ? { ...base, rpcUrl: b.rpc } : base;
 }

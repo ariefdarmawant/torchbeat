@@ -784,6 +784,15 @@ body[data-world] #tray {
   margin-top: 10px;
 }
 
+.signin-card .skipped-head {
+  margin: 12px 0 0;
+  font-size: 14px;
+  font-weight: 400;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  color: var(--dim);
+}
+
 .signin-card .skipped {
   margin: 8px 0 0;
   padding-left: 18px;

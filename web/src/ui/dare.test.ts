@@ -55,9 +55,10 @@ describe('dare links', () => {
     expect(() => formatDare({ roomID: CELLAR, relic: 0, log: '' })).toThrow();
   });
 
-  it('builds a full URL on the page base, dropping any old hash', () => {
-    expect(dareUrl('https://play.example/torchbeat/?x=1#/old', { roomID: CELLAR, relic: 2, log: '11' })).toBe(
-      `https://play.example/torchbeat/?x=1#/dare/${CELLAR}/2/11`,
+  it('builds a full URL from origin and path only, dropping the query and any old hash', () => {
+    expect(dareUrl('https://play.example/torchbeat/?debug&room=leap#/old', { roomID: CELLAR, relic: 2, log: '11' })).toBe(
+      `https://play.example/torchbeat/#/dare/${CELLAR}/2/11`,
     );
+    expect(dareUrl('http://127.0.0.1:4173/', { roomID: CELLAR, relic: 0, log: '1' })).toBe(`http://127.0.0.1:4173/#/dare/${CELLAR}/0/1`);
   });
 });

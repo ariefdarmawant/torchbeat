@@ -3,13 +3,13 @@ import { loadEnv } from 'vite';
 import { defineConfig } from 'vitest/config';
 
 export default defineConfig(({ mode }) => {
+  // All env (process and .env files), read here only: TB_DEV_MNEMONIC has no VITE_
+  // prefix, so it never enters import.meta.env. It reaches the bundle only through
+  // __TB_DEV_MNEMONIC__, and only for the local gnodev preset; for any other network
+  // the constant is "" and the dev-signer chunk is dropped as dead code.
   const env = loadEnv(mode, fileURLToPath(new URL('.', import.meta.url)), '');
-  // The dev key (VITE_DEV_MNEMONIC) is honoured only for the local gnodev preset. For any
-  // other network it is removed before Vite builds import.meta.env, and the
-  // __TB_DEV_MNEMONIC__ constant is "", so the dev-signer chunk is dropped as dead code.
   const local = (env.VITE_TB_NETWORK ?? 'onyx') === 'local';
-  const devMnemonic = local ? (env.VITE_DEV_MNEMONIC ?? '') : '';
-  if (!local) delete process.env.VITE_DEV_MNEMONIC;
+  const devMnemonic = local ? (env.TB_DEV_MNEMONIC ?? '') : '';
   return {
     // Relative asset URLs, so the build works from any path (a gno.land link, a subfolder, a file share).
     base: './',

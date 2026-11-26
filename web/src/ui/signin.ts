@@ -48,7 +48,7 @@ export interface SigninView {
   busy: string | null;
   error: string | null;
   /** Guest clears that can be claimed now, and why others cannot. */
-  claim: { count: number; skipped: string[]; offline: boolean };
+  claim: { count: number; skipped: string[]; offline: boolean; loading: boolean };
 }
 
 export type SigninAction = 'connect' | 'network' | 'recheck' | 'copy' | 'session' | 'wallet' | 'dev' | 'claim' | 'signout' | 'close';
@@ -129,8 +129,9 @@ export function renderSignin(root: HTMLElement, v: SigninView): void {
       if (v.mode) step.append(h('p', { className: 'mode', textContent: MODE_LINE[v.mode] }));
       const c = v.claim;
       if (c.offline) step.append(h('p', { className: 'quiet', textContent: 'Claims need gno.land. Offline for now.' }));
+      else if (c.loading) step.append(h('p', { className: 'quiet', textContent: 'Loading your record...' }));
       else if (c.count > 0) step.append(act('claim', `Claim your ${c.count} ${c.count === 1 ? 'clear' : 'clears'}`, true, busy));
-      if (c.skipped.length) step.append(h('ul', { className: 'skipped' }, ...c.skipped.map((s) => h('li', { textContent: s }))));
+      if (c.skipped.length) step.append(h('h3', { className: 'skipped-head', textContent: 'Skipped' }), h('ul', { className: 'skipped' }, ...c.skipped.map((s) => h('li', { textContent: s }))));
       step.append(h('div', { className: 'row end' }, act('signout', 'Sign out', false, busy)));
       break;
     }

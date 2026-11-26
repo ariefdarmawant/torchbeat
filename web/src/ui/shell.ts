@@ -8,23 +8,21 @@
 
 import type { App } from '../main';
 import { chainConfig } from '../chain/config';
-import { Rpc } from '../chain/rpc';
+import { NetError, Rpc } from '../chain/rpc';
 import { QUEUE_EVENTS } from '../chain/hold';
 import type { Account, AccountDeps } from '../chain/account';
-import { HubReader, OFFLINE_WORLD, loadWorld, roomFromData, roomPageUrl, shortAddr, type LoadedWorld, type PlayerInfo } from '../chain/hub';
+import { HubReader, OFFLINE_WORLD, WorldFeed, roomFromData, roomPageUrl, shortAddr, type LoadedWorld, type PlayerInfo } from '../chain/hub';
 import { ROOMS, type Room } from '../game/rooms';
 import { GhostPath } from '../game/ghost';
 import type { SimApi } from '../game/simbridge';
 import {
-  EMPTY_RECORD,
   GuestStore,
   RELICS,
-  claimOrder,
+  countedRooms,
   ownedRelics,
   skinUnlocked,
   starTotal,
   unlockedRooms,
-  type ChainRecord,
   type GuestRun,
   type SkinId,
   type SkipReason,
@@ -35,6 +33,7 @@ import { WorldScreen, type RoomDetails, type WorldModel } from './world';
 import { Notices, Tray, reasonText } from './toasts';
 import { renderSignin, signinStep, type SigninAction, type SigninView } from './signin';
 import { dareUrl, parseDare, type Dare } from './dare';
+import { SaveDesk, type SaveOutcome } from './saves';
 
 type Store = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
@@ -57,9 +56,15 @@ function storage(): Store {
   }
 }
 
+class TimeoutError extends Error {
+  override name = 'TimeoutError';
+}
+
 function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
   let t: ReturnType<typeof setTimeout> | undefined;
-  return Promise.race([p, new Promise<never>((_, rej) => (t = setTimeout(() => rej(new Error('timeout')), ms)))]).finally(() => clearTimeout(t));
+  return Promise.race([p, new Promise<never>((_, rej) => (t = setTimeout(() => rej(new TimeoutError(`no answer in ${ms} ms`)), ms)))]).finally(() =>
+    clearTimeout(t),
+  );
 }
 
 const SKIP_TEXT: Record<SkipReason, string> = {
@@ -91,8 +96,12 @@ export class Shell {
   private readonly tray: Tray;
 
   private loaded: LoadedWorld = { source: 'offline', rooms: OFFLINE_WORLD };
+  private feed: WorldFeed | null = null;
+  private readonly desk = new SaveDesk(this.guest, () => this.loaded.rooms);
+  private playerTimer = 0;
   private worldReady: Promise<void> = Promise.resolve();
   private readonly grids = new Map<string, string>(ROOMS.map((r) => [r.id, r.grid]));
+  /** The signed-in account's last loaded PlayerData (SaveDesk holds the record used for planning). */
   private player: PlayerInfo | null = null;
   private account: Account | null = null;
   private accountMod: Promise<typeof import('../chain/account')> | null = null;
@@ -180,6 +189,11 @@ export class Shell {
     addEventListener('keydown', (e) => {
       if (this.si.open && e.code === 'Escape') this.closeSignin();
     });
+    // Back online: try the chain world now, and the account's record if it has not loaded.
+    addEventListener('online', () => {
+      this.feed?.retryNow();
+      if (this.account && !this.desk.ready) void this.refreshPlayer().then(() => this.account?.drain());
+    });
     addEventListener('hashchange', () => {
       const d = parseDare(location.hash);
       if (d) void this.openDare(d);
@@ -199,15 +213,28 @@ export class Shell {
 
   // ----- data -----
 
+  /** The world from the chain within 4 s, else the launch rooms; the feed upgrades to the chain world whenever it answers. */
   private async loadWorld(): Promise<void> {
-    this.loaded = await loadWorld(this.hub, { timeoutMs: 4000 });
-    document.body.dataset.world_source = this.loaded.source;
+    this.feed = new WorldFeed(this.hub, (w) => this.worldOnline(w));
+    this.applyWorld(await this.feed.start());
+  }
+
+  private applyWorld(w: LoadedWorld): void {
+    this.loaded = w;
+    document.body.dataset.world_source = w.source;
     const banner = $('#banner');
-    banner.hidden = this.loaded.source !== 'offline';
+    banner.hidden = w.source !== 'offline';
     banner.textContent = 'Offline. Playing the launch rooms.';
-    if (this.loaded.source === 'offline') console.warn('torchbeat: world offline:', this.loaded.error);
+    if (w.source === 'offline') console.warn('torchbeat: world offline:', w.error);
     else void this.prefetchGrids();
     this.refreshWorldView();
+  }
+
+  /** Offline to online: the chain world, then the account's record, then the save queue. */
+  private worldOnline(w: LoadedWorld): void {
+    this.applyWorld(w);
+    this.notices.show('Connected to gno.land.', 'ok', 2500);
+    void this.refreshPlayer().then(() => this.account?.drain());
   }
 
   /** Room plans for the map: RoomData for every room not embedded, four at a time. */
@@ -227,55 +254,59 @@ export class Shell {
     this.refreshWorldView();
   }
 
+  /**
+   * Loads the account's PlayerData. Saves and claims are planned only after
+   * it arrives (SaveDesk); until then they wait. A failure retries in 10 s.
+   */
   private async refreshPlayer(): Promise<void> {
     const a = this.account;
-    if (!a || this.loaded.source === 'offline') return;
+    clearTimeout(this.playerTimer);
+    if (!a) return;
+    if (this.loaded.source === 'offline') return; // the world feed calls back when the chain answers
     try {
-      this.player = await this.hub.playerData(a.master);
+      const info = await this.hub.playerData(a.master);
+      if (this.account !== a) return;
+      this.player = info;
+      for (const { run, outcome } of this.desk.setRecord(a.master, info)) this.reportSave(run, outcome);
       this.accountName = await this.hub.displayName(a.master);
     } catch (e) {
       console.warn('torchbeat: PlayerData', e);
+      if (this.account === a) this.playerTimer = window.setTimeout(() => void this.refreshPlayer(), 10_000);
     }
     this.app.setSkin(this.skinFor());
     this.updateChips();
     this.refreshWorldView();
   }
 
-  private record(): ChainRecord {
-    if (!this.player || !this.account) return EMPTY_RECORD;
-    return { rooms: new Map(this.player.rooms.map((r) => [r.id, { best: r.best, damage: r.damage, stars: r.stars }])), relics: this.player.relics };
+  /** Switches the account the shell saves for (or none). */
+  private useAccount(a: Account | null): void {
+    this.account = a;
+    this.player = null;
+    this.accountName = null;
+    this.desk.setAccount(a);
   }
 
-  /** The chain record plus whatever this account has queued: what the hub will hold once the queue drains. */
-  private recordWithQueued(): ChainRecord {
-    const base = this.record();
-    const rec: ChainRecord = { rooms: new Map(base.rooms), relics: base.relics };
-    const owner = this.account?.master;
-    if (!owner) return rec;
-    const merge = (id: string, best: number, damage: number, stars: number, gained: number) => {
-      const cur = rec.rooms.get(id);
-      const better = !cur || best < cur.best || (best === cur.best && damage < cur.damage);
-      rec.rooms.set(id, { best: better ? best : cur.best, damage: better ? damage : cur.damage, stars: (cur?.stars ?? 0) | stars });
-      if (gained) rec.relics |= 1 << gained;
-    };
-    for (const r of this.guest.runs()) if (r.claimed?.includes(owner)) merge(r.roomID, r.beats, r.damage, r.stars, r.gained);
-    for (const i of this.account!.items()) if (i.state !== 'failed') merge(i.roomID, i.beats ?? i.log.length, i.damage ?? 0, 1, 0);
-    return rec;
+  /** Rooms that count as cleared: chain clears, plus guest clears the hub would accept (reachable ones). */
+  private counted(): Set<string> {
+    const chain = new Set(this.desk.chainRecord().rooms.keys());
+    return countedRooms(this.loaded.rooms, chain, this.guest.runs().map((r) => r.roomID));
   }
 
   private clearedBits(): Map<string, number> {
+    const counted = this.counted();
     const m = new Map<string, number>();
-    for (const [id, r] of this.record().rooms) m.set(id, r.stars);
-    for (const r of this.guest.runs()) m.set(r.roomID, (m.get(r.roomID) ?? 0) | r.stars);
+    for (const [id, r] of this.desk.chainRecord().rooms) m.set(id, r.stars);
+    for (const r of this.guest.runs()) if (counted.has(r.roomID)) m.set(r.roomID, (m.get(r.roomID) ?? 0) | r.stars);
     return m;
   }
 
   private stars(): number {
-    return starTotal(this.guest.runs(), this.record());
+    const counted = this.counted();
+    return starTotal(this.guest.runs().filter((r) => counted.has(r.roomID)), this.desk.chainRecord());
   }
 
   private owned(): number[] {
-    return ownedRelics((this.player && this.account ? this.player.relics : 0) | this.guest.relics());
+    return ownedRelics(this.desk.chainRecord().relics | this.guest.relics());
   }
 
   private relicFor(): number {
@@ -305,7 +336,7 @@ export class Shell {
       rooms: this.loaded.rooms,
       offline: this.loaded.source === 'offline',
       cleared,
-      unlocked: unlockedRooms(this.loaded.rooms, new Set(cleared.keys())),
+      unlocked: unlockedRooms(this.loaded.rooms, this.counted()),
       grids: this.grids,
       stars: this.stars(),
     };
@@ -359,8 +390,8 @@ export class Shell {
         () => undefined,
       );
     } else {
-      // Try the chain again: it may be back.
-      void this.loadWorld();
+      // The chain may be back: try now instead of waiting for the next retry.
+      this.feed?.retryNow();
     }
   }
 
@@ -434,8 +465,14 @@ export class Shell {
       const v = await withTimeout(this.hub.verify(d.roomID, d.log, d.relic, ''), DARE_TIMEOUT_MS);
       if (v.ok) ok = { beats: v.beats };
       else why = v.reason;
-    } catch {
-      // gno.land unreachable: the same engine checks it here.
+    } catch (e) {
+      // Only when gno.land cannot be reached does the same engine check it here; a chain error is shown as is.
+      if (!(e instanceof NetError || e instanceof TimeoutError)) {
+        this.notices.show(`Could not check this dare on gno.land: ${(e as Error).message}. Playing the room normally.`, 'bad', 8000);
+        this.app.play(room, this.relicFor(), null);
+        document.body.dataset.dare = 'unchecked';
+        return;
+      }
       local = true;
       const r = JSON.parse(this.sim.tbRun(room.grid, room.props, room.objective, d.relic, d.log)) as { cleared: boolean; beats: number; reason: string };
       if (r.cleared) ok = { beats: r.beats };
@@ -490,7 +527,7 @@ export class Shell {
     this.lastClear = run;
     this.guest.record(run);
     document.querySelector<HTMLButtonElement>('#clear [data-act="dare"]')!.textContent = 'Copy dare link';
-    this.saveNote = this.account?.canSign ? this.saveRun(run) : null;
+    if (this.account?.canSign) this.reportSave(run, this.desk.save(run));
     this.renderSaveNote();
     this.app.setSkin(this.skinFor());
     this.refreshWorldView();
@@ -510,7 +547,9 @@ export class Shell {
       const claimed = this.guest.runs().some((r) => same(r) && r.claimed?.includes(acct.master));
       if (item?.state === 'verified') note.textContent = 'Verified on gno.land.';
       else if (item?.state === 'failed') note.textContent = `Not saved: ${reasonText(item.reason)}`;
-      else note.textContent = claimed || item ? 'In the save tray.' : (this.saveNote ?? 'Claim it from your account.');
+      else if (claimed || item) note.textContent = 'In the save tray.';
+      else if (!this.desk.ready) note.textContent = 'Loading your record...';
+      else note.textContent = this.saveNote ?? 'Claim it from your account.';
       return;
     }
     if (note.querySelector('[data-act="save"]')) return;
@@ -519,41 +558,26 @@ export class Shell {
     note.replaceChildren(save);
   }
 
-  /** Queues one run for the signed-in account if it is claimable now; returns the line for the clear card. */
-  private saveRun(run: GuestRun): string {
-    const acct = this.account!;
-    const plan = claimOrder([run], this.loaded.rooms, this.recordWithQueued());
-    if (plan.order.length === 0) {
-      const why = plan.skipped[0]!.reason;
-      if (why === 'done') return 'Your gno.land record already has this run or better.';
-      return `Not saved: ${SKIP_TEXT[why]}.${why === 'unreachable' || why === 'relic' ? ' Claim your earlier clears first.' : ''}`;
-    }
-    try {
-      acct.add({ roomID: run.roomID, log: run.log, relic: run.relic });
-      this.guest.markClaimed(run.roomID, run.log, run.relic, acct.master);
-      this.renderTray();
-      return 'Saving to gno.land.';
-    } catch (e) {
-      return `Not saved: ${(e as Error).message}`;
-    }
-  }
-
-  private claimPlan() {
-    const acct = this.account;
-    if (!acct) return null;
-    return claimOrder(this.guest.unclaimed(acct.master), this.loaded.rooms, this.recordWithQueued());
+  /** What happened to a run handed to the save desk, for the clear card. */
+  private reportSave(run: GuestRun, o: SaveOutcome): void {
+    if (o.kind === 'queued') this.renderTray();
+    if (this.lastClear !== run) return;
+    if (o.kind === 'skipped') {
+      const why = o.reason;
+      this.saveNote =
+        why === 'done'
+          ? 'Your gno.land record already has this run or better.'
+          : `Not saved: ${SKIP_TEXT[why]}.${why === 'unreachable' || why === 'relic' ? ' Claim your earlier clears first.' : ''}`;
+    } else if (o.kind === 'error') this.saveNote = `Not saved: ${o.message}`;
+    else this.saveNote = null;
+    this.renderSaveNote();
   }
 
   private claimAll(): void {
-    const acct = this.account;
-    const plan = this.claimPlan();
-    if (!acct?.canSign || !plan) return;
-    for (const r of plan.order) {
-      acct.add({ roomID: r.roomID, log: r.log, relic: r.relic });
-      this.guest.markClaimed(r.roomID, r.log, r.relic, acct.master);
-    }
-    for (const s of plan.skipped) if (s.reason === 'done') this.guest.markClaimed(s.run.roomID, s.run.log, s.run.relic, acct.master);
-    this.notices.show(`Claiming ${plan.order.length} ${plan.order.length === 1 ? 'clear' : 'clears'}. Watch the tray.`, 'ok');
+    if (!this.account?.canSign) return;
+    const n = this.desk.claimAll();
+    if (n === null) return this.notices.show('Loading your record first. Try again in a moment.', 'info');
+    this.notices.show(`Claiming ${n} ${n === 1 ? 'clear' : 'clears'}. Watch the tray.`, 'ok');
     this.renderTray();
     this.updateChips();
   }
@@ -572,9 +596,8 @@ export class Shell {
         () => undefined,
       );
     } else if (type === QUEUE_EVENTS.failed && d.id && acct) {
-      // A refused claim goes back to the guest list so it can be claimed again later.
-      const item = acct.items().find((i) => i.id === d.id);
-      if (item?.state === 'failed') this.guest.unmarkClaimed(item.roomID, item.log, item.relic, acct.master);
+      // Locked or relic: back on the claim list for later. Anything else: kept on the run, listed as skipped.
+      this.desk.onFailed(d.id);
     } else if (type === QUEUE_EVENTS.needsSignin) {
       this.needsSignin = true;
       this.notices.show('Sign in again to keep saving. Your runs wait in the tray.', 'bad', 6000);
@@ -604,7 +627,7 @@ export class Shell {
     if (!this.store.getItem(`torchbeat/account/v1/${this.cfg.chainId}`)) return;
     try {
       const mod = await this.chain();
-      this.account = await mod.Account.restore(this.deps());
+      this.useAccount(await mod.Account.restore(this.deps()));
     } catch (e) {
       console.warn('torchbeat: could not resume the account', e);
       return;
@@ -628,7 +651,7 @@ export class Shell {
     } else {
       chip.append('Guest. ', Object.assign(document.createElement('u'), { textContent: 'Sign in' }));
     }
-    const plan = a?.canSign ? this.claimPlan() : null;
+    const plan = a?.canSign ? this.desk.plan() : null;
     const n = plan?.order.length ?? 0;
     if (a?.canSign) {
       save.hidden = n === 0;
@@ -685,7 +708,11 @@ export class Shell {
           { hasAdena: 'adena' in window, address: a?.master ?? null, chainId: this.si.walletChain, balance: this.si.balance, session: false },
           this.cfg.chainId,
         );
-    const plan = signed ? this.claimPlan() : null;
+    const plan = signed ? this.desk.plan() : null;
+    const skipped = [
+      ...(plan?.skipped ?? []).filter((s) => s.reason !== 'done').map((s) => `${this.nameOf(s.run.roomID)}: ${SKIP_TEXT[s.reason]}.`),
+      ...(signed ? this.desk.rejected() : []).map((r) => `${this.nameOf(r.run.roomID)}: ${reasonText(r.reason)}`),
+    ];
     const view: SigninView = {
       step,
       dev: !!__TB_DEV_MNEMONIC__,
@@ -699,8 +726,9 @@ export class Shell {
       error: this.si.error,
       claim: {
         count: plan?.order.length ?? 0,
-        skipped: (plan?.skipped ?? []).filter((s) => s.reason !== 'done').map((s) => `${this.nameOf(s.run.roomID)}: ${SKIP_TEXT[s.reason]}.`),
+        skipped,
         offline: this.loaded.source === 'offline',
+        loading: signed && plan === null && this.loaded.source !== 'offline',
       },
     };
     renderSignin($('#signin'), view);
@@ -709,8 +737,12 @@ export class Shell {
   private async signinAction(act: SigninAction): Promise<void> {
     if (act === 'close') return this.closeSignin();
     if (act === 'copy') {
-      await navigator.clipboard?.writeText(this.account?.master ?? '').catch(() => undefined);
-      this.notices.show('Address copied.', 'ok', 2000);
+      try {
+        await navigator.clipboard.writeText(this.account?.master ?? '');
+        this.notices.show('Address copied.', 'ok', 2000);
+      } catch {
+        this.notices.show('Could not copy. Select the address and copy it by hand.', 'bad', 4000);
+      }
       return;
     }
     const busy: Partial<Record<SigninAction, string>> = {
@@ -726,7 +758,7 @@ export class Shell {
       const mod = await this.chain();
       switch (act) {
         case 'connect':
-          this.account = await mod.Account.connect(this.deps());
+          this.useAccount(await mod.Account.connect(this.deps()));
           break;
         case 'network':
           await this.account!.switchNetwork();
@@ -740,7 +772,7 @@ export class Shell {
         case 'dev':
           if (__TB_DEV_MNEMONIC__) {
             const { devSigner } = await import('../chain/devsigner');
-            this.account = mod.Account.withSigner(this.deps(), await devSigner(this.rpc, this.cfg, __TB_DEV_MNEMONIC__));
+            this.useAccount(mod.Account.withSigner(this.deps(), await devSigner(this.rpc, this.cfg, __TB_DEV_MNEMONIC__)));
           }
           break;
         case 'claim':
@@ -748,9 +780,7 @@ export class Shell {
           break;
         case 'signout':
           this.account?.signOut();
-          this.account = null;
-          this.player = null;
-          this.accountName = null;
+          this.useAccount(null);
           this.si.walletChain = null;
           this.si.balance = null;
           this.tray.render([], null);

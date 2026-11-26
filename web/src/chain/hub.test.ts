@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { HubReader, OFFLINE_WORLD, loadWorld, roomFromData, roomPageUrl, shortAddr, type HubQuery } from './hub';
+import { HubReader, OFFLINE_WORLD, WorldFeed, loadWorld, roomFromData, roomPageUrl, shortAddr, type HubQuery, type LoadedWorld } from './hub';
+import { NetError, TxError } from './rpc';
 import { NETWORKS } from './config';
 import { ROOMS } from '../game/rooms';
 
@@ -67,6 +68,75 @@ describe('offline fallback', () => {
   });
 });
 
+describe('WorldFeed: offline is never sticky', () => {
+  it('upgrades to the chain world when a slow first answer lands after the 4 s fallback', async () => {
+    vi.useFakeTimers();
+    try {
+      let answer!: (s: string) => void;
+      const q: HubQuery = { qevalString: () => new Promise((r) => (answer = r)) };
+      const seen: LoadedWorld[] = [];
+      const feed = new WorldFeed(new HubReader(q, cfg), (w) => seen.push(w));
+      const first = feed.start();
+      await vi.advanceTimersByTimeAsync(4000);
+      expect((await first).source).toBe('offline');
+      answer(WORLD_JSON);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(seen.map((w) => w.source)).toEqual(['chain']);
+      expect(seen[0]!.rooms).toHaveLength(2);
+      feed.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('retries a failed world after 5, 10, 20, 40 s, then every 60 s, and stops once it answers', async () => {
+    vi.useFakeTimers();
+    try {
+      const calls: number[] = [];
+      let up = false;
+      const q: HubQuery = {
+        qevalString: async () => {
+          calls.push(Date.now());
+          if (!up) throw new NetError('down');
+          return WORLD_JSON;
+        },
+      };
+      const seen: LoadedWorld[] = [];
+      const t0 = Date.now();
+      const feed = new WorldFeed(new HubReader(q, cfg), (w) => seen.push(w));
+      expect((await feed.start()).source).toBe('offline');
+      await vi.advanceTimersByTimeAsync(5000 + 10000 + 20000 + 40000 + 60000 + 60000);
+      expect(calls.map((c) => Math.round((c - t0) / 1000))).toEqual([0, 5, 15, 35, 75, 135, 195]);
+      up = true;
+      await vi.advanceTimersByTimeAsync(60000);
+      expect(seen.map((w) => w.source)).toEqual(['chain']);
+      await vi.advanceTimersByTimeAsync(600000);
+      expect(calls).toHaveLength(8);
+      feed.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('retries at once when the browser comes back online', async () => {
+    vi.useFakeTimers();
+    try {
+      let up = false;
+      const q: HubQuery = { qevalString: async () => (up ? WORLD_JSON : Promise.reject(new NetError('down'))) };
+      const seen: LoadedWorld[] = [];
+      const feed = new WorldFeed(new HubReader(q, cfg), (w) => seen.push(w));
+      await feed.start();
+      up = true;
+      feed.retryNow();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(seen.map((w) => w.source)).toEqual(['chain']);
+      feed.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('HubReader', () => {
   it('caches reads per session and drops them on invalidate', async () => {
     const q = fakeQuery({ [`Board("${CELLAR.id}")`]: '[]', 'World()': WORLD_JSON });
@@ -113,6 +183,20 @@ describe('HubReader', () => {
     expect(await hub.displayName(named)).toBe('@erin_b');
     expect(await hub.displayName(plain)).toBe(shortAddr(plain));
     expect(shortAddr(plain)).toBe('g1aaaa…aaaa');
+  });
+
+  it('does not keep the short-address fallback after a network failure: the name is asked again', async () => {
+    const addr = 'g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5';
+    let down = true;
+    const q: HubQuery = { qevalString: async () => (down ? Promise.reject(new NetError('fetch failed')) : 'erin_b') };
+    const hub = new HubReader(q, cfg);
+    expect(await hub.displayName(addr)).toBe(shortAddr(addr));
+    down = false;
+    expect(await hub.displayName(addr)).toBe('@erin_b');
+    // A chain answer (no such user) is final for the session.
+    const q2: HubQuery = { qevalString: async () => Promise.reject(new TxError('nil pointer', true)) };
+    const hub2 = new HubReader(q2, cfg);
+    expect(await hub2.displayName(addr)).toBe(shortAddr(addr));
   });
 });
 

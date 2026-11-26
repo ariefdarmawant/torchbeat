@@ -1,5 +1,5 @@
 // World smoke against a throwaway gnodev: publishes the six launch rooms, builds
-// the client for the `local` preset with a fresh dev key (VITE_DEV_MNEMONIC, a
+// the client for the `local` preset with a fresh dev key (TB_DEV_MNEMONIC, a
 // key generated here and premined only on this node), and drives system Chrome:
 //
 //   1. the World screen lists the 6 rooms from the chain (Leap and Gallery locked)
@@ -10,7 +10,8 @@
 //   5. a copied dare link round-trips: Verify passes, the race header shows;
 //      a tampered dare is rejected and the room plays normally
 //   6. with the RPC blocked, the launch rooms play offline with the banner
-//   7. an onyx build (with VITE_DEV_MNEMONIC set anyway) carries no dev signer
+//   7. an onyx build, with marker mnemonics planted in web/.env.local (and the
+//      environment), carries no dev signer, no marker and no inlined env object
 //
 // Screenshots go to scripts/out/world-*.png. Needs gnodev and gnokey
 // (GNOROOT and PATH default to ~/.gno like tools/e2e.sh) and Chrome.
@@ -18,7 +19,7 @@
 //   node scripts/smoke-world.mjs
 
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -164,12 +165,25 @@ async function main() {
     const localDir = join(tmp, 'dist-local');
     run(vite, ['build', '--outDir', localDir, '--emptyOutDir', '--logLevel', 'warn'], {
       cwd: ROOT,
-      env: { ...ENV, VITE_TB_NETWORK: 'local', VITE_TB_RPC: `http://${rpc}`, VITE_DEV_MNEMONIC: mnemonic },
+      env: { ...ENV, VITE_TB_NETWORK: 'local', VITE_TB_RPC: `http://${rpc}`, TB_DEV_MNEMONIC: mnemonic },
     });
-    // The onyx build gets a marker mnemonic on purpose: none of it may ship.
+    // The onyx build gets marker mnemonics on purpose, in a planted .env.local (as a
+    // developer's file would hold them) and in the environment: none of it may ship.
     const marker = 'zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo wrong';
     const onyxDir = join(tmp, 'dist-onyx');
-    run(vite, ['build', '--outDir', onyxDir, '--emptyOutDir', '--logLevel', 'warn'], { cwd: ROOT, env: { ...ENV, VITE_TB_NETWORK: 'onyx', VITE_DEV_MNEMONIC: marker } });
+    const envLocal = ROOT + '.env.local';
+    const backup = existsSync(envLocal) ? `${envLocal}.smoke-backup` : null;
+    if (backup) renameSync(envLocal, backup);
+    try {
+      writeFileSync(envLocal, `TB_DEV_MNEMONIC=${marker}\nVITE_DEV_MNEMONIC=${marker}\n`);
+      run(vite, ['build', '--outDir', onyxDir, '--emptyOutDir', '--logLevel', 'warn'], {
+        cwd: ROOT,
+        env: { ...ENV, VITE_TB_NETWORK: 'onyx', TB_DEV_MNEMONIC: marker },
+      });
+    } finally {
+      rmSync(envLocal, { force: true });
+      if (backup) renameSync(backup, envLocal);
+    }
     bundleCheck(onyxDir, localDir, marker, mnemonic);
 
     // --- browser -----------------------------------------------------------------
@@ -314,8 +328,9 @@ async function main() {
 
     // 6. Offline: the RPC is unreachable, the launch rooms still play.
     expectNetErrors = true;
+    let blockRpc = true;
     await page.setRequestInterception(true);
-    page.on('request', (r) => (r.url().includes(rpc) ? r.abort() : r.continue()));
+    page.on('request', (r) => (blockRpc && r.url().includes(rpc) ? r.abort() : r.continue()));
     await page.goto(`${base}?debug`, { waitUntil: 'load' });
     await page.waitForFunction(() => document.body.dataset.world_source, { timeout: 8000 });
     const off = await page.evaluate(() => [document.body.dataset.world_source, document.querySelector('#banner').hidden, document.querySelector('#banner').textContent]);
@@ -327,6 +342,16 @@ async function main() {
     await page.waitForSelector('#world:not([hidden])', { timeout: 3000 });
     await sleep(300);
     await page.screenshot({ path: OUT + 'world-offline.png' });
+    // The chain comes back: the page upgrades by itself on its next retry (5 s), no reload.
+    await page.keyboard.press('Escape');
+    blockRpc = false;
+    const back = Date.now();
+    const upgraded = await page
+      .waitForFunction(() => document.body.dataset.world_source === 'chain' && document.querySelector('#banner').hidden, { timeout: 15_000 })
+      .then(() => true)
+      .catch(() => false);
+    const rooms = await page.evaluate(() => window.tbShell.loaded.rooms.length);
+    check(upgraded && rooms === 6, `back online: upgraded to the chain world in ${((Date.now() - back) / 1000).toFixed(1)} s without a reload (${rooms} rooms)`);
     expectNetErrors = false;
 
     check(errors.length === 0, `no console errors${errors.length ? `:\n  ${errors.join('\n  ')}` : ''}`);
@@ -354,8 +379,10 @@ function bundleCheck(onyxDir, localDir, marker, mnemonic) {
   const SIGNER = 'the dev key is for the local network only';
   check(!onyx.files.some((f) => f.startsWith('devsigner')), `onyx build has no devsigner chunk (${onyx.files.join(', ')})`);
   check(!onyx.text.includes(SIGNER), 'onyx build has no dev-signer code');
-  check(!onyx.text.includes(marker) && !onyx.text.includes('zoo zoo'), 'onyx build has no trace of VITE_DEV_MNEMONIC (set to a marker for this build)');
-  check(onyx.text.includes('onyx-1') && !onyx.text.includes('VITE_DEV_MNEMONIC'), 'onyx build targets onyx-1');
+  check(!onyx.text.includes(marker) && !onyx.text.includes('zoo zoo'), 'onyx build has no trace of the marker mnemonic planted in web/.env.local and the env');
+  const envNames = onyx.text.match(/\b(?:VITE|TB)_[A-Z_]+/g) ?? [];
+  check(envNames.length === 0, `onyx build inlines no env object (env names found: ${envNames.join(', ') || 'none'})`);
+  check(onyx.text.includes('onyx-1'), 'onyx build targets onyx-1');
   check(local.files.some((f) => f.startsWith('devsigner')) && local.text.includes(SIGNER) && local.text.includes(mnemonic), 'local build does carry the dev signer (control)');
 }
 

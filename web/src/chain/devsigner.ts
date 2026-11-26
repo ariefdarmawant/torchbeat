@@ -1,8 +1,9 @@
-// LOCAL DEVELOPMENT ONLY. Signs hub calls with a raw key derived from
-// VITE_DEV_MNEMONIC so the gnodev smoke can save runs without Adena. main.ts
-// imports this only when the build's __TB_DEV_MNEMONIC__ is non-empty, which
-// vite.config.ts allows only for the `local` network preset; an onyx build
-// drops the import and this file never ships (checked by scripts/smoke-world.mjs).
+// LOCAL DEVELOPMENT ONLY. Signs hub calls with a raw key derived from the
+// TB_DEV_MNEMONIC build variable, so the gnodev smoke can save runs without
+// Adena. ui/shell.ts imports this (dynamically) only inside a branch on
+// __TB_DEV_MNEMONIC__, which vite.config.ts sets to the mnemonic only for the
+// `local` preset. In any other build the constant is "", the branch is dead
+// code, and this chunk is not emitted (scripts/smoke-world.mjs checks it).
 
 import { Wallet, generateKeyPair } from '@gnolang/tm2-js-client';
 import type { ChainConfig } from './config';

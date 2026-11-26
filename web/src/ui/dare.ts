@@ -42,8 +42,8 @@ export function parseDare(hash: string): Dare | null {
   return RELIC_RE.test(relic) && valid(d) ? d : null;
 }
 
-/** A shareable URL: the page (with its query) plus the dare hash. */
+/** A shareable URL: the page's origin and path (no query, so no ?debug or ?room) plus the dare hash. */
 export function dareUrl(pageHref: string, d: Dare): string {
-  const i = pageHref.indexOf('#');
-  return (i >= 0 ? pageHref.slice(0, i) : pageHref) + formatDare(d);
+  const u = new URL(pageHref);
+  return u.origin + u.pathname + formatDare(d);
 }

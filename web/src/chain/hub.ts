@@ -7,6 +7,7 @@ import type { ChainConfig } from './config';
 import type { Room } from '../game/rooms';
 import { ROOMS } from '../game/rooms';
 import type { WorldRoom } from '../game/progress';
+import { NetError } from './rpc';
 
 export interface HubQuery {
   qevalString(pkg: string, expr: string): Promise<string>;
@@ -138,11 +139,16 @@ export class HubReader {
     return { ok: false, reason: String(v.reason ?? 'unknown'), beat: Number(v.beat ?? 0) };
   }
 
-  /** "@name" from r/sys/users, else the short address (unregistered names panic on nil; any failure falls back). */
+  /**
+   * "@name" from r/sys/users, else the short address. An unregistered address
+   * panics on nil in the realm: that answer is final for the session. A
+   * network failure also shows the short address, but the name is asked again
+   * next time.
+   */
   displayName(addr: string): Promise<string> {
-    return this.read(`name:${addr}`, USERS, `ResolveAddress(address(${q(addr)})).Name()`, (s) => (s ? `@${s}` : shortAddr(addr))).catch(() => {
+    return this.read(`name:${addr}`, USERS, `ResolveAddress(address(${q(addr)})).Name()`, (s) => (s ? `@${s}` : shortAddr(addr))).catch((e: unknown) => {
       const fallback = Promise.resolve(shortAddr(addr));
-      this.cache.set(`name:${addr}`, fallback);
+      if (!(e instanceof NetError)) this.cache.set(`name:${addr}`, fallback);
       return fallback;
     });
   }
@@ -155,6 +161,85 @@ export class HubReader {
       this.cache.delete(`board:${roomID}`);
     }
     if (player) this.cache.delete(`player:${player}`);
+  }
+}
+
+/** Retry delays after a failed world read; then every RETRY_EVERY_MS. */
+export const WORLD_RETRY_MS = [5000, 10_000, 20_000, 40_000];
+export const WORLD_RETRY_EVERY_MS = 60_000;
+
+/**
+ * The world, never stuck offline: start() answers within the timeout (the
+ * chain world, or the embedded launch rooms), and if that was the fallback,
+ * the feed keeps going. A slow first read that lands later, or a retry after
+ * 5, 10, 20, 40 s and then every 60 s (or at once on retryNow, e.g. the
+ * browser's `online` event), upgrades to the chain world through onChain.
+ */
+export class WorldFeed {
+  private attempt = 0;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private inflight = false;
+  private done = false;
+  private stopped = false;
+
+  constructor(
+    private readonly hub: HubReader,
+    private readonly onChain: (w: LoadedWorld) => void,
+    private readonly timeoutMs = 4000,
+  ) {}
+
+  async start(): Promise<LoadedWorld> {
+    const p = this.hub.world();
+    this.inflight = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error(`no answer in ${this.timeoutMs} ms`)), this.timeoutMs)));
+    try {
+      const rooms = await Promise.race([p, timeout]);
+      this.inflight = false;
+      this.done = true;
+      return { source: 'chain', rooms };
+    } catch (e) {
+      // Fell back: the first read may still land, else retry with backoff.
+      this.settle(p);
+      return { source: 'offline', rooms: OFFLINE_WORLD, error: e instanceof Error ? e.message : String(e) };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** Try now (the browser came back online), unless a read is already on its way. */
+  retryNow(): void {
+    if (this.done || this.stopped || this.inflight) return;
+    clearTimeout(this.timer);
+    this.tryOnce();
+  }
+
+  stop(): void {
+    this.stopped = true;
+    clearTimeout(this.timer);
+  }
+
+  private tryOnce(): void {
+    this.inflight = true;
+    this.settle(this.hub.world());
+  }
+
+  private settle(p: Promise<WorldRoom[]>): void {
+    p.then(
+      (rooms) => {
+        this.inflight = false;
+        if (this.done || this.stopped) return;
+        this.done = true;
+        clearTimeout(this.timer);
+        this.onChain({ source: 'chain', rooms });
+      },
+      () => {
+        this.inflight = false;
+        if (this.done || this.stopped) return;
+        const delay = WORLD_RETRY_MS[this.attempt++] ?? WORLD_RETRY_EVERY_MS;
+        this.timer = setTimeout(() => this.tryOnce(), delay);
+      },
+    );
   }
 }
 
