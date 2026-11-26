@@ -68,14 +68,20 @@ var (
 )
 
 // Commit records hash = commit.Hash(caller, roomID, relic, log, salt) as the
-// caller's pending run, replacing any earlier one. User calls only.
+// caller's pending run, replacing any earlier one. User calls only. It panics
+// with caller, hash, unknown, or hidden (a hidden room cannot be revealed, so
+// a commit to it would only hold storage).
 func Commit(cur realm, roomID, hash string) {
 	caller := userCaller(cur)
 	if !isLowerHex(hash, 64) {
 		panic("hash")
 	}
-	if !rooms.Has(roomID) {
+	v := rooms.Get(roomID)
+	if v == nil {
 		panic("unknown")
+	}
+	if v.(*Room).Hidden {
+		panic("hidden")
 	}
 	commits.Set(caller.String(), &Pending{
 		Entry: commit.Entry{Hash: hash, Height: runtime.ChainHeight()},

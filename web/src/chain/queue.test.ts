@@ -426,6 +426,19 @@ describe('SubmitQueue', () => {
     expect(q.items()[1]!.state).toBe('verified');
   });
 
+  it('fails a run whose room was hidden between Verify and Commit, and moves on', async () => {
+    const t = setup();
+    t.session.failures = [new TxError('hidden', true)];
+    const q = t.make();
+    q.add(clear);
+    q.add({ ...clear, roomID: 'gno.land/r/tbdev/torchbeat/rooms/leap' });
+    await q.run();
+    expect(q.items()[0]).toMatchObject({ state: 'failed', reason: 'hidden', retryable: false });
+    expect(q.items()[1]!.state).toBe('verified');
+    const { reasonText } = await import('../ui/toasts');
+    expect(reasonText(q.items()[0]!.reason)).toBe('This room is hidden.');
+  });
+
   it('parks a cancelled wallet request and stops asking', async () => {
     const t = setup();
     const { WalletError } = await import('./adena');

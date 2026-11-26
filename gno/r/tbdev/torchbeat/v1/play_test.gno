@@ -189,6 +189,16 @@ func TestCommitValidation(cur realm, t *testing.T) {
 		uassert.AbortsWithMessage(t, cur, c.want, func() { Commit(cross(cur), c.room, c.hash) })
 	}
 	uassert.Equal(t, 0, commits.Size())
+
+	// A hidden room cannot be revealed, so it takes no commit either, and a
+	// refused commit leaves the player's pending one alone.
+	commitRun(cross(cur), alice, launchA, walk(1), 0, salt1)
+	testing.SetRealm(testing.NewUserRealm(admin))
+	SetHidden(cross(cur), cellar, true)
+	testing.SetRealm(testing.NewUserRealm(alice))
+	hidden := commit.Hash(alice.String(), cellar, 0, walk(1), salt1)
+	uassert.AbortsWithMessage(t, cur, "hidden", func() { Commit(cross(cur), cellar, hidden) })
+	uassert.Equal(t, launchA, commits.Get(alice.String()).(*Pending).Room)
 }
 
 func TestNonUserCallerRejected(cur realm, t *testing.T) {
