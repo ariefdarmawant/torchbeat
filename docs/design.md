@@ -153,7 +153,9 @@ The launch rooms ship this pattern; the Forge's generated `room.gno` includes it
 
 - `HasCleared`, `RoomsCleared`, `Renown`, `RoomCounts` and the `Clear`/`RoomOpened` events.
 - `r/<other>/tavern` (deployed from a second address): a short message board where only players who cleared at least
-  one room can post, rendered with their stats. Proves the extension point across a namespace boundary.
+  one room can post, rendered with their stats. Each author keeps one live post (a new one replaces the old) and the
+  board shows the newest 50, so one account cannot flush everyone else's. Proves the extension point across a
+  namespace boundary.
 - `p/<ns>/torchbeat/commit`: owner-bound, block-delayed, expiring commit-reveal, documented for reuse.
 
 ## 10. Render (bounded)

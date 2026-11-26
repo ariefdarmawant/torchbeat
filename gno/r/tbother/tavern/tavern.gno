@@ -1,7 +1,8 @@
 // Package tavern is a short message board built on Torchbeat from another
 // namespace: only players the hub records as having cleared at least one room
 // may post, and every post is shown with its author's live stats read from
-// the hub. It keeps the newest 50 posts.
+// the hub. Each author has one live post (a new one replaces the old), and the
+// board keeps the newest 50.
 package tavern
 
 import (
@@ -26,17 +27,13 @@ type post struct {
 	height int64
 }
 
-// posts is a ring: the newest post sits at index head-1, and count of them
-// are live.
-var (
-	posts [maxPosts]post
-	head  int
-	count int
-)
+// posts holds at most maxPosts posts, oldest first, at most one per author.
+var posts []post
 
-// Post adds msg to the board for the caller: 1 to 140 characters of letters,
-// digits, spaces and . , ! ? ' - ("message"), from a player who has cleared
-// at least one Torchbeat room ("explore first").
+// Post puts msg on the board for the caller, replacing the caller's previous
+// post: 1 to 140 characters of letters, digits, spaces and . , ! ? ' -
+// ("message"), from a player who has cleared at least one Torchbeat room
+// ("explore first").
 func Post(cur realm, msg string) {
 	if !validMessage(msg) {
 		panic("message")
@@ -62,13 +59,22 @@ func validMessage(s string) bool {
 	return true
 }
 
-// record stores a checked post, dropping the oldest once the board is full.
+// record stores a checked post as the newest, removing the author's previous
+// post, then the oldest post if the board is over maxPosts.
 func record(author address, msg string) {
-	posts[head] = post{author: author, msg: msg, height: runtime.ChainHeight()}
-	head = (head + 1) % maxPosts
-	if count < maxPosts {
-		count++
+	for i, p := range posts {
+		if p.author == author {
+			posts = append(posts[:i], posts[i+1:]...)
+			break
+		}
 	}
+	if len(posts) == maxPosts {
+		// Shift in place rather than reslicing, so the backing array stays
+		// one bounded object instead of growing past dropped posts.
+		copy(posts, posts[1:])
+		posts = posts[:maxPosts-1]
+	}
+	posts = append(posts, post{author: author, msg: msg, height: runtime.ChainHeight()})
 }
 
 // Render lists the posts newest first. Each poster's rooms cleared and renown
@@ -78,12 +84,12 @@ func Render(path string) string {
 	b.WriteString("# The Tavern\n\n")
 	b.WriteString("*Smoke, low beams and the smell of torch pitch. Only those who have cleared a room of the [Torchbeat](" +
 		hubPage + ") dungeon may speak here. Call `Post` with up to 140 characters.*\n\n")
-	if count == 0 {
+	if len(posts) == 0 {
 		b.WriteString("No one has spoken yet.\n")
 		return b.String()
 	}
-	for i := 0; i < count; i++ {
-		p := posts[(head-1-i+maxPosts)%maxPosts]
+	for i := len(posts) - 1; i >= 0; i-- {
+		p := posts[i]
 		a := p.author.String()
 		b.WriteString("**[" + sanitize.InlineText(displayName(p.author)) + "](" + hubPage + ":player/" + a + ")** · " +
 			plural(torchbeat.RoomsCleared(p.author), "room") + " cleared · renown " +
