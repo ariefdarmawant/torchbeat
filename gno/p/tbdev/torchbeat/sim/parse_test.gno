@@ -1,0 +1,122 @@
+package sim
+
+import "testing"
+
+const room7 = `#######
+#@....#
+#.....#
+#..s..#
+#.....#
+#....E#
+#######`
+
+func TestParseBasic(t *testing.T) {
+	m, why := Parse(room7, "4", "EXIT")
+	if why != "" {
+		t.Fatalf("reason %q", why)
+	}
+	if m.W != 7 || m.H != 7 || m.NMons != 1 {
+		t.Fatalf("dims %d %d %d", m.W, m.H, m.NMons)
+	}
+	want := Mon{KSlime, 3, 3, 1, 1, 0}
+	if m.Mons[0] != want {
+		t.Fatalf("mon %v", m.Mons[0])
+	}
+	if m.StartX != 1 || m.StartY != 1 || m.Obj != ObjExit || m.HasChest {
+		t.Fatalf("start/obj %d %d %d %v", m.StartX, m.StartY, m.Obj, m.HasChest)
+	}
+	if m.Tiles[3*7+3] != TFloor {
+		t.Fatalf("monster glyph not floor")
+	}
+}
+
+func TestParseCRLFAndTrailingNewline(t *testing.T) {
+	a, _ := Parse(room7, "4", "EXIT")
+	crlf := ""
+	for i := 0; i < len(room7); i++ {
+		if room7[i] == '\n' {
+			crlf += "\r"
+		}
+		crlf += string(room7[i])
+	}
+	b, why := Parse(crlf+"\r\n", "4", "EXIT")
+	if why != "" {
+		t.Fatalf("reason %q", why)
+	}
+	c, why := Parse("\n"+room7+"\n", "4", "EXIT")
+	if why != "" {
+		t.Fatalf("reason %q", why)
+	}
+	if CanonHash(&a) != CanonHash(&b) || CanonHash(&a) != CanonHash(&c) || a != b || a != c {
+		t.Fatalf("maps differ")
+	}
+}
+
+func TestParseRejects(t *testing.T) {
+	big := "#######\n#@...E#\n#sssss#\n#sssss#\n#sssss#\n#sssss#\n#######"
+	cases := []struct {
+		name, grid, props, obj, want string
+	}{
+		{"ragged", "#######\n#@...E#\n#..s..\n#.....#\n#.....#\n#.....#\n#######", "0", "EXIT", "ragged"},
+		{"size", "######\n#@..E#\n#.s..#\n#....#\n#....#\n#....#\n######", "0", "EXIT", "size"},
+		{"two starts", "#######\n#@...E#\n#..s..#\n#.....#\n#.....#\n#....@#\n#######", "0", "EXIT", "start"},
+		{"no exit", "#######\n#@....#\n#..s..#\n#.....#\n#.....#\n#.....#\n#######", "0", "EXIT", "exit"},
+		{"17 monsters", big + "", "00000000000000000", "EXIT", "monsters"},
+		{"props length", room7, "00", "EXIT", "props"},
+		{"props not hex", room7, "z", "EXIT", "props"},
+		{"unknown glyph", "#######\n#@..x.#\n#..s..#\n#.....#\n#.....#\n#....E#\n#######", "0", "EXIT", "glyph"},
+		{"non-ascii", "#######\n#@..\xc3.#\n#..s..#\n#.....#\n#.....#\n#....E#\n#######", "0", "EXIT", "glyph"},
+		{"bad objective", room7, "0", "WIN", "objective"},
+		{"dull", "#######\n#@....#\n#.....#\n#.....#\n#.....#\n#....E#\n#######", "", "EXIT", "dull"},
+	}
+	for _, c := range cases {
+		_, why := Parse(c.grid, c.props, c.obj)
+		if why != c.want {
+			t.Fatalf("%s: got %q want %q", c.name, why, c.want)
+		}
+	}
+}
+
+func TestParseHazardIsNotDull(t *testing.T) {
+	g := "#######\n#@....#\n#..~..#\n#.....#\n#.....#\n#....E#\n#######"
+	if _, why := Parse(g, "", "EXIT"); why != "" {
+		t.Fatalf("reason %q", why)
+	}
+}
+
+func TestParseChest(t *testing.T) {
+	g := "#######\n#@..CE#\n#..s..#\n#.....#\n#.....#\n#.....#\n#######"
+	m, why := Parse(g, "0", "SLAY")
+	if why != "" || !m.HasChest || m.Obj != ObjSlay {
+		t.Fatalf("why %q chest %v obj %d", why, m.HasChest, m.Obj)
+	}
+	if _, why := Parse("#######\n#@C.CE#\n#..s..#\n#.....#\n#.....#\n#.....#\n#######", "0", "EXIT"); why == "" {
+		t.Fatalf("two chests accepted")
+	}
+}
+
+func TestMonsterStats(t *testing.T) {
+	g := "#######\n@sabgE#\n#.....#\n#.....#\n#.....#\n#.....#\n#######"
+	m, why := Parse(g, "05af", "EXIT")
+	if why != "" {
+		t.Fatalf("reason %q", why)
+	}
+	hp := []int8{1, 1, 2, 0}
+	for i := 0; i < 4; i++ {
+		if m.Mons[i].Kind != uint8(i+1) || m.Mons[i].HP != hp[i] {
+			t.Fatalf("mon %d %v", i, m.Mons[i])
+		}
+	}
+	if m.Mons[1].Facing != 1 || m.Mons[1].Phase != 1 || m.Mons[3].Facing != 3 || m.Mons[3].Phase != 3 {
+		t.Fatalf("props decode %v %v", m.Mons[1], m.Mons[3])
+	}
+}
+
+func TestCanonHashDiffers(t *testing.T) {
+	a, _ := Parse(room7, "4", "EXIT")
+	b, _ := Parse(room7, "0", "EXIT")
+	c, _ := Parse(room7, "4", "SLAY")
+	if CanonHash(&a) == CanonHash(&b) || CanonHash(&a) == CanonHash(&c) {
+		t.Fatalf("hash collision on differing maps")
+	}
+}
