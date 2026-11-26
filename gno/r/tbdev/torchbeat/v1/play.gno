@@ -211,7 +211,10 @@ func min9999(n int) int {
 	return n
 }
 
-// pad4 formats 0 <= n <= 9999 as 4 digits.
+// pad4 formats 0 <= n <= 9999 as 4 digits. Its callers stay in range: the
+// explorer counts are clamped, and the publish sequence (the newest index)
+// stays below the 1088 cells a world has (33x33 minus the hub), far under
+// 10000.
 func pad4(n int) string {
 	s := strconv.Itoa(n)
 	return "0000"[len(s):] + s

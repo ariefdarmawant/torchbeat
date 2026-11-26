@@ -31,7 +31,9 @@ func Render(path string) string {
 			return renderRoom(v.(*Room))
 		}
 	case strings.HasPrefix(path, "player/"):
-		if a := path[len("player/"):]; address(a).IsValid() {
+		// bech32 is case-insensitive but every key here is lowercase, so an
+		// uppercase address renders the canonical page.
+		if a := strings.ToLower(path[len("player/"):]); address(a).IsValid() {
 			return renderPlayer(a)
 		}
 	}
@@ -179,7 +181,8 @@ func renderRoom(r *Room) string {
 	b.WriteString("# " + mdText(r.Name) + "\n\n")
 	extra := ""
 	if len(board) > 0 {
-		extra = " · [Race this run](" + playURL + "/#/dare/" + r.ID + "/" + board[0].Log + ")"
+		// The relic rides along: a log replays only with the relic it was played with.
+		extra = " · [Race this run](" + playURL + "/#/dare/" + r.ID + "/" + strconv.Itoa(int(board[0].Relic)) + "/" + board[0].Log + ")"
 	}
 	b.WriteString(playLine(extra + " · [World map](" + hubPath + ")"))
 

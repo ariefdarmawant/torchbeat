@@ -287,7 +287,7 @@ func TestRoomPage(cur realm, t *testing.T) {
 	uassert.True(t, strings.Contains(page, "**1** explorers"), page)
 	uassert.True(t, strings.Contains(page, "cell (1, 0)"), page)
 	uassert.True(t, strings.Contains(page, "reach the exit"), page)
-	uassert.True(t, strings.Contains(page, "]("+playURL+"/#/dare/"+launchA+"/"+walk(1)+")"), "dare link")
+	uassert.True(t, strings.Contains(page, "]("+playURL+"/#/dare/"+launchA+"/0/"+walk(1)+")"), "dare link")
 	uassert.True(t, strings.Contains(page, "| 1 | ["+shortAddr(alice.String())+"]("+hubPath+":player/"+alice.String()+") | 12 | 0 | `"), page)
 	uassert.True(t, strings.Contains(page, "["+mdText(launchA)+"](/r/admin/launch_a)"), "room realm link")
 
@@ -400,7 +400,10 @@ func TestGhostUsesRunRelic(cur realm, t *testing.T) {
 	urequire.Equal(t, 1, len(b))
 	uassert.Equal(t, uint8(1), b[0].Relic)
 	uassert.True(t, strings.HasSuffix(Board(launchB), `,"relic":1}]`), Board(launchB))
-	uassert.True(t, strings.Contains(Render("room/"+launchB), "with Featherboots"))
+	page := Render("room/" + launchB)
+	uassert.True(t, strings.Contains(page, "with Featherboots"))
+	// The race link carries the relic, so the dare replays the same run.
+	uassert.True(t, strings.Contains(page, "]("+playURL+"/#/dare/"+launchB+"/1/"+walk(1)+")"), page)
 }
 
 func TestPlayerPage(cur realm, t *testing.T) {
@@ -424,6 +427,10 @@ func TestPlayerPage(cur realm, t *testing.T) {
 	svg := svgIn(t, page, 0)
 	cells := between(svg, `<g id="rooms">`, "</g>")
 	uassert.Equal(t, 2, strings.Count(cells, `fill="#5fbf77"`), cells)
+
+	// An uppercase address is the same bech32 address: it renders the
+	// canonical lowercase page.
+	uassert.Equal(t, page, Render("player/"+strings.ToUpper(bob.String())))
 
 	// The author's page shows renown; a stranger's page is empty, not missing.
 	uassert.True(t, strings.Contains(Render("player/"+alice.String()), "**1** renown"))
