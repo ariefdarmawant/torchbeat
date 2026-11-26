@@ -63,10 +63,20 @@ export class InputBuffer {
     if (i >= 0) this.held.splice(i, 1);
   }
 
-  /** The action for the beat at time t. facing is the dash direction when no key says otherwise. */
-  take(t: number, facing: Dir): Taken {
+  /**
+   * The action for the beat at time t. facing is the dash direction when no key
+   * says otherwise. A catch-up beat (stepped late in a long frame) reads held
+   * keys only, leaves buffered presses for the next live beat, and allows no
+   * late grace.
+   */
+  take(t: number, facing: Dir, catchUp = false): Taken {
     this.lastTakeT = t;
     this.lastFacing = facing;
+    if (catchUp) {
+      this.lastWasWait = false;
+      const k = this.held[this.held.length - 1];
+      return k === undefined ? { action: 0, source: 'none' } : { action: k === 'wait' ? 0 : k, source: 'held' };
+    }
     const taken = this.consume(facing);
     this.lastWasWait = taken.action === 0;
     return taken;

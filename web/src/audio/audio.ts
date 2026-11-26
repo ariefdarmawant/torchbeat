@@ -18,6 +18,37 @@ export type Sfx =
   | 'gate' | 'crumble' | 'chest' | 'clear_stamp' | 'verified_stamp' | 'spike_rattle';
 
 const MUTE_KEY = 'torchbeat.muted';
+
+/** One reading of the audio output clock. */
+export interface AudioClockSample {
+  running: boolean;
+  /** getOutputTimestamp(): context time (s) of the sample leaving the speakers, and when (perf ms); 0 when unknown. */
+  contextTime: number;
+  performanceTime: number;
+  currentTime: number;
+  /** Output plus base latency (s). */
+  latency: number;
+}
+
+/** Longest stretch (ms) heard time may be extrapolated past the last output timestamp. */
+export const MAX_EXTRAPOLATE_MS = 50;
+
+/**
+ * Heard time now, in ms of context time. While running, the last output
+ * timestamp is extrapolated with performance time, capped so a stale timestamp
+ * cannot run ahead. While suspended there is no extrapolation: Chromium keeps
+ * returning the last timestamp, and extrapolating it would count the pause as
+ * elapsed music time.
+ */
+export function heardNow(s: AudioClockSample, perfNow: number): number {
+  if (s.performanceTime > 0) {
+    const ext = s.running ? Math.min(MAX_EXTRAPOLATE_MS, Math.max(0, perfNow - s.performanceTime)) : 0;
+    return s.contextTime * 1000 + ext;
+  }
+  return (s.currentTime - s.latency) * 1000;
+}
+
+const RESUME_TIMEOUT_MS = 500;
 const MASTER = 0.8;
 
 export class AudioEngine {
@@ -75,7 +106,7 @@ export class AudioEngine {
 
   /** Resumes the context. Call from a key handler. Resolves when every file is decoded. */
   unlock(): Promise<void> {
-    void this.ctx?.resume();
+    void this.resume();
     return this.decoded;
   }
 
@@ -94,29 +125,37 @@ export class AudioEngine {
     return this.buffers.has(this.manifest.music.file);
   }
 
-  /**
-   * Heard time in ms: the context time of the sample now leaving the speakers,
-   * extrapolated with performance.now() between updates. Monotonic.
-   */
-  heardAt(perfMs: number): number {
+  private sample(): AudioClockSample | null {
     const ctx = this.ctx;
-    if (!ctx) return 0;
+    if (!ctx) return null;
     const ts = typeof ctx.getOutputTimestamp === 'function' ? ctx.getOutputTimestamp() : null;
-    let t: number;
-    if (ts && ts.performanceTime && ts.contextTime !== undefined) {
-      t = ts.contextTime * 1000 + (perfMs - ts.performanceTime);
-    } else {
-      const lat = (ctx.outputLatency || 0) + (ctx.baseLatency || 0);
-      t = (ctx.currentTime - lat) * 1000 + (perfMs - performance.now());
-    }
-    return t;
+    return {
+      running: ctx.state === 'running',
+      contextTime: ts?.contextTime ?? 0,
+      performanceTime: ts?.performanceTime ?? 0,
+      currentTime: ctx.currentTime,
+      latency: (ctx.outputLatency || 0) + (ctx.baseLatency || 0),
+    };
   }
 
-  /** A TimeSource on heard time, for Clock.lockTo. */
+  /**
+   * Maps a performance time (possibly in the future) to heard time, for
+   * scheduling. Only meaningful while the context runs (see clockReady).
+   */
+  heardAt(perfMs: number): number {
+    const s = this.sample();
+    if (!s) return 0;
+    if (s.performanceTime > 0) return s.contextTime * 1000 + (perfMs - s.performanceTime);
+    return (s.currentTime - s.latency) * 1000 + (perfMs - performance.now());
+  }
+
+  /** A TimeSource on heard time, for Clock.lockTo. Monotonic, frozen while suspended. */
   timeSource(): TimeSource {
     return {
       now: () => {
-        const t = this.heardAt(performance.now());
+        const s = this.sample();
+        if (!s) return this.lastHeard;
+        const t = heardNow(s, performance.now());
         if (t > this.lastHeard) this.lastHeard = t;
         return this.lastHeard;
       },
@@ -199,10 +238,18 @@ export class AudioEngine {
   }
 
   suspend(): void {
-    void this.ctx?.suspend();
+    this.ctx?.suspend().catch(() => {
+      // closed or never started: nothing to pause
+    });
   }
 
-  resume(): void {
-    void this.ctx?.resume();
+  /** Resumes the context; resolves once it runs, or after a timeout (the caller then falls back). */
+  resume(): Promise<void> {
+    const ctx = this.ctx;
+    if (!ctx) return Promise.resolve();
+    return Promise.race([
+      ctx.resume().catch(() => undefined),
+      new Promise<void>((r) => setTimeout(r, RESUME_TIMEOUT_MS)),
+    ]).then(() => undefined);
   }
 }

@@ -9,6 +9,7 @@ import { Clock, perfTime } from './game/clock';
 import { InputBuffer, E, GRACE_MS, type Dir, type Hold, type Taken } from './game/input';
 import { ROOMS } from './game/rooms';
 import { Run, bumpAudible, type BeatResult } from './game/run';
+import { FrameLoop } from './game/loop';
 import { EV, T, loadSim, type SimApi, type Snapshot } from './game/simbridge';
 import { Atlas } from './render/atlas';
 import { Renderer } from './render/renderer';
@@ -60,6 +61,9 @@ class App {
   private stepAt = -1e9;
   private dashReadyAt = -1e9;
   private paused = false;
+  /** Bumped on every pause, so a resume that resolves after a newer pause is ignored. */
+  private pauseSeq = 0;
+  private readonly loop: FrameLoop;
 
   constructor(
     private readonly sim: SimApi,
@@ -76,20 +80,39 @@ class App {
     this.setState('title');
     $('#title').hidden = false;
 
-    addEventListener('keydown', (e) => this.onKeyDown(e));
-    addEventListener('keyup', (e) => this.onKeyUp(e));
+    // Every handler and frame runs under one guard: an exception shows a message instead of a dead page.
+    this.loop = new FrameLoop((now) => this.frame(now), (e) => this.fatal(e));
+    const g = this.loop.guard.bind(this.loop);
+    addEventListener('keydown', (e) => g(() => this.onKeyDown(e)));
+    addEventListener('keyup', (e) => g(() => this.onKeyUp(e)));
     addEventListener('blur', () => this.input.releaseAll());
-    addEventListener('resize', () => {
-      this.renderer.resize();
-      this.layoutDom();
-    });
-    document.addEventListener('visibilitychange', () => this.onVisibility());
-    $('#clear').addEventListener('click', (e) => {
-      const act = (e.target as HTMLElement).closest('button')?.dataset.act;
-      if (act === 'next') this.nextRoom();
-      else if (act === 'retry') this.restart();
-    });
-    requestAnimationFrame(() => this.frame());
+    addEventListener('resize', () =>
+      g(() => {
+        this.renderer.resize();
+        this.layoutDom();
+      }),
+    );
+    document.addEventListener('visibilitychange', () => g(() => this.onVisibility()));
+    $('#clear').addEventListener('click', (e) =>
+      g(() => {
+        const act = (e.target as HTMLElement).closest('button')?.dataset.act;
+        if (act === 'next') this.nextRoom();
+        else if (act === 'retry') this.restart();
+      }),
+    );
+    this.loop.start();
+  }
+
+  private fatal(e: unknown): void {
+    console.error('Torchbeat stopped', e);
+    this.audio?.suspend();
+    $('#clear').hidden = true;
+    $('#paused').hidden = true;
+    const err = $('#boot-error');
+    err.textContent = `Something went wrong: ${e instanceof Error ? e.message : String(e)}. Reload the page to play again.`;
+    err.hidden = false;
+    $('#title').hidden = false;
+    this.setState('error');
   }
 
   // ----- input -----
@@ -165,48 +188,72 @@ class App {
     if (document.hidden) {
       if (!this.clock.running) return;
       this.clock.setHidden(true);
-      this.audio?.suspend();
-      this.paused = true;
-      $('#paused').hidden = false;
-      document.body.dataset.paused = '1';
+      this.pause();
     } else {
       this.clock.setHidden(false);
     }
   }
 
+  /** Paused (hidden tab, or a frame stall too long to catch up): no beats, the board hidden, audio suspended. */
+  private pause(): void {
+    this.pauseSeq++;
+    this.paused = true;
+    this.audio?.suspend();
+    $('#paused').hidden = false;
+    document.body.dataset.paused = '1';
+  }
+
+  /**
+   * Resumes on a key. The clock waits for the audio context to run again: its
+   * heard time stood still while suspended, and reading it before the context
+   * restarts would misplace the beat grid.
+   */
   private unpause(): void {
     this.paused = false;
     $('#paused').hidden = true;
     delete document.body.dataset.paused;
     this.input.releaseAll();
-    this.audio?.resume();
-    this.clock.resume();
-    this.audioStallSince = -1;
+    const seq = this.pauseSeq;
+    const go = () => {
+      if (this.paused || seq !== this.pauseSeq) return;
+      this.clock.resume();
+      this.audioStallSince = -1;
+    };
+    if (this.audio) void this.audio.resume().then(() => this.loop.guard(go));
+    else go();
   }
 
   // ----- beats -----
 
-  private frame(): void {
+  private frame(_t: number): void {
     const now = performance.now();
     if (!this.paused) {
       this.watchAudio(now);
       this.tick();
+      this.sequences(now);
     }
-    this.sequences(now);
     if (!this.locked) this.syncMusic();
     this.draw(now);
-    requestAnimationFrame(() => this.frame());
   }
 
   trace: unknown[] | null = null;
 
   private tick(): void {
-    const b = this.clock.poll();
-    if (b !== null && this.trace) this.trace.push(['beat', b, Math.round(performance.now()), Math.round(this.clock.beatTime(b)), Math.round(this.clock.now())]);
-    if (b === null || this.mode !== 'play') return;
-    const taken = this.input.take(this.clock.beatTime(b), this.facing);
-    const res = this.run.beat(taken);
-    if (res) this.present(res, null);
+    const due = this.clock.poll();
+    if (due === 'stall') {
+      this.trace?.push(['stall', Math.round(performance.now())]);
+      this.pause();
+      return;
+    }
+    // A long frame may leave up to four beats due: step them all, in order.
+    // Only the first reads buffered presses; the rest take held keys.
+    for (const [i, b] of due.entries()) {
+      this.trace?.push(['beat', b, Math.round(performance.now()), Math.round(this.clock.beatTime(b)), Math.round(this.clock.now())]);
+      if (this.mode !== 'play') continue;
+      const taken = this.input.take(this.clock.beatTime(b), this.facing, i > 0);
+      const res = this.run.beat(taken);
+      if (res) this.present(res, null);
+    }
   }
 
   private applyLate(taken: Taken): void {
@@ -387,14 +434,14 @@ class App {
   /** If the audio stalls while visible (device change, OS interruption), fall back to the perf clock. */
   private watchAudio(now: number): void {
     const au = this.audio;
-    if (!au || !this.locked) return;
+    if (!au || !this.locked || this.clock.paused) return;
     if (au.running) {
       this.audioStallSince = -1;
       return;
     }
     if (this.audioStallSince < 0) {
       this.audioStallSince = now;
-      au.resume();
+      void au.resume();
       return;
     }
     if (now - this.audioStallSince < 300) return;

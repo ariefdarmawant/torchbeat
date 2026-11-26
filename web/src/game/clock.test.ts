@@ -13,9 +13,17 @@ function run(clock: Clock, time: FakeTime, until: number, frame = 1000 / 60): nu
   const out: number[] = [];
   for (; time.t <= until; time.t += frame) {
     const b = clock.poll();
-    if (b !== null) out.push(b);
+    if (b === 'stall') throw new Error('unexpected stall');
+    out.push(...b);
   }
   return out;
+}
+
+/** One poll that must yield exactly one beat (or none). */
+function one(clock: Clock): number | null {
+  const b = clock.poll();
+  if (b === 'stall' || b.length > 1) throw new Error(`expected at most one beat, got ${String(b)}`);
+  return b[0] ?? null;
 }
 
 describe('Clock', () => {
@@ -23,12 +31,12 @@ describe('Clock', () => {
     const time = new FakeTime(1000);
     const clock = new Clock(160, time);
     clock.start();
-    expect(clock.poll()).toBe(0);
-    expect(clock.poll()).toBeNull();
+    expect(one(clock)).toBe(0);
+    expect(one(clock)).toBeNull();
     time.t = 1159;
-    expect(clock.poll()).toBeNull();
+    expect(one(clock)).toBeNull();
     time.t = 1160;
-    expect(clock.poll()).toBe(1);
+    expect(one(clock)).toBe(1);
     expect(run(clock, time, 1000 + 160 * 10 - 1)).toEqual([2, 3, 4, 5, 6, 7, 8, 9]);
   });
 
@@ -38,18 +46,34 @@ describe('Clock', () => {
     expect(run(clock, time, 1000)).toEqual([]);
   });
 
-  it('never bursts: a stalled frame yields one beat, then the grid continues', () => {
+  it('a long frame with up to four beats due steps them all, in order', () => {
     const time = new FakeTime(0);
     const clock = new Clock(160, time);
     clock.start();
-    clock.poll();
-    time.t = 1000; // a 1 s stall
-    expect(clock.poll()).toBe(6);
-    expect(clock.poll()).toBeNull();
-    time.t = 1119;
-    expect(clock.poll()).toBeNull();
-    time.t = 1120;
-    expect(clock.poll()).toBe(7);
+    one(clock);
+    time.t = 500; // beats 1, 2, 3 fell due in one frame (k = 3)
+    expect(clock.poll()).toEqual([1, 2, 3]);
+    expect(clock.poll()).toEqual([]);
+    time.t = 640;
+    expect(clock.poll()).toEqual([4]);
+    time.t = 640 + 4 * 160; // k = 4 is still stepped
+    expect(clock.poll()).toEqual([5, 6, 7, 8]);
+  });
+
+  it('more than four beats due is a stall: it pauses and drops the backlog', () => {
+    const time = new FakeTime(0);
+    const clock = new Clock(160, time);
+    clock.start();
+    one(clock);
+    time.t = 1000; // beats 1-6 due (k = 6)
+    expect(clock.poll()).toBe('stall');
+    expect(clock.paused).toBe(true);
+    time.t = 3000;
+    expect(clock.poll()).toEqual([]);
+    clock.resume();
+    expect(clock.poll()).toEqual([]); // the backlog is dropped, not caught up
+    time.t = 3040; // beat 19 at 3040
+    expect(clock.poll()).toEqual([19]);
   });
 
   it('emits no beats while hidden, and none until resumed', () => {
@@ -75,11 +99,11 @@ describe('Clock', () => {
     clock.setHidden(false);
     clock.resume();
     expect(clock.paused).toBe(false);
-    expect(clock.poll()).toBeNull(); // 5000 sits inside beat 31's window: dropped, no burst
+    expect(one(clock)).toBeNull(); // 5000 sits inside beat 31's window: dropped, no burst
     time.t = 5119;
-    expect(clock.poll()).toBeNull();
+    expect(one(clock)).toBeNull();
     time.t = 5120;
-    expect(clock.poll()).toBe(32);
+    expect(one(clock)).toBe(32);
   });
 
   it('reports the time since the last emitted beat for late grace', () => {
@@ -103,13 +127,13 @@ describe('Clock', () => {
       const audio = new FakeTime(4985);
       clock.lockTo(audio, 5000);
       perf.t = 400; // perf time no longer matters
-      expect(clock.poll()).toBeNull();
+      expect(one(clock)).toBeNull();
       audio.t = 5000;
-      expect(clock.poll()).toBe(2);
+      expect(one(clock)).toBe(2);
       audio.t = 5159;
-      expect(clock.poll()).toBeNull();
+      expect(one(clock)).toBeNull();
       audio.t = 5160;
-      expect(clock.poll()).toBe(3);
+      expect(one(clock)).toBe(3);
       expect(clock.now()).toBe(5160);
     });
 
@@ -121,10 +145,10 @@ describe('Clock', () => {
       const audio = new FakeTime(100);
       clock.lockTo(audio, 160);
       audio.t = 160;
-      expect(clock.poll()).toBe(1);
-      for (let i = 0; i < 50; i++) expect(clock.poll()).toBeNull(); // audio frozen
+      expect(one(clock)).toBe(1);
+      for (let i = 0; i < 50; i++) expect(one(clock)).toBeNull(); // audio frozen
       audio.t = 320;
-      expect(clock.poll()).toBe(2);
+      expect(one(clock)).toBe(2);
     });
 
     it('can anchor a later beat, keeping the beats before it on the same grid', () => {
@@ -134,11 +158,11 @@ describe('Clock', () => {
       clock.poll(); // beat 0
       const audio = new FakeTime(1000);
       clock.lockTo(audio, 1480, 4); // music starts on beat 4; beat 1 is then due at 1000
-      expect(clock.poll()).toBe(1);
+      expect(one(clock)).toBe(1);
       audio.t = 1160;
-      expect(clock.poll()).toBe(2);
+      expect(one(clock)).toBe(2);
       audio.t = 1480;
-      expect(clock.poll()).toBe(4); // a skipped frame still lands on the grid
+      expect(clock.poll()).toEqual([3, 4]); // a skipped frame still lands on the grid
     });
 
     it('can lock while paused and stays paused', () => {
@@ -150,7 +174,7 @@ describe('Clock', () => {
       const audio = new FakeTime(0);
       clock.lockTo(audio, 160);
       audio.t = 2000;
-      expect(clock.poll()).toBeNull();
+      expect(one(clock)).toBeNull();
     });
   });
 });

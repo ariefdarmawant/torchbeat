@@ -49,6 +49,7 @@ async function waitForServer(url, ms = 15000) {
 }
 
 const failures = [];
+let crashDrill = false;
 function check(ok, msg) {
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${msg}`);
   if (!ok) failures.push(msg);
@@ -81,7 +82,8 @@ async function main() {
     const page = await browser.newPage();
     const errors = [];
     page.on('console', (m) => {
-      if (m.type() === 'error') errors.push(`console: ${m.text()}`);
+      // Only the --qa crash drill may log the app's fatal error, on purpose.
+      if (m.type() === 'error' && !(crashDrill && m.text().includes('smoke: simulated sim crash'))) errors.push(`console: ${m.text()}`);
     });
     page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
     page.on('requestfailed', (r) => errors.push(`requestfailed: ${r.url()} ${r.failure()?.errorText}`));
@@ -177,8 +179,52 @@ async function openRoom(page, url, slug) {
   await page.waitForSelector('body[data-state="title"]', { timeout: 10000 });
 }
 
+/** Fakes the tab going hidden or visible (the real AudioContext still suspends and resumes). */
+function setHidden(page, hidden) {
+  return page.evaluate((hidden) => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (hidden ? 'hidden' : 'visible') });
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, hidden);
+}
+
+/** Hide the tab with the music locked, show it again, and check the beat comes back promptly. */
+async function pauseResume(page, url) {
+  await openRoom(page, url, 'cellar');
+  await page.keyboard.press('KeyZ'); // starts the run and the music
+  await page.waitForFunction(() => window.tb.locked === true, { timeout: 5000 });
+  await page.keyboard.down('KeyZ'); // keep waiting every beat
+  await sleep(600);
+  await setHidden(page, true);
+  await page.waitForFunction(() => document.body.dataset.paused === '1' && window.tb.audio.ctx.state === 'suspended', { timeout: 3000 });
+  const frozen = await page.evaluate(() => window.tb.clock.lastBeat);
+  await sleep(1500);
+  const stillFrozen = await page.evaluate(() => window.tb.clock.lastBeat);
+  check(stillFrozen === frozen, `qa: no beats while hidden (${frozen} -> ${stillFrozen})`);
+  await setHidden(page, false);
+  await page.keyboard.up('KeyZ');
+  const t0 = performance.now();
+  await page.keyboard.press('KeyX'); // any key unpauses
+  await page.keyboard.down('KeyZ');
+  const ok = await page
+    .waitForFunction((b) => window.tb.clock.lastBeat > b, { timeout: 3000, polling: 'raf' }, frozen)
+    .then(() => true)
+    .catch(() => false);
+  const ms = performance.now() - t0;
+  const b1 = await page.evaluate(() => window.tb.clock.lastBeat);
+  await sleep(2000);
+  const b2 = await page.evaluate(() => window.tb.clock.lastBeat);
+  await page.keyboard.up('KeyZ');
+  const after = await page.evaluate(() => [window.tb.audio.ctx.state, window.tb.locked]);
+  check(ok && ms < 500, `qa: first beat ${ms.toFixed(0)} ms after showing the tab`);
+  check(b1 - frozen <= 2, `qa: no jump over the paused time (beat ${frozen} -> ${b1})`);
+  check(b2 - b1 >= 10, `qa: steady beats for 2 s after resume (${b2 - b1} beats, audio ${after[0]}, locked ${after[1]})`);
+}
+
 /** Visual QA captures: a fall, a death by damage and its rewind, then every launch room played through its proof. */
 async function qa(page, url) {
+  await pauseResume(page, url);
+
   // Fall: The Leap has a pit two tiles east of the start; hold Right.
   await openRoom(page, url, 'leap');
   await page.keyboard.down('ArrowRight');
@@ -223,6 +269,25 @@ async function qa(page, url) {
   }
   await sleep(1300);
   await page.screenshot({ path: OUT + 'qa-clear-bridge.png' });
+
+  // A sim exception mid-run shows the error panel with a reload hint (not a frozen page).
+  await openRoom(page, url, 'cellar');
+  await page.keyboard.press('ArrowRight');
+  crashDrill = true;
+  await page.evaluate(() => {
+    window.tbStep = () => {
+      throw new Error('smoke: simulated sim crash');
+    };
+  });
+  await page.keyboard.down('ArrowRight');
+  const shown = await page
+    .waitForFunction(() => document.body.dataset.state === 'error' && !document.querySelector('#boot-error').hidden, { timeout: 2000 })
+    .then(() => true)
+    .catch(() => false);
+  await page.keyboard.up('ArrowRight');
+  const msg = await page.$eval('#boot-error', (el) => el.textContent);
+  await page.screenshot({ path: OUT + 'qa-error.png' });
+  check(shown && /Reload the page/.test(msg), `qa: a sim exception shows the error panel (${msg})`);
 }
 
 main().catch((e) => {

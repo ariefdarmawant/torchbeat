@@ -1,9 +1,11 @@
 // The beat clock. Beat n is due at anchorT + (n - anchorBeat) * period in the
 // current time source's domain. Before the music runs the source is
 // performance.now(); once it runs, the clock locks to the audio output time so
-// beats stay on the music. poll() is called every frame and emits at most one
-// beat: a stalled frame drops beats instead of bursting, and a paused clock
-// (hidden tab) emits nothing and drops what fell due while paused.
+// beats stay on the music. poll() is called every frame. A long frame that
+// leaves up to MAX_CATCH_UP beats due returns them all, to be stepped in order
+// (the caller feeds held input only); more than that is a stall, which pauses
+// the clock and drops the backlog like a hidden tab does. A paused clock emits
+// nothing and drops what fell due while paused.
 
 export interface TimeSource {
   /** Current time in ms. */
@@ -11,6 +13,9 @@ export interface TimeSource {
 }
 
 export const perfTime: TimeSource = { now: () => performance.now() };
+
+/** Most beats one frame may step; a longer gap pauses instead. */
+export const MAX_CATCH_UP = 4;
 
 export class Clock {
   private anchorT = 0;
@@ -61,13 +66,20 @@ export class Clock {
     return this.src.now() - this.beatTime(this.last);
   }
 
-  /** The newest due beat not yet emitted, or null. */
-  poll(): number | null {
-    if (!this.started || this.held) return null;
+  /** Beats that fell due since the last poll, oldest first, or 'stall' (now paused) when too many did. */
+  poll(): number[] | 'stall' {
+    if (!this.started || this.held) return [];
     const due = this.dueIndex();
-    if (due <= this.last) return null;
+    if (due <= this.last) return [];
+    if (due - this.last > MAX_CATCH_UP) {
+      this.last = due;
+      this.held = true;
+      return 'stall';
+    }
+    const out: number[] = [];
+    for (let b = this.last + 1; b <= due; b++) out.push(b);
     this.last = due;
-    return due;
+    return out;
   }
 
   /**

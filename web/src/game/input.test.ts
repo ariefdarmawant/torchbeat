@@ -181,6 +181,25 @@ describe('InputBuffer', () => {
     });
   });
 
+  describe('catch-up beats (a long frame stepping several beats)', () => {
+    it('use held keys only and never consume a buffered press', () => {
+      const b = new InputBuffer();
+      b.down(E, 10);
+      b.down(S, 20);
+      b.up(S);
+      b.down('dash', 30);
+      expect(b.take(160, E, true)).toEqual({ action: E, source: 'held' });
+      expect(b.take(320, E)).toEqual({ action: 7, source: 'press' }); // the buffered dash south is still there
+    });
+
+    it('allow no late grace after them', () => {
+      const b = new InputBuffer();
+      b.take(160, E);
+      b.take(320, E, true);
+      expect(b.down(E, 330)).toBeNull();
+    });
+  });
+
   it('clearPresses drops buffered taps but keeps held keys; releaseAll drops held keys', () => {
     const b = new InputBuffer();
     b.down(E, 10);
