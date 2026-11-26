@@ -15,6 +15,12 @@ type Result struct {
 // Run replays log (one char '0'..'8' per beat) on m. FailBeat is the number of
 // beats elapsed when the run failed (the Beat counter after the failing step).
 func Run(m *Map, relic uint8, log string) Result {
+	return RunFrom(m, relic, 0, log)
+}
+
+// RunFrom is Run starting at hp (see NewGameFrom). HP left after a clear is
+// hp - int8(Result.Damage).
+func RunFrom(m *Map, relic uint8, hp int8, log string) Result {
 	if len(log) == 0 {
 		return Result{Reason: "empty"}
 	}
@@ -27,7 +33,7 @@ func Run(m *Map, relic uint8, log string) Result {
 			return Result{Reason: "char"}
 		}
 	}
-	g := NewGame(m, relic)
+	g := NewGameFrom(m, relic, hp)
 	reason := "unfinished"
 	for i := 0; i < n; i++ {
 		g.Step(log[i] - '0')

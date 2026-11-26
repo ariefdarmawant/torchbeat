@@ -123,8 +123,15 @@ type Game struct {
 	ColWall, ColGate [MaxW]uint16
 }
 
-// NewGame starts a game on m with the given relic (0 none, 1 glass, 2 bulwark).
+// NewGame starts a game on m with the given relic (0 none, 1 glass, 2 bulwark)
+// at full HP.
 func NewGame(m *Map, relic uint8) Game {
+	return NewGameFrom(m, relic, 0)
+}
+
+// NewGameFrom is NewGame with a starting hp carried in from an earlier floor.
+// hp outside 1..MaxHP for the relic starts at MaxHP.
+func NewGameFrom(m *Map, relic uint8, hp int8) Game {
 	var g Game
 	g.M = m
 	g.Tiles = m.Tiles
@@ -207,6 +214,9 @@ func NewGame(m *Map, relic uint8) Game {
 		g.MaxHP, g.DashMax = 4, relicDashMax2
 	}
 	g.HP = g.MaxHP
+	if hp >= 1 && hp <= g.MaxHP {
+		g.HP = hp
+	}
 	g.Route = 2166136261
 	return g
 }
