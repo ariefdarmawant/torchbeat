@@ -165,12 +165,30 @@ async function descent(page, url) {
   check(card[0] === 'clear' && card[1] === 'FLOOR 1' && /Floor 2 next with 3 hearts/.test(card[2]), `floor 1 cleared on its witness shows the floor card (${card.join(' | ')})`);
   await sleep(1000);
   await page.screenshot({ path: OUT + 'smoke-descent-card.png' });
+
+  // M at the card and back: the same card, never a replay of floor 1.
+  await page.keyboard.press('KeyM');
+  await page.waitForSelector('body[data-world="1"]', { timeout: 2000 }).catch(() => {});
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.body.dataset.world && document.body.dataset.state === 'clear', { timeout: 2000 }).catch(() => {});
+  const back = await page.evaluate(() => [document.body.dataset.state, document.body.dataset.descentCard, document.body.dataset.descent, document.querySelector('#clear').hidden]);
+  check(back[0] === 'clear' && back[1] === 'FLOOR 1' && /:1:/.test(back[2]) && back[3] === false, `the map at the floor card comes back to the card (${back.join(' | ')})`);
   await page.keyboard.press('Enter');
   await page.waitForFunction(() => /:2:/.test(document.body.dataset.descent ?? '') && document.body.dataset.state === 'play', { timeout: 3000 }).catch(() => {});
   const f2 = await page.evaluate(() => [document.body.dataset.descent, window.tb.room.name, window.tb.run.snap.hp]);
   check(/:2:/.test(f2[0]) && f2[1] === 'Descent floor 2/10' && f2[2] === 3, `Enter plays floor 2 with the HP carried (${f2.join(' | ')})`);
   await sleep(300);
   await page.screenshot({ path: OUT + 'smoke-descent-floor2.png' });
+
+  // A beat on floor 2, then M: the attempt is forfeit, and the card is there when the map closes.
+  await page.keyboard.press('KeyZ');
+  await page.waitForFunction(() => window.tb.run.log.length >= 1, { timeout: 2000 }).catch(() => {});
+  await page.keyboard.press('KeyM');
+  await page.waitForSelector('body[data-world="1"]', { timeout: 2000 }).catch(() => {});
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => document.body.dataset.state === 'over', { timeout: 2000 }).catch(() => {});
+  const forfeit = await page.evaluate(() => [document.body.dataset.state, document.body.dataset.descentCard, document.querySelector('#clear .stats').textContent]);
+  check(forfeit[0] === 'over' && forfeit[1] === 'FORFEIT' && /left floor 2 mid-run/.test(forfeit[2]), `the map mid-floor forfeits the attempt (${forfeit.join(' | ')})`);
   await page.keyboard.press('KeyR');
   await page.waitForFunction((a) => document.body.dataset.descent?.endsWith(`:1:${a + 1}`), { timeout: 3000 }, attempt).catch(() => {});
   const again = await page.evaluate(() => document.body.dataset.descent);
@@ -178,6 +196,31 @@ async function descent(page, url) {
   // The floor-1 clear is now this browser's best: floor 1 races it as a ghost.
   const ghost = await page.evaluate(() => [!document.querySelector('#race').hidden, document.querySelector('#race .head').textContent]);
   check(ghost[0] && /Your best on floor 1/.test(ghost[1]), `floor 1 races the local best (${ghost[1]})`);
+
+  // M during the death hold: forfeit, never a fresh floor 1. A death route is found with the sim itself.
+  const deathLog = await page.evaluate((d) => {
+    const f = JSON.parse(window.tbFloor(d, 1));
+    for (let k = 1; k <= 30; k++) {
+      for (const a of '12345678') {
+        const log = a.repeat(k);
+        if (JSON.parse(window.tbRun(f.grid, f.props, f.objective, 0, log, 3)).reason === 'dead') return log;
+      }
+    }
+    return '';
+  }, Number(started[0]?.split(':')[0]));
+  if (deathLog) {
+    await drive(page, deathLog);
+    await page.waitForFunction(() => document.body.dataset.state === 'dying', { timeout: 3000, polling: 'raf' }).catch(() => {});
+    const dying = await page.evaluate(() => document.body.dataset.state);
+    await page.keyboard.press('KeyM');
+    await page.waitForSelector('body[data-world="1"]', { timeout: 2000 }).catch(() => {});
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => document.body.dataset.state === 'over', { timeout: 2000 }).catch(() => {});
+    const died = await page.evaluate(() => [document.body.dataset.state, document.body.dataset.descentCard]);
+    check(dying === 'dying' && died[0] === 'over' && died[1] === 'FORFEIT', `the map during the death hold forfeits (log ${deathLog}, was ${dying}, now ${died.join(' | ')})`);
+  } else {
+    check(true, 'skipped the death-hold check: no single-key death route on this floor');
+  }
 
   await page.goto(`${url}?debug#/dare/descent/${day}/1/0/3/${witness}`, { waitUntil: 'load' });
   await page.waitForFunction(() => document.body.dataset.dare, { timeout: 5000 }).catch(() => {});

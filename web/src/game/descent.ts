@@ -111,8 +111,12 @@ export class DescentRun {
   beats = 0;
   damage = 0;
   ended: '' | 'dead' | 'cleared' = '';
-  /** Why a 'dead' attempt ended: a death in the sim, or out of time (maxBeats without a clear). */
-  reason: '' | 'dead' | 'time' = '';
+  /**
+   * Why a 'dead' attempt ended: a death in the sim, out of time (maxBeats
+   * without a clear), or forfeit (the player left a floor mid-run). The realm
+   * knows only 'dead'; the other two are the client's.
+   */
+  reason: '' | 'dead' | 'time' | 'forfeit' = '';
 
   constructor(
     /** The UTC day it started; it plays that day's floors even past midnight. */
@@ -128,21 +132,37 @@ export class DescentRun {
 
   /**
    * Applies the sim's result of replaying `log` on the current floor (from
-   * this.hp and this.relic) and moves the attempt on. A run that neither clears,
-   * dies nor uses up the beat cap is refused with "run:<reason>", as the realm
-   * refuses it, and changes nothing.
+   * this.hp and this.relic) and moves the attempt on. A run that neither clears
+   * nor dies is refused with "run:<reason>", as the realm refuses it, and
+   * changes nothing, except one that ran unfinished for all maxBeats beats:
+   * the realm refuses that too, but here it ends the attempt out of time.
    */
   next(log: string, res: RunResult, floor: Pick<DescentFloor, 'hasChest' | 'chestRelic'>): DescentOutcome {
     if (this.ended) throw new Error(`descent: the attempt has ended (${this.ended})`);
     if (!LOG_RE.test(log) || log.length > this.rules.maxBeats) throw new Error(`descent: bad log (${log.length} beats)`);
     if (res.cleared) return this.clear(log, res, floor);
-    if (res.reason === 'dead' || log.length >= this.rules.maxBeats) {
-      this.ended = 'dead';
-      this.reason = res.reason === 'dead' ? 'dead' : 'time';
-      if (this.reason === 'dead') this.hp = 0;
+    if (res.reason === 'dead') {
+      this.end('dead');
+      this.hp = 0;
+      return 'dead';
+    }
+    if (res.reason === 'unfinished' && log.length === this.rules.maxBeats) {
+      this.end('time');
       return 'dead';
     }
     throw new Error(`run:${res.reason}`);
+  }
+
+  /** The player left a floor mid-run: the attempt ends as a death does. */
+  forfeit(): void {
+    if (this.ended) throw new Error(`descent: the attempt has ended (${this.ended})`);
+    this.end('forfeit');
+    this.hp = 0;
+  }
+
+  private end(reason: 'dead' | 'time' | 'forfeit'): void {
+    this.ended = 'dead';
+    this.reason = reason;
   }
 
   summary(at: number): DescentSummary {
@@ -175,7 +195,7 @@ export class DescentRun {
 type Store = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
 const KEY = 'torchbeat/descent/v1';
-/** Days kept: the newest day stored and the six before it. */
+/** Days kept: today and the six before it (plus tomorrow, for a clock a little behind UTC). */
 const KEEP_DAYS = 7;
 
 /** The best clear of one floor of a day: what the ghost replays. */
@@ -261,7 +281,10 @@ function defaultStore(): Store | null {
 export class DescentStore {
   private data: Saved;
 
-  constructor(private readonly store: Store | null = defaultStore()) {
+  constructor(
+    private readonly store: Store | null = defaultStore(),
+    private readonly now: () => number = Date.now,
+  ) {
     this.data = load(store);
   }
 
@@ -269,7 +292,7 @@ export class DescentStore {
   nextAttempt(day: number): number {
     const d = this.day(day);
     d.a++;
-    this.save();
+    this.save(day);
     return d.a;
   }
 
@@ -291,7 +314,7 @@ export class DescentStore {
     if (better) d.f[c.floor] = { beats: c.beats, damage: c.damage, log: c.log, relic: c.relic, hp: c.hp, at };
     const s = run.summary(at);
     if (!d.b || betterSummary(s, d.b)) d.b = s;
-    this.save();
+    this.save(run.day);
   }
 
   private day(day: number): DayData {
@@ -299,10 +322,17 @@ export class DescentStore {
     return this.data.days[day]!;
   }
 
-  private save(): void {
-    const keys = Object.keys(this.data.days).map(Number);
-    const newest = Math.max(...keys);
-    for (const k of keys) if (k <= newest - KEEP_DAYS) delete this.data.days[k];
+  /**
+   * Writes the record, first dropping days outside the window around today:
+   * older than the last 7, or later than tomorrow (left by a clock that was
+   * wrong). The day being written always stays, so an attempt that started
+   * before a clock change keeps its record.
+   */
+  private save(writing: number): void {
+    const today = todayUTC(this.now());
+    for (const k of Object.keys(this.data.days).map(Number)) {
+      if (k !== writing && (k <= today - KEEP_DAYS || k > today + 1)) delete this.data.days[k];
+    }
     try {
       this.store?.setItem(KEY, JSON.stringify(this.data));
     } catch {

@@ -260,6 +260,28 @@ export class App {
     return this.run.log.text;
   }
 
+  /** The current run has taken a beat (it may be playing, won, dying or dead). */
+  get runStarted(): boolean {
+    return this.run.state !== 'armed';
+  }
+
+  /** A clear still waiting out its short delay shows its card now, so a menu taking over cannot lose it. */
+  settle(): void {
+    if (this.mode === 'clear' && this.clearAt > 0) {
+      this.clearAt = 0;
+      this.showClear();
+    }
+  }
+
+  /** Shows the clear card again (a descent card after a menu closed): no beats step; Enter or R go on from it. */
+  showCard(over: boolean): void {
+    this.mode = over ? 'over' : 'clear';
+    this.clearAt = 0;
+    this.input.releaseAll();
+    $('#clear').hidden = false;
+    this.setState(this.mode);
+  }
+
   /**
    * Loads a room with a relic, optionally racing a ghost; opts carries a
    * descent floor's HP and beat cap. Behind the title card it waits for the

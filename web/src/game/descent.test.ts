@@ -154,7 +154,10 @@ describe('DescentRun against the realm vectors (real wasm)', () => {
     expect(c.relic).toBe(0);
   });
 
-  it('a floor run that reaches the beat cap without clearing is out of time (TestLogCapBoundary)', async () => {
+  // Deliberately not the realm's outcome: the realm refuses a full-length log that
+  // does not clear (TestLogCapBoundary: "run:unfinished", the attempt stays live),
+  // while the client ends the attempt there, out of time (controller ruling 2).
+  it('a floor run that uses every beat without clearing ends the attempt out of time (the client side of TestLogCapBoundary)', async () => {
     const sim = await loadNodeSim();
     const a = new DescentRun(dayD, 1, RULES);
     expect(play(sim, a, '0'.repeat(RULES.maxBeats))).toBe('dead');
@@ -166,6 +169,28 @@ describe('DescentRun against the realm vectors (real wasm)', () => {
     expect([b.ended, b.floor]).toEqual(['', 1]);
     expect(() => b.next('0'.repeat(RULES.maxBeats + 1), clear(1, 0), plain)).toThrow(/log/);
     expect(() => b.next('9', clear(1, 0), plain)).toThrow(/log/);
+  });
+
+  it('only an unfinished run at exactly the cap is out of time; any other reason is refused', () => {
+    const notCleared = (reason: string): RunResult => ({ ...clear(0, 0), cleared: false, reason });
+    const full = '0'.repeat(RULES.maxBeats);
+    for (const reason of ['trailing', 'map:size', 'char']) {
+      const a = new DescentRun(dayD, 1, RULES);
+      expect(() => a.next(full, notCleared(reason), plain), reason).toThrow(`run:${reason}`);
+      expect(a.ended).toBe('');
+    }
+    const d = new DescentRun(dayD, 1, RULES);
+    expect(d.next(full, notCleared('dead'), plain)).toBe('dead');
+    expect(d.reason).toBe('dead');
+  });
+
+  it('a forfeit ends the attempt like a death and keeps the clears', () => {
+    const a = new DescentRun(dayD, 1, RULES);
+    a.next('22', clear(2, 1), plain);
+    a.forfeit();
+    expect([a.ended, a.reason, a.hp, a.cleared, a.beats]).toEqual(['dead', 'forfeit', 0, 1, 2]);
+    expect(() => a.forfeit()).toThrow(/ended/);
+    expect(() => a.next('2', clear(1, 0), plain)).toThrow(/ended/);
   });
 
   it('a chest result on a floor without the chest takes no relic', () => {
@@ -277,16 +302,35 @@ describe('DescentStore and localBest', () => {
     expect(floorGhost(store, dayD, 3)).toBeNull();
   });
 
-  it('keeps only the last 7 days', () => {
+  it('keeps only the last 7 days, counted from today', () => {
     const mem = memStore();
-    const store = new DescentStore(mem);
-    for (let d = dayD; d < dayD + 9; d++) recorded(store, d, [[10, 0]], d);
-    const fresh = new DescentStore(mem);
+    let now = dayD * 86_400_000;
+    const store = new DescentStore(mem, () => now);
+    for (let d = dayD; d < dayD + 9; d++) {
+      now = d * 86_400_000 + 1000;
+      recorded(store, d, [[10, 0]], d);
+    }
+    const fresh = new DescentStore(mem, () => now);
     expect(fresh.best(dayD)).toBeNull();
     expect(fresh.best(dayD + 1)).toBeNull();
     expect(fresh.best(dayD + 2)).not.toBeNull();
     expect(fresh.best(dayD + 8)).not.toBeNull();
     expect(Object.keys(JSON.parse(mem.data.get('torchbeat/descent/v1')!).days)).toHaveLength(7);
+  });
+
+  it('a far-future day (a clock that was wrong) never wipes the real days', () => {
+    const mem = memStore();
+    const today = dayD + 3;
+    const store = new DescentStore(mem, () => today * 86_400_000);
+    recorded(store, dayD + 2, [[10, 0]], 1);
+    recorded(store, today, [[10, 0]], 2);
+    recorded(store, dayD + 5000, [[10, 0]], 3);
+    const fresh = new DescentStore(mem, () => today * 86_400_000);
+    expect(fresh.best(dayD + 2)).not.toBeNull();
+    expect(fresh.best(today)).not.toBeNull();
+    // The bogus day goes on the next write.
+    recorded(fresh, today, [[9, 0]], 4);
+    expect(new DescentStore(mem, () => today * 86_400_000).best(dayD + 5000)).toBeNull();
   });
 
   it('survives storage that throws or holds junk', () => {

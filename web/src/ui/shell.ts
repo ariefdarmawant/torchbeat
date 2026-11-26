@@ -26,18 +26,8 @@ import { HubReader, OFFLINE_WORLD, WorldFeed, roomFromData, roomPageUrl, shortAd
 import { ROOMS, type Room } from '../game/rooms';
 import { GhostPath } from '../game/ghost';
 import { descentFloor, replay, type DescentFloor, type SimApi } from '../game/simbridge';
-import type { EndReason } from '../game/run';
-import {
-  DescentRun,
-  DescentStore,
-  descentRules,
-  floorGhost,
-  floorRoom,
-  maxHp,
-  todayUTC,
-  type DescentOutcome,
-  type DescentRules,
-} from '../game/descent';
+import { DescentStore, descentRules, floorRoom, todayUTC, type DescentRules } from '../game/descent';
+import { DescentSession, type DescentCard } from '../game/descentsession';
 import {
   GuestStore,
   RELICS,
@@ -67,16 +57,6 @@ const DARE_TIMEOUT_MS = 4000;
 const FORGE_TEST_ID = 'forge:draft';
 /** Descent floors are not hub rooms: never saved as guest runs, claimed or given a hub relic. */
 const isDescentRoom = (id: string) => id.startsWith('descent:') || id.startsWith('descent-dare:');
-
-/** The attempt in play, the floor it is on and what the last floor run did. */
-interface ActiveDescent {
-  run: DescentRun;
-  floor: DescentFloor;
-  /** The room in play for this attempt; any other room in the app means the player left the descent. */
-  roomId: string;
-  /** The last floor run's outcome, while its card shows. */
-  outcome: DescentOutcome | null;
-}
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector<T>(sel)!;
 
@@ -150,7 +130,7 @@ export class Shell {
   private prefs: { relic: number; skin: SkinId } = { relic: 0, skin: 'ember' };
   private readonly rules: DescentRules;
   private readonly descents = new DescentStore(this.store);
-  private descent: ActiveDescent | null = null;
+  private descent: DescentSession | null = null;
   /** Floors drawn this page, by day:floor (the generator is deterministic). */
   private readonly floors = new Map<string, DescentFloor>();
   /** The last descent floor cleared, as a dare. */
@@ -221,7 +201,7 @@ export class Shell {
         this.startDescent();
         return true;
       },
-      over: (reason) => this.descentOver(reason),
+      over: () => this.descentOver(),
     };
     app.setSkin(this.skinFor());
   }
@@ -458,6 +438,7 @@ export class Shell {
     if (this.testing) return void this.openForge();
     if (this.world.isOpen) return this.closeWorld();
     this.closeSignin();
+    this.leaveForMenu();
     this.app.setMenu(true);
     this.world.open(this.model(), this.app.room.id);
     // Counts and boards may be stale: refresh in the background.
@@ -480,7 +461,7 @@ export class Shell {
     this.world.close();
     // A relic picked on the map applies to the room you go back to (a descent floor keeps the relic its attempt carries).
     if (!isDescentRoom(this.app.room.id) && this.app.relic !== this.relicFor()) this.app.play(this.app.room, this.relicFor(), this.app.currentRace);
-    this.app.setMenu(false);
+    this.menuClosed();
   }
 
   private async playRoom(id: string): Promise<void> {
@@ -545,7 +526,7 @@ export class Shell {
       refreshWorld: () => this.reloadWorld(),
       pickCell: (cells, current) => this.pickCell(cells, current),
       testPlay: (room) => this.startTest(room),
-      close: () => this.app.setMenu(false),
+      close: () => this.menuClosed(),
       published: (roomID, cell) => void this.showPublished(roomID, cell),
       notice: (t, tone) => this.notices.show(t, tone),
       blip: (f) => this.app.blip(f, 0.04),
@@ -565,13 +546,14 @@ export class Shell {
     this.endTest();
     if (this.world.isOpen) this.world.close();
     this.closeSignin();
+    this.leaveForMenu();
     this.app.setMenu(true);
     let forge: Forge;
     try {
       forge = await this.loadForge();
     } catch (e) {
       this.notices.show(`Could not open the Forge: ${(e as Error).message}`, 'bad');
-      this.app.setMenu(false);
+      this.menuClosed();
       return;
     }
     forge.open();
@@ -698,9 +680,15 @@ export class Shell {
     const run = this.lastClear;
     const floor = isDescentRoom(this.app.room.id) ? this.lastFloorDare : null;
     if (!run && !floor) return;
-    const url = floor
-      ? descentDareUrl(location.href, floor, this.dareLimits())
-      : dareUrl(location.href, { roomID: run!.roomID, relic: run!.relic, log: run!.log });
+    let url: string;
+    try {
+      url = floor ? descentDareUrl(location.href, floor, this.dareLimits()) : dareUrl(location.href, { roomID: run!.roomID, relic: run!.relic, log: run!.log });
+    } catch (e) {
+      // A descent dare names a day the device clock does not count as started.
+      console.warn('torchbeat: dare link', e);
+      this.notices.show("Could not make this dare link. Check your device's date and time.", 'bad', 6000);
+      return;
+    }
     const btn = document.querySelector<HTMLButtonElement>('#clear [data-act="dare"]')!;
     document.body.dataset.copied = url;
     try {
@@ -732,7 +720,7 @@ export class Shell {
   }
 
   /** The attempt in play, or null once the player has left it for another room. */
-  private activeDescent(): ActiveDescent | null {
+  private activeDescent(): DescentSession | null {
     const d = this.descent;
     if (d && this.app.room.id !== d.roomId) this.descent = null;
     return this.descent;
@@ -745,123 +733,72 @@ export class Shell {
     this.closeSignin();
     if (this.world.isOpen) this.world.close();
     // An attempt keeps the day it started; a new one after midnight plays the new day.
-    const day = todayUTC();
-    const run = new DescentRun(day, this.descents.nextAttempt(day), this.rules);
-    this.descent = { run, floor: this.floorOf(day, 1), roomId: '', outcome: null };
+    this.descent = new DescentSession(this.sim, this.descents, this.rules, todayUTC(), (d, n) => this.floorOf(d, n));
     this.playFloor();
   }
 
-  /** Plays the attempt's current floor from the HP and relic it carries, racing this browser's best of it if any. */
+  /** Plays the attempt's live floor from the HP and relic it carries, racing this browser's best of it if any. */
   private playFloor(): void {
-    const d = this.descent!;
-    const { run } = d;
-    d.floor = this.floorOf(run.day, run.floor);
-    d.outcome = null;
-    const room = floorRoom(run.day, run.floor, d.floor, this.rules, run.relic);
-    d.roomId = room.id;
-    const g = floorGhost(this.descents, run.day, run.floor);
-    const race = g
-      ? { path: GhostPath.fromLog(this.sim, d.floor, g.relic, g.log, g.hp), header: `Your best on floor ${run.floor}: ${g.beats} beats` }
+    const s = this.descent!;
+    const p = s.play();
+    const race = p.ghost
+      ? { path: GhostPath.fromLog(this.sim, p.floor, p.ghost.relic, p.ghost.log, p.ghost.hp), header: `Your best on floor ${p.n}: ${p.ghost.beats} beats` }
       : null;
     this.plainCard();
-    this.app.play(room, run.relic, race, { hp: run.hp, maxBeats: this.rules.maxBeats });
+    this.app.play(p.room, p.relic, race, { hp: p.hp, maxBeats: this.rules.maxBeats });
     if (this.app.started) this.app.setMenu(false);
-    document.body.dataset.descent = `${run.day}:${run.floor}:${run.attempt}`;
+    document.body.dataset.descent = `${s.run.day}:${p.n}:${s.run.attempt}`;
   }
 
   /** Enter on a descent card: the next floor, or a new attempt once this one is over. */
   private descentNext(): void {
-    const d = this.descent!;
-    if (d.outcome === 'next') return this.playFloor();
-    if (d.outcome === 'done' || d.outcome === 'dead') return this.startDescent();
+    if (this.descent!.advance()) this.playFloor();
+    else this.startDescent();
   }
 
-  /**
-   * A floor cleared in the live game: replayed by the sim from the attempt's
-   * HP and relic (as the realm will check it), then applied to the attempt.
-   */
+  /** A floor cleared in the live game: the session checks it is the live floor, replays and applies it. */
   private descentCleared(log: string): void {
-    const d = this.activeDescent();
-    if (!d) return this.dareFloorCleared(log);
-    const { run } = d;
-    const n = run.floor;
-    const res = replay(this.sim, d.floor, run.relic, log, run.hp);
-    const hpIn = run.hp;
-    const relicIn = run.relic;
-    try {
-      d.outcome = run.next(log, res, d.floor);
-    } catch (e) {
-      // The live game and the replay disagree: never count such a floor.
-      console.error('torchbeat: descent replay', e, res);
-      this.notices.show(`This floor did not replay as played (${res.reason || 'mismatch'}). The attempt ends here.`, 'bad', 8000);
-      this.descent = null;
-      return;
-    }
-    this.descents.noteClear(run);
-    this.lastFloorDare = { day: run.day, floor: n, relic: relicIn, hp: hpIn, log };
-    const hearts = (h: number) => `${h} ${h === 1 ? 'heart' : 'hearts'}`;
-    if (d.outcome === 'done') {
-      const best = this.descents.best(run.day);
-      const isBest = best?.attempt === run.attempt;
-      this.descentCard({
-        stamp: 'DESCENDED',
-        lines: [
-          `All ${this.rules.floors} floors in ${run.beats} beats, ${run.damage} damage taken.`,
-          isBest ? 'Your best descent today.' : `Your best today: ${best!.beats} beats, ${best!.damage} damage.`,
-        ],
-        next: 'New attempt',
-        dare: true,
-      });
-      return;
-    }
-    const gained = run.relic !== relicIn ? `You took ${RELICS[run.relic]!.name}. ` : '';
-    // HP after the floor and any chest, before the arrival heal.
-    const left = run.relic !== relicIn ? Math.min(hpIn - res.damage, maxHp(run.relic)) : hpIn - res.damage;
-    const healed = run.hp > left ? ' (+1 on arrival)' : '';
-    this.descentCard({
-      stamp: `FLOOR ${n}`,
-      lines: [
-        `${res.beats} beats, ${res.damage} damage. ${gained}`.trim(),
-        `Floor ${run.floor} next with ${hearts(run.hp)}${healed}. ${run.beats} beats so far.`,
-      ],
-      next: `Floor ${run.floor}`,
-      dare: true,
-    });
+    const s = this.activeDescent();
+    if (!s) return this.dareFloorCleared(log);
+    const card = s.cleared(this.app.room.id, log);
+    if (!card) return; // not the live floor: nothing counts, nothing shows
+    this.lastFloorDare = s.lastDare;
+    this.descentCard(card);
   }
 
-  /** A death or out of time on a descent floor ends the attempt: true when it was one (the app then skips its rewind). */
-  private descentOver(reason: EndReason): boolean {
-    const d = this.activeDescent();
-    if (!d) return false;
-    const { run } = d;
-    const n = run.floor;
-    const log = this.app.runLog;
-    const res = replay(this.sim, d.floor, run.relic, log, run.hp);
-    try {
-      // The live game ended this run, so a replay that clears disagrees with it: never count it.
-      if (res.cleared) throw new Error('the replay cleared a run the game ended');
-      d.outcome = run.next(log, res, d.floor);
-    } catch (e) {
-      console.error('torchbeat: descent replay', e, res, reason);
-      d.outcome = 'dead';
-    }
-    const time = run.reason === 'time';
-    const cleared = run.cleared;
-    this.descentCard({
-      stamp: time ? 'OUT OF TIME' : 'FALLEN',
-      tone: 'bad',
-      lines: [
-        time ? `Floor ${n} took all ${this.rules.maxBeats} beats.` : `Fell on floor ${n}.`,
-        cleared ? `${cleared} ${cleared === 1 ? 'floor' : 'floors'} cleared in ${run.beats} beats.` : 'No floors cleared this time.',
-      ],
-      next: 'New attempt',
-      dare: false,
-    });
+  /** A death or out of time on the live descent floor ends the attempt: true when it did (the app then skips its rewind). */
+  private descentOver(): boolean {
+    const s = this.activeDescent();
+    const card = s?.died(this.app.room.id, this.app.runLog);
+    if (!card) return false;
+    this.descentCard(card);
     return true;
   }
 
+  /**
+   * A menu (the map, the Forge) is about to take over. A clear waiting out its
+   * short delay lands first; then a live floor with a beat in, or a dying hero,
+   * is forfeit. Before the first beat, nothing changes.
+   */
+  private leaveForMenu(): void {
+    const s = this.activeDescent();
+    if (!s) return;
+    this.app.settle();
+    s.leave(this.app.room.id, this.app.runStarted);
+    if (s.card) this.descentCard(s.card);
+  }
+
+  /** The menu closed: back to the descent card it left (never a replay of that floor), else the room as it was. */
+  private menuClosed(): void {
+    const s = this.activeDescent();
+    const card = s?.back();
+    if (!card) return this.app.setMenu(false);
+    this.descentCard(card);
+    this.app.showCard(s!.phase === 'over');
+  }
+
   /** The clear card as a descent card: the floor or the end instead of CLEAR, no stars, the next step on Enter. */
-  private descentCard(c: { stamp: string; tone?: 'bad'; lines: string[]; next: string; dare: boolean }): void {
+  private descentCard(c: DescentCard): void {
     const el = $('#clear');
     el.dataset.mode = 'descent';
     if (c.tone) el.dataset.tone = c.tone;
@@ -878,11 +815,13 @@ export class Shell {
     dare.textContent = 'Copy dare link';
     el.querySelector('.save-note')!.textContent = 'Played locally. Not saved to gno.land.';
     el.hidden = false;
+    document.body.dataset.descentCard = c.stamp;
   }
 
   /** Back to the plain clear card (a room clear, a Forge test or a descent dare). */
   private plainCard(): void {
     const el = $('#clear');
+    delete document.body.dataset.descentCard;
     if (el.dataset.mode !== 'descent') return;
     delete el.dataset.mode;
     delete el.dataset.tone;
