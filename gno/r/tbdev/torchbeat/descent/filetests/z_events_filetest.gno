@@ -34,17 +34,19 @@ func main(cur realm) {
 	ctx := testing.GetContext()
 	ctx.Time = time.Unix(day*86400+43200, 0)
 	testing.SetContext(ctx)
-	// Floor 1 with 1 damage (the witness one beat late), then a restart ends
-	// that live attempt, then the next attempt dies on floor 1.
+	// A Start over an attempt with nothing cleared emits nothing. Then floor
+	// 1 with 1 damage (the witness one beat late), a restart that ends that
+	// live attempt, and the next attempt dies on floor 1.
 	start(cross(cur))
-	play(cross(cur), 1, 1, 0, "0344841144444333344")
 	start(cross(cur))
-	play(cross(cur), 1, 2, 0, "48")
+	play(cross(cur), 1, 2, 0, "0344841144444333344")
+	start(cross(cur))
+	play(cross(cur), 1, 3, 0, "48")
 	println(descent.Attempt(user.String()))
 }
 
 // Output:
-// {"day":20783,"attempt":2,"floor":1,"floors":0,"hp":3,"relic":0,"beats":0,"damage":0,"ended":"dead","pending":null}
+// {"day":20783,"attempt":3,"floor":1,"floors":0,"hp":0,"relic":0,"beats":0,"damage":0,"ended":"dead","pending":null}
 
 // Events:
 // [
@@ -65,7 +67,7 @@ func main(cur realm) {
 //       },
 //       {
 //         "key": "attempt",
-//         "value": "1"
+//         "value": "2"
 //       },
 //       {
 //         "key": "beats",
@@ -91,7 +93,7 @@ func main(cur realm) {
 //       },
 //       {
 //         "key": "attempt",
-//         "value": "1"
+//         "value": "2"
 //       },
 //       {
 //         "key": "floors",
@@ -125,7 +127,7 @@ func main(cur realm) {
 //       },
 //       {
 //         "key": "attempt",
-//         "value": "2"
+//         "value": "3"
 //       },
 //       {
 //         "key": "floors",

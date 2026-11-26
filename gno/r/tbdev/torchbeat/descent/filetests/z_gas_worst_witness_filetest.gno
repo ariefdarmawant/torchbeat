@@ -64,7 +64,7 @@ func main(cur realm) {
 }
 
 // Gas:
-// 200957931
+// 200958082
 
 // Storage:
 // gno.land/r/alice/player: 0

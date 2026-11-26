@@ -37,8 +37,8 @@ func clearFloor(cur realm, day uint32, n uint8, log string) {
 	descent.Reveal(cross(cur), log, salt)
 }
 
-// Start twice: the second Start resets an existing record (and emits
-// DescentEnd restart).
+// Start twice: the second Start resets an existing record (the first
+// attempt cleared nothing, so no DescentEnd).
 func main(cur realm) {
 	at(20783)
 	testing.SetRealm(testing.NewUserRealm(user))
@@ -47,7 +47,7 @@ func main(cur realm) {
 }
 
 // Gas:
-// 1817339
+// 1587376
 
 // Storage:
 // gno.land/r/alice/player: 0

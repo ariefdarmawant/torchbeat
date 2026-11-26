@@ -43,7 +43,7 @@ type Record struct {
 	Day           uint32 // the UTC day it started; it plays that day's floors
 	N             uint32 // attempt number within Day, from 1 (0: none yet)
 	Floor         uint8  // the floor to play next (10 once the descent is cleared)
-	HP            int8   // HP carried into Floor
+	HP            int8   // HP carried into Floor (0 once dead)
 	Relic         uint8  // 0 none, 1 Featherboots, 2 Ironheart (from the chest)
 	Beats         uint16 // total over cleared floors
 	Damage        uint8  // total over cleared floors
@@ -74,13 +74,14 @@ var records = avl.NewTree() // addr -> *Record
 
 // Start begins a new attempt on today's floors: floor 1, 3 HP, no relic. It
 // replaces the caller's previous attempt and drops its pending commit; a live
-// one ends with DescentEnd reason "restart". User calls only.
+// one that cleared a floor ends with DescentEnd reason "restart" (one that
+// cleared nothing ends silently). User calls only.
 func Start(cur realm) {
 	who := userCaller(cur).String()
 	day := today()
 	prune(day)
 	a := recordOf(who, true)
-	if a.N > 0 && a.Ended == "" {
+	if a.N > 0 && a.Ended == "" && a.cleared() > 0 {
 		emitEnd(who, a, "restart")
 	}
 	if a.Day == day && a.N > 0 {
@@ -168,7 +169,7 @@ func Reveal(cur realm, log, salt string) {
 		cleared(who, a, f.HasChest, res, log, e.Height)
 	case res.Reason == "dead":
 		a.PendingHash, a.PendingHeight = "", 0
-		a.Ended = "dead"
+		a.Ended, a.HP = "dead", 0
 		emitEnd(who, a, "dead")
 	default:
 		panic("run:" + res.Reason)

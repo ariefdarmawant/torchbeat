@@ -280,6 +280,9 @@ func TestDeathEndsAttempt(cur realm, t *testing.T) {
 	uassert.Equal(t, uint8(0), a.cleared())
 	uassert.Equal(t, "", a.PendingHash)
 	uassert.True(t, strings.Contains(Attempt(alice.String()), `"ended":"dead"`))
+	// The dead hero has no HP left.
+	uassert.Equal(t, int8(0), a.HP)
+	uassert.True(t, strings.Contains(Attempt(alice.String()), `"hp":0,`))
 	// A death after a clear keeps the clear on the board; the dying run adds
 	// nothing to the totals.
 	start(cross(cur), bob)
