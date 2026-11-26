@@ -99,6 +99,26 @@ func TestRevealHappyPath(cur realm, t *testing.T) {
 	uassert.Equal(t, 0, Renown(alice))
 }
 
+// Replaying one commit: the first reveal clears and deletes the commit, so
+// the identical second reveal (say, a resubmitted tx) finds none and rewards
+// nothing twice. A filetest cannot reach this: it cannot publish a room.
+func TestRevealSameCommitTwice(cur realm, t *testing.T) {
+	world1(t)
+	commitRun(cross(cur), alice, launchA, walk(1), 0, salt1)
+	testing.SkipHeights(1)
+	testing.SetRealm(testing.NewUserRealm(alice))
+	Reveal(cross(cur), launchA, walk(1), 0, salt1)
+	before := PlayerData(alice.String())
+
+	revealAborts(cross(cur), t, alice, "none", launchA, walk(1), 0, salt1)
+	testing.SkipHeights(1)
+	revealAborts(cross(cur), t, alice, "none", launchA, walk(1), 0, salt1)
+	uassert.Equal(t, before, PlayerData(alice.String()))
+	uassert.Equal(t, 1, rooms.Get(launchA).(*Room).Clears)
+	uassert.Equal(t, 1, totalClears)
+	uassert.Equal(t, 1, Renown(admin))
+}
+
 func TestRevealTiming(cur realm, t *testing.T) {
 	world1(t)
 	commitRun(cross(cur), alice, launchA, walk(1), 0, salt1)
