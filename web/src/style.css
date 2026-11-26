@@ -354,7 +354,8 @@ button.link.gold {
 #app {
   height: 100%;
   display: grid;
-  grid-template-columns: 240px minmax(0, 1fr) 280px;
+  /* Side columns give way a little on smaller desktops so the board keeps a bigger whole scale. */
+  grid-template-columns: clamp(200px, 16vw, 240px) minmax(0, 1fr) clamp(230px, 19vw, 280px);
   grid-template-rows: auto minmax(0, 1fr) auto;
 }
 
@@ -590,20 +591,14 @@ button.link.gold {
 }
 
 .chat-sec {
-  flex: 1;
   display: flex;
   flex-direction: column;
-  min-height: 140px;
+  min-height: 0;
 }
 
 .chat-body {
-  flex: 1;
   display: flex;
   flex-direction: column;
-  justify-content: flex-end;
-  padding: 10px 12px;
-  background: rgba(12, 10, 9, 0.5);
-  border: 2px solid var(--rule);
 }
 
 .board-body {
@@ -617,6 +612,11 @@ button.link.gold {
 #board {
   min-width: 0;
   min-height: 0;
+}
+
+/* The race line's place in compact mode (the run panel holds it when wide). */
+#race-slot {
+  display: none;
 }
 
 #lane {
@@ -718,6 +718,33 @@ body[data-state='rewind'] .warn {
 /* Narrow or short windows: the board takes the middle; the side panels open over it from the header toggles. */
 body[data-layout='compact'] #app {
   grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+}
+
+body[data-layout='compact'] #race-slot:has(#race:not([hidden])) {
+  grid-row: 2;
+  position: relative;
+  z-index: 1;
+  display: block;
+  padding: 6px 12px 5px;
+  background: var(--panel);
+  border-bottom: 2px solid var(--rule);
+  font-size: 15px;
+}
+
+#race-slot #race:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 2px 14px;
+}
+
+#race-slot #race h3 {
+  display: none;
+}
+
+#race-slot #race p {
+  margin: 0;
 }
 
 body[data-layout='compact'] #top {
@@ -737,7 +764,7 @@ body[data-layout='compact'] #bar .chip {
 }
 
 body[data-layout='compact'] .panel {
-  grid-row: 2;
+  grid-row: 3;
   grid-column: 1;
   z-index: 3;
   background: rgba(20, 17, 15, 0.97);
@@ -754,11 +781,12 @@ body[data-layout='compact'] .panel.right {
 }
 
 body[data-layout='compact'] #board {
-  grid-row: 2;
+  grid-row: 3;
   grid-column: 1;
 }
 
 body[data-layout='compact'] #lane {
+  grid-row: 4;
   gap: 12px;
   padding: 8px 12px;
 }

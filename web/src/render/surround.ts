@@ -1,11 +1,13 @@
-// The dungeon around the room. The window is filled with the atlas's own wall
-// and floor tiles at the board's integer scale, on the board's tile grid, so
-// the room reads as one chamber of a larger dungeon: a solid ring, then
-// chambers and corridors that fade into the dark. The dimming is the torchlight
-// layer's own (light.ts): the same dark color, quantized into the same flat
-// bands, stepping outward from the room's unlit level to near black.
+// The dungeon around the room. The window is filled with the atlas's own
+// brick faces (and a few loose floor tiles) at the board's integer scale, on
+// the board's tile grid, so the room reads as set into one continuous dungeon
+// wall. The dimming is the torchlight layer's own (light.ts): the same dark
+// color in the same flat bands, from the room's unlit level outward to near
+// black, so nothing outside is ever lighter than the room's own dark. A one art
+// pixel dark rim marks where the board ends.
 //
-// Drawn once per layout (window size, board place or scale), never per frame.
+// Drawn once per layout (window size, board place or scale), never per frame;
+// window resizes are debounced.
 
 import type { Atlas } from './atlas';
 import { BANDS, DARK, DARK_ALPHA } from './light';
@@ -13,40 +15,22 @@ import { tileHash } from './scene';
 import { T } from '../game/simbridge';
 
 const TILE = 16;
-/** Chambers sit on a grid of blocks this many tiles wide and tall, from the board's corner. */
-const BLOCK_W = 7;
-const BLOCK_H = 5;
+/** Solid stone around the board, in tiles, before any floor shows. */
+export const SOLID_BAND = 3;
+/** One tile in this many beyond the band is a loose floor tile. */
+const FLOOR_EVERY = 9;
+const RIM = '#0c0a09';
+const RESIZE_DEBOUNCE_MS = 120;
 
-/** The dark at the board's edge: a band lighter than the room's own unlit level, so the stone next to the room still reads. */
-export const SHADE_NEAR = DARK_ALPHA - 0.8 / BANDS;
+/** The dark at the board's edge: the room's own unlit level. */
+export const SHADE_NEAR = DARK_ALPHA;
 /** The dark at the falloff radius and beyond. */
 export const SHADE_FAR = 0.94;
 
-const hash = (kx: number, ky: number) => tileHash(kx + 7919, ky + 104729);
-const chamber = (kx: number, ky: number) => hash(kx, ky) % 5 < 3;
-/** A corridor joins chamber (kx, ky) to the next block east (dir 0) or south (dir 1). */
-const linked = (kx: number, ky: number, dir: 0 | 1) =>
-  chamber(kx, ky) && (dir === 0 ? chamber(kx + 1, ky) : chamber(kx, ky + 1)) && ((hash(kx, ky) >>> (9 + dir)) & 1) === 1;
-
 /** Wall or floor at a tile relative to the board's top-left corner. */
 function cellAt(rx: number, ry: number, bw: number, bh: number): number {
-  if (rx >= -1 && rx <= bw && ry >= -1 && ry <= bh) return T.Wall; // the board and its ring
-  const kx = Math.floor(rx / BLOCK_W);
-  const ky = Math.floor(ry / BLOCK_H);
-  const lx = rx - kx * BLOCK_W;
-  const ly = ry - ky * BLOCK_H;
-  if (chamber(kx, ky)) {
-    const h = hash(kx, ky);
-    const x0 = 1 + ((h >>> 3) & 1);
-    const x1 = BLOCK_W - 2 - ((h >>> 5) & 1);
-    const y1 = BLOCK_H - 2 - ((h >>> 7) & 1);
-    if (lx >= x0 && lx <= x1 && ly >= 1 && ly <= y1) return T.Floor;
-  }
-  const cx = 3;
-  const cy = 2;
-  if (ly === cy && ((lx >= cx && linked(kx, ky, 0)) || (lx <= cx && linked(kx - 1, ky, 0)))) return T.Floor;
-  if (lx === cx && ((ly >= cy && linked(kx, ky, 1)) || (ly <= cy && linked(kx, ky - 1, 1)))) return T.Floor;
-  return T.Wall;
+  if (rx >= -SOLID_BAND && rx < bw + SOLID_BAND && ry >= -SOLID_BAND && ry < bh + SOLID_BAND) return T.Wall;
+  return tileHash(rx + 7919, ry + 104729) % FLOOR_EVERY === 0 ? T.Floor : T.Wall;
 }
 
 /**
@@ -60,6 +44,14 @@ export function surroundGrid(cols: number, rows: number, bx: number, by: number,
   return out;
 }
 
+/** The atlas frame for a surround tile: stone is always a brick face, never the flat dark top. */
+export function surroundFrame(kind: number, h: number): string {
+  h >>>= 0;
+  if (kind === T.Wall) return h % 3 === 0 ? `wall${((h >>> 4) % 2) + 1}` : 'wall0';
+  const v = h % 10;
+  return `floor${v < 6 ? 0 : v < 8 ? 1 : v < 9 ? 2 : 3}`;
+}
+
 /** The dark's alpha at d game px from the board, falling off over r px in the light layer's bands. */
 export function surroundShade(d: number, r: number): number {
   const f = r > 0 ? Math.max(0, 1 - (d / r) ** 2) : 0;
@@ -67,8 +59,13 @@ export function surroundShade(d: number, r: number): number {
   return SHADE_FAR - (SHADE_FAR - SHADE_NEAR) * q;
 }
 
+type Args = [W: number, H: number, bx: number, by: number, bw: number, bh: number, s: number, dpr: number];
+
 export class Surround {
   private key = '';
+  /** The window size last drawn for, to tell a window resize (debounced) from a board change (drawn at once). */
+  private size = '';
+  private timer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -78,12 +75,24 @@ export class Surround {
   /**
    * Fills the W x H device px canvas around a board of bw x bh tiles drawn at
    * scale s with its top-left at device px (bx, by). Skips the work when
-   * nothing changed since the last call.
+   * nothing changed; while the window is being resized it waits for the size
+   * to settle.
    */
-  draw(W: number, H: number, bx: number, by: number, bw: number, bh: number, s: number, dpr: number): void {
-    const key = [W, H, bx, by, bw, bh, s, dpr].join(',');
+  draw(...a: Args): void {
+    const key = a.join(',');
+    clearTimeout(this.timer);
     if (key === this.key) return;
+    const size = `${a[0]},${a[1]}`;
+    if (this.size && size !== this.size) {
+      this.timer = setTimeout(() => this.paint(a, key, size), RESIZE_DEBOUNCE_MS);
+      return;
+    }
+    this.paint(a, key, size);
+  }
+
+  private paint([W, H, bx, by, bw, bh, s, dpr]: Args, key: string, size: string): void {
     this.key = key;
+    this.size = size;
     const c = this.canvas;
     if (c.width !== W || c.height !== H) {
       c.width = W;
@@ -104,18 +113,12 @@ export class Surround {
     art.width = cols * TILE;
     art.height = rows * TILE;
     const g = art.getContext('2d')!;
-    const wall = (x: number, y: number) => x < 0 || y < 0 || x >= cols || y >= rows || grid[y * cols + x] === T.Wall;
     for (let y = 0; y < rows; y++) {
       for (let x = 0; x < cols; x++) {
-        const h = tileHash(x - kx + 4099, y - ky + 6151);
-        if (wall(x, y)) {
-          const name = wall(x, y + 1) ? 'wall_top' : h % 3 === 0 ? `wall${(h >>> 4) % 2 + 1}` : 'wall0';
-          this.atlas.draw(g, name, x * TILE, y * TILE);
-          continue;
-        }
-        const v = h % 10;
-        this.atlas.draw(g, `floor${v < 6 ? 0 : v < 8 ? 1 : v < 9 ? 2 : 3}`, x * TILE, y * TILE);
-        if (wall(x, y - 1)) {
+        const kind = grid[y * cols + x]!;
+        this.atlas.draw(g, surroundFrame(kind, tileHash(x - kx + 4099, y - ky + 6151)), x * TILE, y * TILE);
+        // A loose floor tile sits under the stone above it: the same contact shade the room bakes.
+        if (kind === T.Floor && y > 0 && grid[(y - 1) * cols + x] === T.Wall) {
           g.fillStyle = 'rgba(10, 7, 5, 0.45)';
           g.fillRect(x * TILE, y * TILE, TILE, 2);
         }
@@ -150,11 +153,19 @@ export class Surround {
     const ctx = c.getContext('2d')!;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.imageSmoothingEnabled = false;
-    ctx.fillStyle = '#14110f';
+    ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim() || RIM;
     ctx.fillRect(0, 0, W, H);
     const ox = bx - kx * t;
     const oy = by - ky * t;
     ctx.drawImage(art, ox, oy, cols * t, rows * t);
     ctx.drawImage(shade, ox, oy, cols * t, rows * t);
+    // The rim: one art pixel of near black around the board, so its edge reads against the stone.
+    ctx.fillStyle = RIM;
+    const bwp = bw * t;
+    const bhp = bh * t;
+    ctx.fillRect(bx - s, by - s, bwp + 2 * s, s);
+    ctx.fillRect(bx - s, by + bhp, bwp + 2 * s, s);
+    ctx.fillRect(bx - s, by, s, bhp);
+    ctx.fillRect(bx + bwp, by, s, bhp);
   }
 }

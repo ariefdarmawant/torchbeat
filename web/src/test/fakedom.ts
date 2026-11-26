@@ -91,6 +91,14 @@ export class FakeEl {
     this.setNodes(nodes);
   }
 
+  insertBefore(n: FakeEl, ref: FakeEl | null): void {
+    n.parent?.removeChild(n);
+    n.parent = this;
+    const i = ref ? this.childNodes.indexOf(ref) : -1;
+    if (i < 0) this.childNodes.push(n);
+    else this.childNodes.splice(i, 0, n);
+  }
+
   removeChild(n: FakeEl): void {
     this.childNodes = this.childNodes.filter((c) => c !== n);
     n.parent = null;

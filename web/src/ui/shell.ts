@@ -56,6 +56,7 @@ type Store = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
 const PREFS = 'torchbeat/prefs/v1';
 const DARE_TIMEOUT_MS = 4000;
+const AUTHOR_TIMEOUT_MS = 10_000;
 /** The room ID of a Forge test-play (forge/editor.ts TEST_ROOM_ID): never saved, claimed or shared. */
 const FORGE_TEST_ID = 'forge:draft';
 /** Descent floors are not hub rooms: never saved as guest runs, claimed or given a hub relic. */
@@ -287,8 +288,12 @@ export class Shell {
     this.authorReads.set(id, Infinity);
     void (async () => {
       try {
-        const data = await this.hub.roomData(id);
-        this.authors.set(id, await this.hub.displayName(data.author));
+        // Bounded: a read that never settles must not leave the room marked in flight for good.
+        const name = await withTimeout(
+          this.hub.roomData(id).then((data) => this.hub.displayName(data.author)),
+          AUTHOR_TIMEOUT_MS,
+        );
+        this.authors.set(id, name);
         this.authorReads.delete(id);
         if (this.app.room.id === id) this.app.syncPanels();
       } catch {

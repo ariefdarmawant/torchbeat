@@ -79,6 +79,8 @@ export interface PanelEls {
   lane: HTMLElement;
   /** The race line (App writes it), kept between this room and the descent. */
   race: HTMLElement;
+  /** Where the race line goes in compact mode, so it stays in view above the board. */
+  raceSlot: HTMLElement;
 }
 
 const OBJECTIVE: Record<Objective, string> = { EXIT: 'Find the exit', SLAY: 'Slay every foe to open the exit' };
@@ -133,6 +135,7 @@ export class Panels {
   private readonly barFill: HTMLElement;
   private readonly roomRest: HTMLElement;
   private readonly descentRows: HTMLElement;
+  private readonly descentSec: HTMLElement;
   private readonly chatNote: HTMLElement;
   private readonly boardHead: HTMLElement;
   private readonly boardNote: HTMLElement;
@@ -161,9 +164,9 @@ export class Panels {
     this.roomSec = this.section('This room', 'room-sec', this.count, this.bar, this.roomRest);
 
     this.descentRows = h('div', 'descent-rows');
-    const descentSec = this.section('Daily descent', 'descent-sec', this.descentRows);
+    this.descentSec = this.section('Daily descent', 'descent-sec', this.descentRows);
     els.runPanel.prepend(runSec, this.roomSec);
-    els.runPanel.append(descentSec);
+    els.runPanel.append(this.descentSec);
 
     this.chatNote = h('p', 'note');
     this.chatBody = h('div', 'chat-body', this.chatNote);
@@ -204,6 +207,9 @@ export class Panels {
     if (mode !== this.mode) this.open = null;
     this.mode = mode;
     this.doc.body.dataset.layout = mode;
+    // The race line stays in view: above the board when the run panel is collapsed.
+    if (mode === 'compact') this.els.raceSlot.append(this.els.race);
+    else this.els.runPanel.insertBefore(this.els.race, this.descentSec);
     this.applyOpen();
     return mode;
   }

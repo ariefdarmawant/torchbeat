@@ -4,6 +4,7 @@
 // and never decides anything the sim does not.
 
 import { KIND, T, type Snapshot } from '../game/simbridge';
+import { FACING } from './scene';
 
 export interface LaneWarning {
   label: string;
@@ -20,11 +21,13 @@ export interface LaneTick {
 
 /** Warnings look this many beats ahead: every threat is telegraphed at least 2 beats before it lands. */
 export const LANE_HORIZON = 2;
-/** Spikes and slimes count only this close to the hero (Manhattan tiles): what a step or a dash reaches. */
+/** Spikes count only this close to the hero (Manhattan tiles): what a step or a dash reaches. */
 const NEAR = 2;
+/** The sim's projectile slots (map.gno MaxProjs): a gargoyle with none free does not fire. */
+const MAX_PROJS = 8;
 
 /** Labels in the order they are listed on a tie. */
-const ORDER = ['Spikes rise', 'Archer fires', 'Brute strikes', 'Gargoyle fires', 'Slime acts'] as const;
+const ORDER = ['Arrow hits', 'Fireball hits', 'Spikes rise', 'Archer fires', 'Brute strikes', 'Gargoyle fires', 'Slime attacks'] as const;
 type Label = (typeof ORDER)[number];
 
 /**
@@ -34,8 +37,11 @@ type Label = (typeof ORDER)[number];
  * - Spikes near the hero: up on beat b when (b+x+y)%4 >= 2, so they rise in 1
  *   when the next beat's phase is 2 (the board shows their rattle) and in 2 when it is 1.
  * - An aiming archer fires when its aim runs out (wind beats); a winding brute strikes likewise.
- * - A gargoyle fires on beats where (b+phase)%4 == 0 (its tile glows the beat before).
- * - A slime near the hero acts on beats where (b+phase)%2 == 0 (it squashes the beat before).
+ * - A gargoyle whose fire line reaches the hero fires on beats where (b+phase)%4 == 0
+ *   (its tile glows the beat before), if a projectile slot is free.
+ * - A slime next to the hero acts on beats where (b+phase)%2 == 0 and then attacks a hero who stayed.
+ * - An arrow or fireball in flight hits a hero on its line after as many beats as tiles
+ *   between them (it moves one tile a beat and hits on its next tile), if nothing blocks it.
  */
 export function laneWarnings(snap: Snapshot, beat: number, w: number): LaneWarning[] {
   if (snap.won || snap.dead) return [];
@@ -45,7 +51,19 @@ export function laneWarnings(snap: Snapshot, beat: number, w: number): LaneWarni
     const prev = soonest.get(label);
     if (prev === undefined || k < prev) soonest.set(label, k);
   };
-  const near = (x: number, y: number) => Math.abs(x - snap.hx) + Math.abs(y - snap.hy) <= NEAR;
+  const dist = (x: number, y: number) => Math.abs(x - snap.hx) + Math.abs(y - snap.hy);
+  const near = (x: number, y: number) => dist(x, y) <= NEAR;
+  const h = w > 0 ? snap.tiles.length / w : 0;
+  const monAt = (x: number, y: number) => snap.mons.some((m) => m.alive && m.x === x && m.y === y);
+  /** Steps from (x, y) along (dx, dy) to the hero when nothing stops a shot on the way, else 0. */
+  const shotTo = (x: number, y: number, dx: number, dy: number): number => {
+    for (let k = 1, cx = x + dx, cy = y + dy; cx >= 0 && cy >= 0 && cx < w && cy < h; k++, cx += dx, cy += dy) {
+      if (cx === snap.hx && cy === snap.hy) return k;
+      const t = snap.tiles[cy * w + cx];
+      if (t === T.Wall || t === T.Gate || monAt(cx, cy)) return 0;
+    }
+    return 0;
+  };
 
   if (w > 0) {
     for (let i = 0; i < snap.tiles.length; i++) {
@@ -68,11 +86,21 @@ export function laneWarnings(snap: Snapshot, beat: number, w: number): LaneWarni
         if (m.wind > 0) add('Brute strikes', m.wind);
         break;
       case KIND.Gargoyle:
-        add('Gargoyle fires', ((4 - ((beat + m.phase) % 4)) % 4) + 1);
+        if (snap.projs.length < MAX_PROJS && w > 0 && shotTo(m.x, m.y, FACING[m.facing & 3]![0], FACING[m.facing & 3]![1]) > 0) {
+          add('Gargoyle fires', ((4 - ((beat + m.phase) % 4)) % 4) + 1);
+        }
         break;
       case KIND.Slime:
-        if (near(m.x, m.y)) add('Slime acts', (beat + m.phase) % 2 === 0 ? 1 : 2);
+        if (dist(m.x, m.y) === 1) add('Slime attacks', (beat + m.phase) % 2 === 0 ? 1 : 2);
         break;
+    }
+  }
+  if (w > 0) {
+    for (const p of snap.projs) {
+      const label = p.fire ? 'Fireball hits' : 'Arrow hits';
+      // On the hero's own tile it hits on the next beat; else after as many beats as tiles to go.
+      if (p.x === snap.hx && p.y === snap.hy) add(label, 1);
+      else add(label, shotTo(p.x, p.y, p.dx, p.dy));
     }
   }
   return [...soonest]

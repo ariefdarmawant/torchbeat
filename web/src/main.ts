@@ -133,6 +133,7 @@ export class App {
         roomBy: $('#room-by'),
         lane: $('#lane'),
         race: $('#race'),
+        raceSlot: $('#race-slot'),
       },
       (n) => this.spriteEl(n),
     );

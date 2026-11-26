@@ -14,6 +14,7 @@ function setup() {
     roomBy: el('span'),
     lane: el('footer'),
     race: el('section'),
+    raceSlot: el('div'),
   };
   els.runPanel.append(els.race);
   const sprite = (name: string) => {
@@ -95,6 +96,18 @@ describe('Panels', () => {
     // Back to narrow: collapsed again.
     panels.layout(800, 900);
     expect(els.runPanel.hidden).toBe(true);
+  });
+
+  it('keeps the race line in view: above the board when compact, in the run panel when wide', () => {
+    const { els, panels } = setup();
+    panels.layout(390, 844);
+    expect(els.race.parent).toBe(els.raceSlot);
+    expect(els.runPanel.all()).not.toContain(els.race);
+    panels.layout(1440, 900);
+    expect(els.race.parent).toBe(els.runPanel);
+    // Between this room and the descent.
+    const order = els.runPanel.children.map((c) => (c === els.race ? 'race' : c.className));
+    expect(order).toEqual(['sec run-sec', 'sec room-sec', 'race', 'sec descent-sec']);
   });
 
   it('draws hearts, dash pips and the relic from the run', () => {
