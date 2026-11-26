@@ -23,27 +23,30 @@ package myrealm
 import (
 	"chain/runtime"
 
+	"gno.land/p/nt/avl/v0"
 	"gno.land/p/tbdev/torchbeat/commit"
 )
 
 const maxAge = 600 // blocks
 
-var commits = map[address]commit.Entry{}
+var entries avl.Tree // address string -> commit.Entry
 
 func Commit(cur realm, hash string) {
-	commits[runtime.PreviousRealm().Address()] = commit.Entry{
-		Hash:   hash,
-		Height: runtime.ChainHeight(),
-	}
+	caller := cur.Previous().Address()
+	entries.Set(caller.String(), commit.Entry{Hash: hash, Height: runtime.ChainHeight()})
 }
 
 func Reveal(cur realm, roomID string, relic int, log, salt string) {
-	caller := runtime.PreviousRealm().Address()
+	caller := cur.Previous().Address()
+	var e commit.Entry
+	if v := entries.Get(caller.String()); v != nil {
+		e = v.(commit.Entry)
+	}
 	got := commit.Hash(caller.String(), roomID, relic, log, salt)
-	if why := commit.CheckReveal(commits[caller], runtime.ChainHeight(), maxAge, got); why != "" {
+	if why := commit.CheckReveal(e, runtime.ChainHeight(), maxAge, got); why != "" {
 		panic("reveal rejected: " + why)
 	}
-	delete(commits, caller)
+	entries.Remove(caller.String())
 	// accept the value
 }
 ```
