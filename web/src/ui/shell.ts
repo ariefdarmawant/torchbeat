@@ -485,6 +485,7 @@ export class Shell {
     this.board.update({
       source: this.cfg.descentPath ? this.boardSource : 'no-descent',
       day,
+      deviceDay: todayUTC(),
       rows: read?.rows ?? null,
       me,
       mine: read && read.me === me ? read.mine : null,

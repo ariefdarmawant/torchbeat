@@ -21,6 +21,7 @@ function facts(over: Partial<BoardFacts> = {}): BoardFacts {
   return {
     source: 'online',
     day: 20784,
+    deviceDay: 20784,
     rows: rows(3),
     me: null,
     mine: null,
@@ -106,6 +107,26 @@ describe('BoardPanel', () => {
     expect(r[0]!.textContent).toBe(`1${evil}103211`);
     expect(root.all().some((e) => e.tagName === 'IMG')).toBe(false);
     expect(root.find((e) => e.tagName === 'TABLE')!.getAttribute('aria-label')).toBe("Today's descent board");
+  });
+
+  it("labels the board with the chain's day and says so when this device's day differs (P3)", () => {
+    const { root, p } = panel();
+    const head = () => root.find((e) => e.tagName === 'H3')!.textContent;
+    const day = () => root.byClass('board-day')[0]!;
+    p.update(facts());
+    expect(head()).toBe("Today's descent · 27 Nov");
+    expect(day().hidden).toBe(true);
+    // A quiet chain whose last block is still yesterday, while the device has passed midnight.
+    p.update(facts({ day: 20783, rows: [] }));
+    expect(head()).toBe('Descent board · 26 Nov');
+    expect(day().hidden).toBe(false);
+    expect(day().textContent).toBe("gno.land's day is 26 Nov, this device's is 27 Nov.");
+    expect(text(root)).toContain('No verified descents yet that day.');
+    expect(text(root)).not.toContain('yet today');
+    // The other way round.
+    p.update(facts({ day: 20785 }));
+    expect(head()).toBe('Descent board · 28 Nov');
+    expect(day().textContent).toBe("gno.land's day is 28 Nov, this device's is 27 Nov.");
   });
 
   it("marks the player's row and the local best that is not submitted, with the reason", () => {

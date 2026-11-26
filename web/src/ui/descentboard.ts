@@ -40,6 +40,8 @@ export interface BoardFacts {
   source: BoardSource;
   /** The board's UTC day (the chain's, once read). */
   day: number;
+  /** This device's UTC day (the one its descent plays): when it is not the board's, the panel says so. */
+  deviceDay: number;
   /** Board(day), best first; null before the first read. */
   rows: readonly ChainBoardRow[] | null;
   /** The signed-in account. */
@@ -97,6 +99,7 @@ const STATE_TEXT = {
   offline: 'Offline. The board is on gno.land.',
   loading: 'Reading the board...',
   empty: 'No verified descents yet today.',
+  emptyThen: 'No verified descents yet that day.',
   stale: 'Offline. Showing the last read.',
 };
 
@@ -106,6 +109,7 @@ export class BoardPanel {
   private readonly tbody: HTMLElement;
   private readonly state: HTMLElement;
   private readonly why: HTMLElement;
+  private readonly dayNote: HTMLElement;
   private drawn = '';
 
   constructor(
@@ -129,7 +133,8 @@ export class BoardPanel {
     this.table.setAttribute('aria-label', "Today's descent board");
     this.state = this.h('p', 'note board-state');
     this.why = this.h('p', 'note board-why');
-    root.replaceChildren(this.head, this.table, this.state, this.why);
+    this.dayNote = this.h('p', 'note board-day');
+    root.replaceChildren(this.head, this.dayNote, this.table, this.state, this.why);
   }
 
   update(f: BoardFacts): void {
@@ -142,13 +147,18 @@ export class BoardPanel {
           : f.source === 'offline'
             ? STATE_TEXT.stale
             : f.rows.length === 0
-              ? STATE_TEXT.empty
+              ? STATE_TEXT[f.day === f.deviceDay ? 'empty' : 'emptyThen']
               : '';
     const why = lines.some((l) => l.kind === 'local') ? (f.note ?? '') : '';
-    const key = JSON.stringify([f.day, lines, state, why]);
+    const key = JSON.stringify([f.day, f.deviceDay, lines, state, why]);
     if (key === this.drawn) return;
     this.drawn = key;
-    this.head.textContent = `Today's descent · ${dayLabel(f.day)}`;
+    // The board shows the chain's day. A quiet chain's last block can still be yesterday past midnight
+    // (or a device clock can be off): then the heading names the day only, and a line says both.
+    const same = f.day === f.deviceDay;
+    this.head.textContent = `${same ? "Today's descent" : 'Descent board'} · ${dayLabel(f.day)}`;
+    this.dayNote.textContent = same ? '' : `gno.land's day is ${dayLabel(f.day)}, this device's is ${dayLabel(f.deviceDay)}.`;
+    this.dayNote.hidden = same;
     this.tbody.replaceChildren(...lines.map((l) => this.row(l)));
     this.table.hidden = lines.length === 0;
     this.state.textContent = state;
