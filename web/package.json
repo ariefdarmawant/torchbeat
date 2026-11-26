@@ -8,10 +8,14 @@
     "build": "bash ../wasm/build.sh && tsc --noEmit && vite build",
     "preview": "vite preview",
     "test": "vitest run",
-    "smoke": "node scripts/smoke.mjs"
+    "smoke": "node scripts/smoke.mjs",
+    "e2e:chain": "TB_E2E=1 vitest run src/chain/chain.e2e.test.ts"
   },
   "dependencies": {
-    "@fontsource/pixelify-sans": "5.3.0"
+    "@fontsource/pixelify-sans": "5.3.0",
+    "@gnolang/gno-js-client": "3.1.0",
+    "@gnolang/tm2-js-client": "3.3.0",
+    "buffer": "6.0.3"
   },
   "devDependencies": {
     "puppeteer-core": "24.43.1",

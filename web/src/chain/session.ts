@@ -1,0 +1,372 @@
+// Native session accounts (tm2 auth sessions, live on Onyx and gnodev v1.8.0-rc.1)
+// and the local signer behind them.
+//
+// Sign-in creates a session once through Adena: a fresh secp256k1 key made in
+// the browser is registered on the player's account with /auth.m_create_session,
+// allowed only `vm/exec:<hub>`, capped at 50 GNOT of spend (gas fees and storage
+// deposits count), expiring after 7 days. Every Commit and Reveal after that is
+// signed here with no popup: a MsgCall whose caller is the player's address,
+// signed over the normal sign doc with the SESSION account's own number and
+// sequence, with signature.session_addr naming the session (outside the signed
+// bytes). The realm sees the player as the caller.
+
+import './polyfills';
+import { MsgCall, MsgCreateSession, decodeTxMessages, secp256k1PubKeyToAny } from '@gnolang/gno-js-client';
+import { ResponseDeliverTx, Tx, Wallet, type Any, type Provider, type TxFee } from '@gnolang/tm2-js-client';
+import { adenaContract, type AdenaApi } from './adena';
+import type { ChainConfig } from './config';
+import type { HubCall, HubSigner, Signed } from './queue';
+import { NetError, SessionError, TxError, base64ToBytes, bytesToBase64, chainError, type AccountInfo, type Rpc } from './rpc';
+
+export const SESSION_SPEND_LIMIT = '50000000ugnot';
+export const SESSION_TTL_S = 7 * 24 * 60 * 60;
+/** 0: the spend limit is a lifetime cap (the session lives 7 days anyway). */
+export const SESSION_SPEND_PERIOD = 0;
+
+/** Used when simulation cannot price a call. */
+const FIXED_FEES: Record<HubCall['func'], { gas: number; ugnot: number }> = {
+  Commit: { gas: 10_000_000, ugnot: 10_000 },
+  Reveal: { gas: 150_000_000, ugnot: 150_000 },
+};
+const GAS_MARGIN = 1.3;
+
+// ----- sign doc -----
+
+/**
+ * The msgs of the sign doc, as the chain renders them (amino JSON).
+ * gno-js-client 3.1.0 keeps "spend_period":"0" and empty "spend_limit" /
+ * "allow_paths" in MsgCreateSession, which the chain omits (omitempty), so its
+ * signature fails to verify; Adena strips them the same way.
+ */
+export function signDocMessages(msgs: Any[]): unknown[] {
+  return decodeTxMessages(msgs).map((m) => {
+    const o = m as Record<string, unknown>;
+    if (o['@type'] !== '/auth.m_create_session') return m;
+    const fixed = { ...o };
+    if (fixed.spend_period === '0' || fixed.spend_period === undefined) delete fixed.spend_period;
+    if (!fixed.spend_limit) delete fixed.spend_limit;
+    if (Array.isArray(fixed.allow_paths) && fixed.allow_paths.length === 0) delete fixed.allow_paths;
+    return fixed;
+  });
+}
+
+/** Wallet.signTransaction reads only the chain ID from its provider. */
+function chainIdOnly(chainId: string): Provider {
+  return { getStatus: async () => ({ node_info: { network: chainId } }) } as unknown as Provider;
+}
+
+async function walletFor(privateKey: Uint8Array, chainId: string): Promise<Wallet> {
+  const w = await Wallet.fromPrivateKey(privateKey);
+  w.connect(chainIdOnly(chainId));
+  return w;
+}
+
+function callMsg(caller: string, cfg: ChainConfig, call: HubCall): Any {
+  const msg = { caller, send: '', max_deposit: '', pkg_path: cfg.hubPath, func: call.func, args: call.args };
+  return { type_url: '/vm.m_call', value: MsgCall.encode(msg).finish() };
+}
+
+const txOf = (messages: Any[], fee: TxFee): Tx => ({ messages, fee, memo: '', signatures: [] });
+
+const fixedFee = (func: HubCall['func']): TxFee => ({
+  gas_wanted: BigInt(FIXED_FEES[func].gas),
+  gas_fee: `${FIXED_FEES[func].ugnot}ugnot`,
+});
+
+async function sha256(b: Uint8Array): Promise<Uint8Array> {
+  return new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(b)));
+}
+
+/** Signs tx with `w` using `acct`'s number and sequence; `sessionAddr` marks a session signature. */
+async function signWith(w: Wallet, tx: Tx, acct: AccountInfo, sessionAddr?: string): Promise<Tx> {
+  const signed = await w.signTransaction(tx, signDocMessages, { accountNumber: acct.accountNumber, sequence: acct.sequence });
+  // tm2-js-client 3.3.0 always writes session_addr: "".
+  if (sessionAddr) signed.signatures[signed.signatures.length - 1]!.session_addr = sessionAddr;
+  return signed;
+}
+
+// ----- simulation -----
+
+/** Runs tx through .app/simulate (signatures are not checked there). */
+export async function simulate(rpc: Rpc, tx: Tx): Promise<{ gasUsed: number; error?: TxError | SessionError }> {
+  const r = await rpc.abciBytes('.app/simulate', Tx.encode(tx).finish());
+  if (r.error) return { gasUsed: 0, error: r.error };
+  if (!r.value) throw new NetError('simulate: empty response');
+  const res = ResponseDeliverTx.decode(base64ToBytes(r.value));
+  const base = res.response_base;
+  const gasUsed = Number(res.gas_used);
+  if (base?.error?.type_url) return { gasUsed, error: chainError({ '@type': base.error.type_url }, base.log ?? '') };
+  return { gasUsed };
+}
+
+/**
+ * Simulates `call` as `caller` without a key (simulation skips signature
+ * checks; the caller's stored public key is used). Returns '' if the call would
+ * succeed, else the realm's panic code. Non-VM errors throw.
+ */
+export async function dryRunCall(rpc: Rpc, cfg: ChainConfig, caller: string, call: HubCall): Promise<string> {
+  const tx = txOf([callMsg(caller, cfg, call)], fixedFee(call.func));
+  tx.signatures = [{ pub_key: undefined, signature: new Uint8Array(0), session_addr: '' }];
+  const { error } = await simulate(rpc, tx);
+  if (!error) return '';
+  if (error instanceof TxError && error.vm) return error.code;
+  throw error;
+}
+
+/** gas_wanted from a simulation with a margin, and the fee at the chain's gas price. */
+async function priced(rpc: Rpc, func: HubCall['func'], gasUsed: number): Promise<TxFee> {
+  if (!gasUsed) return fixedFee(func);
+  const gas = BigInt(Math.ceil(gasUsed * GAS_MARGIN));
+  const p = await rpc.gasPrice();
+  const fee = (gas * p.amount + p.gas - 1n) / p.gas;
+  return { gas_wanted: gas, gas_fee: `${fee > 0n ? fee : 1n}ugnot` };
+}
+
+// ----- signers -----
+
+export interface KeySignerOptions {
+  rpc: Rpc;
+  cfg: ChainConfig;
+  /** The player's address: the caller the realm sees. */
+  master: string;
+  privateKey: Uint8Array;
+  /** Sign as a session of `master` (else privateKey is master's own key). */
+  session: boolean;
+  now?: () => number;
+}
+
+/** Signs hub calls with a key held in the page: the session key, or (tests, tools) the player's own. */
+export class KeyHubSigner implements HubSigner {
+  readonly mode: 'session' | 'direct';
+  private readonly wallet: Promise<Wallet>;
+  private readonly now: () => number;
+
+  constructor(private readonly o: KeySignerOptions) {
+    this.mode = o.session ? 'session' : 'direct';
+    this.wallet = walletFor(o.privateKey, o.cfg.chainId);
+    this.now = o.now ?? (() => Date.now() / 1000);
+  }
+
+  async address(): Promise<string> {
+    return (await this.wallet).getAddress();
+  }
+
+  private async account(): Promise<{ acct: AccountInfo; sessionAddr?: string }> {
+    const { rpc, master } = this.o;
+    if (!this.o.session) {
+      const acct = await rpc.account(master);
+      if (!acct) throw new TxError('std.UnknownAddressError', false, `account ${master} has no funds yet`);
+      return { acct };
+    }
+    const sessionAddr = await this.address();
+    const s = await rpc.session(master, sessionAddr);
+    if (!s) throw new SessionError('unknown session');
+    if (s.expiresAt && s.expiresAt <= this.now() + 30) throw new SessionError(`session expired at ${s.expiresAt}`);
+    return { acct: s, sessionAddr };
+  }
+
+  async send(call: HubCall, onSigned?: (s: Signed) => void): Promise<{ hash: string }> {
+    const { rpc, cfg, master } = this.o;
+    const w = await this.wallet;
+    const { acct, sessionAddr } = await this.account();
+    const msgs = [callMsg(master, cfg, call)];
+
+    const sim = await simulate(rpc, await signWith(w, txOf(msgs, fixedFee(call.func)), acct, sessionAddr));
+    if (sim.error) throw sim.error;
+    const signed = await signWith(w, txOf(msgs, await priced(rpc, call.func, sim.gasUsed)), acct, sessionAddr);
+
+    const bytes = Tx.encode(signed).finish();
+    const raw = bytesToBase64(bytes);
+    const hash = bytesToBase64(await sha256(bytes));
+    onSigned?.({ hash, raw });
+    await rpc.broadcastSync(raw);
+    return { hash };
+  }
+}
+
+/** Signs `messages` with a raw key as `acct` and broadcasts them; returns the tx hash. Tools and tests only. */
+export async function sendSigned(rpc: Rpc, cfg: ChainConfig, privateKey: Uint8Array, messages: Any[], fee: TxFee): Promise<string> {
+  const w = await walletFor(privateKey, cfg.chainId);
+  const acct = await rpc.account(await w.getAddress());
+  if (!acct) throw new TxError('std.UnknownAddressError', false);
+  const bytes = Tx.encode(await signWith(w, txOf(messages, fee), acct)).finish();
+  await rpc.broadcastSync(bytesToBase64(bytes));
+  return bytesToBase64(await sha256(bytes));
+}
+
+// ----- session keys -----
+
+export interface SessionKey {
+  privateKey: Uint8Array;
+  publicKey: Uint8Array;
+  address: string;
+}
+
+/** A fresh secp256k1 key from crypto.getRandomValues. */
+export async function newSessionKey(): Promise<SessionKey> {
+  for (;;) {
+    const privateKey = crypto.getRandomValues(new Uint8Array(32));
+    let w: Wallet;
+    try {
+      w = await Wallet.fromPrivateKey(privateKey); // rejects the ~2^-128 invalid scalars
+    } catch {
+      continue;
+    }
+    return { privateKey, publicKey: await w.getSigner().getPublicKey(), address: await w.getAddress() };
+  }
+}
+
+export interface SessionTerms {
+  expiresAt: number;
+  allowPaths: string[];
+  spendLimit: string;
+  spendPeriod: number;
+}
+
+export function sessionTerms(cfg: ChainConfig, nowS = Math.floor(Date.now() / 1000)): SessionTerms {
+  return {
+    expiresAt: nowS + SESSION_TTL_S,
+    allowPaths: [`vm/exec:${cfg.hubPath}`],
+    spendLimit: SESSION_SPEND_LIMIT,
+    spendPeriod: SESSION_SPEND_PERIOD,
+  };
+}
+
+/** MsgCreateSession as a proto Any (for signing it with a raw key). */
+export function createSessionAny(master: string, publicKey: Uint8Array, t: SessionTerms): Any {
+  const msg = {
+    creator: master,
+    session_key: secp256k1PubKeyToAny(publicKey),
+    expires_at: BigInt(t.expiresAt),
+    allow_paths: t.allowPaths,
+    spend_limit: t.spendLimit,
+    spend_period: BigInt(t.spendPeriod),
+  };
+  return { type_url: '/auth.m_create_session', value: MsgCreateSession.encode(msg).finish() };
+}
+
+/** MsgCreateSession as Adena's DoContract takes it (session_key.value: base64 of the proto PubKeySecp256k1). */
+export function createSessionMessage(master: string, publicKey: Uint8Array, t: SessionTerms) {
+  const key = secp256k1PubKeyToAny(publicKey);
+  return {
+    type: '/auth.m_create_session',
+    value: {
+      creator: master,
+      session_key: { type_url: key.type_url, value: bytesToBase64(key.value) },
+      expires_at: String(t.expiresAt),
+      allow_paths: t.allowPaths,
+      spend_limit: t.spendLimit,
+      spend_period: String(t.spendPeriod),
+    },
+  };
+}
+
+// ----- the stored key -----
+
+/**
+ * The session's private key lives in localStorage, keyed by network and
+ * player. It is a scoped key: it can only call the hub, only spend up to the
+ * session's limit, and dies after 7 days (or on revoke). Never log it.
+ */
+export interface StoredSession {
+  master: string;
+  address: string;
+  privateKey: string;
+  expiresAt: number;
+  /** pending: submitted, not yet seen on chain. */
+  status: 'pending' | 'active';
+}
+
+const hexOf = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+const bytesOfHex = (h: string) => Uint8Array.from(h.match(/../g) ?? [], (x) => parseInt(x, 16));
+
+export class SessionStore {
+  constructor(
+    private readonly storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>,
+    private readonly chainId: string,
+  ) {}
+
+  private key(master: string) {
+    return `torchbeat/session/v1/${this.chainId}/${master}`;
+  }
+
+  get(master: string): StoredSession | null {
+    try {
+      const raw = this.storage.getItem(this.key(master));
+      return raw ? (JSON.parse(raw) as StoredSession) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  put(s: StoredSession): void {
+    this.storage.setItem(this.key(s.master), JSON.stringify(s));
+  }
+
+  remove(master: string): void {
+    try {
+      this.storage.removeItem(this.key(master));
+    } catch {
+      // nothing to clean up
+    }
+  }
+}
+
+/** Waits (up to ~timeoutMs) for the session to show in chain state; reads can trail inclusion by a block. */
+async function awaitSession(rpc: Rpc, master: string, address: string, timeoutMs: number, pollMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if (await rpc.session(master, address)) return true;
+    if (Date.now() >= deadline) return false;
+    await new Promise((r) => setTimeout(r, pollMs));
+  }
+}
+
+/**
+ * Creates a session through one Adena approval and stores its key.
+ * The key is stored (pending) before the request, so an approval that lands
+ * after a reload is not lost.
+ */
+export async function createSessionWithAdena(
+  adena: AdenaApi | null,
+  rpc: Rpc,
+  cfg: ChainConfig,
+  master: string,
+  store: SessionStore,
+  opts: { pollMs?: number; timeoutMs?: number } = {},
+): Promise<KeyHubSigner> {
+  const key = await newSessionKey();
+  const terms = sessionTerms(cfg);
+  const rec: StoredSession = { master, address: key.address, privateKey: hexOf(key.privateKey), expiresAt: terms.expiresAt, status: 'pending' };
+  store.put(rec);
+  try {
+    const hash = await adenaContract(adena, [createSessionMessage(master, key.publicKey, terms)], 'torchbeat session');
+    const out = await rpc.waitTx(hash, { timeoutMs: opts.timeoutMs ?? 60_000, pollMs: opts.pollMs ?? 1000 });
+    if (out.error) throw out.error;
+  } catch (e) {
+    if (!(e instanceof NetError)) store.remove(master); // refused: the key is useless
+    throw e;
+  }
+  if (!(await awaitSession(rpc, master, key.address, opts.timeoutMs ?? 15_000, opts.pollMs ?? 1000))) {
+    throw new NetError('session not visible on chain yet');
+  }
+  store.put({ ...rec, status: 'active' });
+  return new KeyHubSigner({ rpc, cfg, master, privateKey: key.privateKey, session: true });
+}
+
+/** The stored session's signer if the chain still has it and it has not expired; drops a dead key. */
+export async function sessionSigner(rpc: Rpc, cfg: ChainConfig, master: string, store: SessionStore): Promise<KeyHubSigner | null> {
+  const rec = store.get(master);
+  if (!rec) return null;
+  if (rec.expiresAt <= Date.now() / 1000 + 60) {
+    store.remove(master);
+    return null;
+  }
+  const onChain = await rpc.session(master, rec.address);
+  if (!onChain) {
+    if (rec.status === 'active') store.remove(master); // revoked or pruned
+    return null; // a pending one may still land
+  }
+  if (rec.status === 'pending') store.put({ ...rec, status: 'active' });
+  return new KeyHubSigner({ rpc, cfg, master, privateKey: bytesOfHex(rec.privateKey), session: true });
+}

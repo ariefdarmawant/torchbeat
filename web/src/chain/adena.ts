@@ -1,0 +1,142 @@
+// Adena wallet (window.adena, checked against the v1.22.5 source): connect,
+// network switching, and DoContract as a per-call signer, the fallback when
+// no session key can sign. Adena estimates the fee and broadcasts with
+// broadcast_tx_sync; the queue then polls the hash for inclusion.
+
+import type { ChainConfig } from './config';
+import type { HubCall, HubSigner } from './queue';
+import { NetError, chainError, toBase64Hash, type Rpc, type SessionError, type TxError } from './rpc';
+
+interface AdenaResponse<T = Record<string, unknown>> {
+  code: number;
+  status: 'success' | 'failure';
+  type: string;
+  message: string;
+  data: T;
+}
+
+export interface AdenaMessage {
+  type: string;
+  value: Record<string, unknown>;
+}
+
+export interface AdenaApi {
+  AddEstablish(name: string): Promise<AdenaResponse>;
+  GetAccount(): Promise<AdenaResponse<{ address?: string; chainId?: string }>>;
+  GetNetwork(): Promise<AdenaResponse<{ chainId?: string }>>;
+  SwitchNetwork(chainId: string): Promise<AdenaResponse>;
+  AddNetwork(p: { chainId: string; chainName: string; rpcUrl: string }): Promise<AdenaResponse>;
+  DoContract(p: { messages: AdenaMessage[]; memo?: string }): Promise<AdenaResponse<{ hash?: string; error?: string | null; log?: string }>>;
+}
+
+export type WalletErrorKind = 'missing' | 'cancelled' | 'locked' | 'not-connected' | 'busy' | 'failed';
+
+/** Adena said no: the user cancelled, the wallet is locked or not connected, or a request is already open. */
+export class WalletError extends Error {
+  override name = 'WalletError';
+  constructor(
+    readonly kind: WalletErrorKind,
+    readonly code: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+// Response types from @adena-wallet/sdk (codes: 1000 not connected, 1001
+// another request open, 2000 locked, 3001/3002 account, 4000 rejected).
+const KINDS: Record<string, WalletErrorKind> = {
+  TRANSACTION_REJECTED: 'cancelled',
+  SIGN_REJECTED: 'cancelled',
+  CONNECTION_REJECTED: 'cancelled',
+  SWITCH_NETWORK_REJECTED: 'cancelled',
+  ADD_NETWORK_REJECTED: 'cancelled',
+  WALLET_LOCKED: 'locked',
+  NOT_CONNECTED: 'not-connected',
+  NO_ACCOUNT: 'not-connected',
+  ACCOUNT_MISMATCH: 'not-connected',
+  UNRESOLVED_TRANSACTION_EXISTS: 'busy',
+};
+
+function fail(r: AdenaResponse<unknown>): WalletError {
+  return new WalletError(KINDS[r.type] ?? 'failed', r.code, r.message || r.type);
+}
+
+export function getAdena(scope: unknown = globalThis): AdenaApi | null {
+  return ((scope as { adena?: AdenaApi }).adena ?? null) as AdenaApi | null;
+}
+
+function need(adena: AdenaApi | null): AdenaApi {
+  if (!adena) throw new WalletError('missing', 0, 'Adena is not installed');
+  return adena;
+}
+
+/** Asks Adena to connect this site and returns the account address. */
+export async function adenaConnect(adena: AdenaApi | null, appName = 'Torchbeat'): Promise<string> {
+  const a = need(adena);
+  const est = await a.AddEstablish(appName);
+  if (est.status !== 'success' && est.type !== 'ALREADY_CONNECTED') throw fail(est);
+  const acc = await a.GetAccount();
+  if (acc.status !== 'success' || !acc.data.address) throw fail(acc);
+  return acc.data.address;
+}
+
+/** Puts Adena on cfg's chain, adding the network first if Adena does not know it. */
+export async function ensureNetwork(adena: AdenaApi | null, cfg: ChainConfig): Promise<void> {
+  const a = need(adena);
+  const net = await a.GetNetwork();
+  if (net.status === 'success' && net.data.chainId === cfg.chainId) return;
+  let sw = await a.SwitchNetwork(cfg.chainId);
+  if (sw.status !== 'success' && sw.type === 'UNADDED_NETWORK') {
+    const add = await a.AddNetwork({ chainId: cfg.chainId, chainName: cfg.chainName, rpcUrl: cfg.rpcUrl });
+    if (add.status !== 'success' && add.type !== 'NETWORK_ALREADY_EXISTS') throw fail(add);
+    sw = await a.SwitchNetwork(cfg.chainId);
+  }
+  if (sw.status !== 'success' && sw.type !== 'REDUNDANT_CHANGE_REQUEST') throw fail(sw);
+}
+
+/** The ugnot balance of an address (for the sign-in panel's faucet prompt). */
+export function balance(rpc: Rpc, address: string): Promise<bigint> {
+  return rpc.balance(address);
+}
+
+/**
+ * Sends messages through Adena's approval popup and returns the tx hash once
+ * the node has accepted it. A CheckTx rejection throws TxError.
+ */
+export async function adenaContract(adena: AdenaApi | null, messages: AdenaMessage[], memo = ''): Promise<string> {
+  const r = await need(adena).DoContract({ messages, memo });
+  const hash = r.data?.hash;
+  if (r.status === 'success') {
+    if (!hash) throw new WalletError('failed', r.code, 'Adena returned no tx hash');
+    return toBase64Hash(hash);
+  }
+  if (r.type === 'TRANSACTION_FAILED') {
+    // A hash with no error: broadcast, but Adena lost the response. Let the caller poll it.
+    if (hash && !r.data.error && !r.data.log) return toBase64Hash(hash);
+    if (r.data.log || r.data.error) throw txFailure(r.data.log ?? '', r.data.error ?? '');
+  }
+  if (r.type === 'NETWORK_TIMEOUT') throw new NetError(r.message || 'Adena network timeout');
+  throw fail(r);
+}
+
+function txFailure(log: string, error: string): TxError | SessionError {
+  // TM2Error.toString() is "<Name>: <message>"; the name maps back to the error type.
+  const type = /^(\w+Error)\b/.exec(error)?.[1];
+  return chainError(type ? { '@type': `/std.${type}` } : null, log || error);
+}
+
+/** Signs each hub call through an Adena popup (fallback mode). */
+export class AdenaHubSigner implements HubSigner {
+  readonly mode = 'wallet' as const;
+  constructor(
+    private readonly adena: AdenaApi | null,
+    private readonly cfg: ChainConfig,
+    private readonly master: string,
+  ) {}
+
+  send(call: HubCall): Promise<{ hash: string }> {
+    const value = { caller: this.master, send: '', max_deposit: '', pkg_path: this.cfg.hubPath, func: call.func, args: call.args };
+    return adenaContract(this.adena, [{ type: '/vm.m_call', value }], 'torchbeat').then((hash) => ({ hash }));
+  }
+}
