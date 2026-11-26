@@ -18,7 +18,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { MsgCall, MsgRevokeSession, secp256k1PubKeyToAny } from '@gnolang/gno-js-client';
 import { generateKeyPair } from '@gnolang/tm2-js-client';
 import { ROOMS } from '../game/rooms';
-import type { ChainConfig } from './config';
+import { requireHub, type ChainConfig } from './config';
 import { QUEUE_EVENTS, SubmitQueue, hubChain, queueKey, type HubSigner, type QueueItem } from './queue';
 import { Rpc } from './rpc';
 import { KeyHubSigner, createSessionAny, dryRunCall, newSessionKey, sendSigned, sessionTerms, type SessionKey } from './session';
@@ -92,7 +92,7 @@ function queueFor(signer: HubSigner, fallback?: HubSigner) {
   return { q, seen };
 }
 
-const qbool = async (expr: string) => (await rpc.qeval(cfg.hubPath, expr)).trim();
+const qbool = async (expr: string) => (await rpc.qeval(requireHub(cfg), expr)).trim();
 
 describe.skipIf(!RUN)('chain layer on gnodev', () => {
   let node: ChildProcess | null = null;
@@ -134,7 +134,7 @@ describe.skipIf(!RUN)('chain layer on gnodev', () => {
       const out = await land(devtestKey, [{ type_url: '/vm.m_call', value: msg }]);
       expect(out.error, `publish ${slug}`).toBeUndefined();
     }
-    expect((await rpc.qevalString(cfg.hubPath, 'World()')).match(/"id"/g)).toHaveLength(6);
+    expect((await rpc.qevalString(requireHub(cfg), 'World()')).match(/"id"/g)).toHaveLength(6);
   }, 240_000);
 
   afterAll(async () => {

@@ -14,7 +14,7 @@ import './polyfills';
 import { MsgCall, MsgCreateSession, decodeTxMessages, secp256k1PubKeyToAny } from '@gnolang/gno-js-client';
 import { ResponseDeliverTx, Tx, Wallet, type Any, type Provider, type TxFee } from '@gnolang/tm2-js-client';
 import { adenaContract, type AdenaApi } from './adena';
-import type { ChainConfig } from './config';
+import { requireHub, type ChainConfig } from './config';
 import type { HubCall, HubSigner, Signed } from './queue';
 import { NetError, SessionError, TxError, base64ToBytes, bytesToBase64, chainError, type AccountInfo, type Rpc } from './rpc';
 
@@ -62,7 +62,7 @@ async function walletFor(privateKey: Uint8Array, chainId: string): Promise<Walle
 }
 
 function callMsg(caller: string, cfg: ChainConfig, call: HubCall): Any {
-  const msg = { caller, send: '', max_deposit: '', pkg_path: cfg.hubPath, func: call.func, args: call.args };
+  const msg = { caller, send: '', max_deposit: '', pkg_path: requireHub(cfg), func: call.func, args: call.args };
   return { type_url: '/vm.m_call', value: MsgCall.encode(msg).finish() };
 }
 
@@ -169,6 +169,7 @@ export class KeyHubSigner implements HubSigner {
 
   async send(call: HubCall, onSigned?: (s: Signed) => void): Promise<{ hash: string }> {
     const { rpc, cfg, master } = this.o;
+    requireHub(cfg);
     const w = await this.wallet;
     const { acct, sessionAddr } = await this.account();
     const msgs = [callMsg(master, cfg, call)];
@@ -228,7 +229,7 @@ export interface SessionTerms {
 export function sessionTerms(cfg: ChainConfig, nowS = Math.floor(Date.now() / 1000)): SessionTerms {
   return {
     expiresAt: nowS + SESSION_TTL_S,
-    allowPaths: [`vm/exec:${cfg.hubPath}`],
+    allowPaths: [`vm/exec:${requireHub(cfg)}`],
     spendLimit: SESSION_SPEND_LIMIT,
     spendPeriod: SESSION_SPEND_PERIOD,
   };

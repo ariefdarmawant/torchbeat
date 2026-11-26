@@ -1,14 +1,31 @@
 import { describe, expect, it } from 'vitest';
-import { chainConfig } from './config';
+import { chainConfig, requireHub } from './config';
 import { launchRooms } from '../game/rooms';
 
 describe('chainConfig', () => {
-  it('defaults to Onyx and the source tree hub', () => {
-    const c = chainConfig({});
-    expect(c.network).toBe('onyx');
-    expect(c.chainId).toBe('onyx-1');
+  it('defaults to Onyx with no hub: nothing to read or sign for until VITE_TB_HUB is set', () => {
+    for (const c of [chainConfig({}), chainConfig({ network: 'onyx' }), chainConfig({ network: 'onyx', hub: '' })]) {
+      expect(c.network).toBe('onyx');
+      expect(c.chainId).toBe('onyx-1');
+      expect(c.hubPath).toBeNull();
+      expect(() => requireHub(c)).toThrow(/VITE_TB_HUB/);
+      // The embedded launch rooms still need IDs to be played offline; nothing is read from them.
+      expect(c.roomPrefix).toBe('gno.land/r/tbdev/torchbeat/rooms/');
+    }
+  });
+
+  it('keeps the source tree hub as the default only for the local preset', () => {
+    const c = chainConfig({ network: 'local' });
     expect(c.hubPath).toBe('gno.land/r/tbdev/torchbeat/v1');
+    expect(requireHub(c)).toBe('gno.land/r/tbdev/torchbeat/v1');
     expect(c.roomPrefix).toBe('gno.land/r/tbdev/torchbeat/rooms/');
+  });
+
+  it('takes the hub on Onyx from VITE_TB_HUB', () => {
+    const hub = 'gno.land/r/g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5/torchbeat/v1';
+    const c = chainConfig({ network: 'onyx', hub });
+    expect(requireHub(c)).toBe(hub);
+    expect(c.roomPrefix).toBe('gno.land/r/g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5/torchbeat/rooms/');
   });
 
   it('takes the hub of a deploy under another namespace (VITE_TB_HUB)', () => {
@@ -20,7 +37,7 @@ describe('chainConfig', () => {
   });
 
   it('treats an empty hub as unset', () => {
-    expect(chainConfig({ hub: '' }).hubPath).toBe('gno.land/r/tbdev/torchbeat/v1');
+    expect(chainConfig({ network: 'local', hub: '' }).hubPath).toBe('gno.land/r/tbdev/torchbeat/v1');
   });
 
   it('refuses a hub that is not gno.land/r/<ns>/torchbeat/v1', () => {

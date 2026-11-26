@@ -189,21 +189,19 @@ pkg_status() {
   [ -n "$ST" ] || { QERR="$out"; return 1; }
 }
 
-# wait_live PATH: polls until PATH is live, or dies on timeout or rejection.
+# wait_live PATH: polls until PATH is live, or dies at the end of the --wait
+# window or on a submission that can never be enabled. "absent" right after a
+# successful addpkg is waited out too: a lagging RPC replica can report it.
 wait_live() {
-  local start=$SECONDS absent=0 msg last=""
+  local start=$SECONDS msg last=""
   while :; do
     if pkg_status "$1"; then
       case "$ST" in
         live) echo "  live"; return 0 ;;
         inert)
-          absent=0
           msg="uploaded, not enabled yet${REASON:+: $REASON}"
           case "$REASON" in *"can never be enabled"*) die "$1: $REASON" ;; esac ;;
-        *)
-          absent=$((absent + 1))
-          [ "$absent" -lt 3 ] || die "$1 is not on the chain after a successful addpkg; it may have been rejected"
-          msg="not visible yet" ;;
+        *) msg="not visible on $REMOTE yet (the node may be behind, or the upload was rejected)" ;;
       esac
     else
       msg="status query failed: $(tail -1 <<<"$QERR")"
@@ -211,7 +209,7 @@ wait_live() {
     [ "$msg" = "$last" ] || echo "  $msg"
     last="$msg"
     [ $((SECONDS - start)) -lt "$WAIT" ] ||
-      die "$1 is still not live after ${WAIT}s ($msg). Run the same command again later: it picks up where it stopped."
+      die "$1 is still not live after ${WAIT}s ($msg). Run the same command again: it resumes safely, skipping live and uploaded packages."
     sleep "$POLL"
   done
 }

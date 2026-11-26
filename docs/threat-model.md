@@ -117,6 +117,12 @@ up to the limit on hub calls as the player until it expires. The allow path
 covers every hub function, so the hub admin should not sign in to the web client
 with the admin key: a session would carry `SetHidden` and `TransferAdmin`.
 
+The hub path is fixed at build time. An Onyx build without `VITE_TB_HUB` has
+no hub at all: it reads nothing from the chain and refuses to sign or create a
+session (`requireHub` in `web/src/chain/config.ts`), so it can never be steered
+to whoever registers the source tree's placeholder namespace. Only the local
+gnodev preset defaults to `gno.land/r/tbdev/torchbeat/v1`.
+
 ### Unpaged reads
 
 `PlayerData` returns every room a player has cleared in one string. The map has
@@ -150,6 +156,11 @@ render (`render_gas_test.gno` probes).
   gnodev v1.8.0-rc.1. In particular, the hub's addpkg used 106.0M gas on gnodev,
   and the design notes put Onyx's package enable step at about 100M; whether
   that limit applies to the hub's upload has not been checked.
+- **Upload charge.** Under the inert code submission policy, governance can set
+  `inert_submission_charge`: a flat fee taken from the uploader on every addpkg
+  and kept, not refunded (off by default, capped at 1000 GNOT; `keeper.go` and
+  `params.go` in gno.land's `pkg/sdk/vm`). Whether Onyx sets it is not checked,
+  and none of the costs in this repo include it.
 - **Adena.** The sign-in and Forge publish flows were built against Adena's
   source API and tested with a local signer, not with the Adena extension and a
   real wallet.

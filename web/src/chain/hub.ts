@@ -3,7 +3,7 @@
 // cached for the page session; a failed read is not cached. Small on purpose:
 // it loads with the game, while the signing code is a separate chunk.
 
-import type { ChainConfig } from './config';
+import { requireHub, type ChainConfig } from './config';
 import type { Room } from '../game/rooms';
 import { ROOMS } from '../game/rooms';
 import type { WorldRoom } from '../game/progress';
@@ -55,8 +55,9 @@ export function shortAddr(a: string): string {
   return a.length > 12 ? `${a.slice(0, 6)}…${a.slice(-4)}` : a;
 }
 
-/** The room's page on gnoweb, where the chain draws its best run. */
+/** The room's page on gnoweb, where the chain draws its best run; with no hub configured, the room realm's own page. */
 export function roomPageUrl(cfg: ChainConfig, roomID: string): string {
+  if (!cfg.hubPath) return `${cfg.gnowebUrl}${roomID.replace(/^gno\.land/, '')}`;
   return `${cfg.gnowebUrl}${cfg.hubPath.replace(/^gno\.land/, '')}:room/${roomID}`;
 }
 
@@ -96,11 +97,17 @@ export class HubReader {
     readonly cfg: ChainConfig,
   ) {}
 
-  /** One cached qeval, parsed. A rejection drops the entry so the next call retries. */
-  private read<T>(key: string, pkg: string, expr: string, parse: (s: string) => T): Promise<T> {
+  /**
+   * One cached qeval, parsed, on the hub unless `pkg` names another realm. A
+   * rejection drops the entry so the next call retries. A hub read rejects
+   * when the build has no hub.
+   */
+  private read<T>(key: string, expr: string, parse: (s: string) => T, pkg: () => string = () => requireHub(this.cfg)): Promise<T> {
     let p = this.cache.get(key) as Promise<T> | undefined;
     if (!p) {
-      p = this.rpc.qevalString(pkg, expr).then(parse);
+      p = Promise.resolve()
+        .then(() => this.rpc.qevalString(pkg(), expr))
+        .then(parse);
       this.cache.set(key, p);
       p.catch(() => this.cache.get(key) === p && this.cache.delete(key));
     }
@@ -108,7 +115,7 @@ export class HubReader {
   }
 
   world(): Promise<WorldRoom[]> {
-    return this.read('world', this.cfg.hubPath, 'World()', (s) => {
+    return this.read('world', 'World()', (s) => {
       const v: unknown = JSON.parse(s);
       if (!isWorld(v)) throw new Error('World() returned no rooms');
       return v.map((r) => ({ id: r.id, name: r.name, x: r.x, y: r.y, clears: Number(r.clears) || 0, hidden: !!r.hidden }));
@@ -116,7 +123,7 @@ export class HubReader {
   }
 
   roomData(id: string): Promise<RoomInfo> {
-    return this.read(`room:${id}`, this.cfg.hubPath, `RoomData(${q(id)})`, (s) => {
+    return this.read(`room:${id}`, `RoomData(${q(id)})`, (s) => {
       const v = JSON.parse(s) as RoomInfo;
       if (typeof v.grid !== 'string') throw new Error(`no room ${id}`);
       return v;
@@ -124,16 +131,16 @@ export class HubReader {
   }
 
   board(id: string): Promise<BoardEntry[]> {
-    return this.read(`board:${id}`, this.cfg.hubPath, `Board(${q(id)})`, (s) => JSON.parse(s) as BoardEntry[]);
+    return this.read(`board:${id}`, `Board(${q(id)})`, (s) => JSON.parse(s) as BoardEntry[]);
   }
 
   playerData(addr: string): Promise<PlayerInfo> {
-    return this.read(`player:${addr}`, this.cfg.hubPath, `PlayerData(${q(addr)})`, (s) => JSON.parse(s) as PlayerInfo);
+    return this.read(`player:${addr}`, `PlayerData(${q(addr)})`, (s) => JSON.parse(s) as PlayerInfo);
   }
 
   /** Verify is never cached: the answer depends on the chain's state at that moment. */
   async verify(roomID: string, log: string, relic: number, owner: string): Promise<VerifyOutcome> {
-    const s = await this.rpc.qevalString(this.cfg.hubPath, `Verify(${q(roomID)}, ${q(log)}, ${relic}, ${q(owner)})`);
+    const s = await this.rpc.qevalString(requireHub(this.cfg), `Verify(${q(roomID)}, ${q(log)}, ${relic}, ${q(owner)})`);
     const v = JSON.parse(s) as Record<string, unknown>;
     if (v.ok === true) return { ok: true, beats: Number(v.beats), damage: Number(v.damage), stars: Number(v.stars), route: String(v.route ?? '') };
     return { ok: false, reason: String(v.reason ?? 'unknown'), beat: Number(v.beat ?? 0) };
@@ -146,7 +153,7 @@ export class HubReader {
    * next time.
    */
   displayName(addr: string): Promise<string> {
-    return this.read(`name:${addr}`, USERS, `ResolveAddress(address(${q(addr)})).Name()`, (s) => (s ? `@${s}` : shortAddr(addr))).catch((e: unknown) => {
+    return this.read(`name:${addr}`, `ResolveAddress(address(${q(addr)})).Name()`, (s) => (s ? `@${s}` : shortAddr(addr)), () => USERS).catch((e: unknown) => {
       const fallback = Promise.resolve(shortAddr(addr));
       if (!(e instanceof NetError)) this.cache.set(`name:${addr}`, fallback);
       return fallback;

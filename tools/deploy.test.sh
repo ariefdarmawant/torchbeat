@@ -89,15 +89,44 @@ ok "build: 10 packages under $NS and $TNS, no placeholders, no tests, gno lint c
 
 # Swapped placeholder names must not chain into each other, and stray files stay behind.
 SWAP="$TMP/build-swap"
-touch "$ROOT/gno/p/tbdev/torchbeat/sim/.DS_Store"
-SW_OUT="$(GNOKEY="$TMP/bin/gnokey-forbidden" "$DEPLOY" --dry-run --ns tbother --tavern-ns tbdev --play-url "$PLAY" --build-dir "$SWAP" 2>&1)" ||
-  { rm -f "$ROOT/gno/p/tbdev/torchbeat/sim/.DS_Store"; echo "$SW_OUT" >&2; fail "dry run with swapped namespaces failed"; }
-rm -f "$ROOT/gno/p/tbdev/torchbeat/sim/.DS_Store"
+# A copy of the repo's gno/ (deploy.sh finds it beside its own tools/), so the
+# stray file never lands in the real source tree.
+COPY="$TMP/src-copy"
+mkdir -p "$COPY/tools"
+cp "$DEPLOY" "$COPY/tools/deploy.sh"
+cp -R "$ROOT/gno" "$COPY/gno"
+touch "$COPY/gno/p/tbdev/torchbeat/sim/.DS_Store"
+SW_OUT="$(GNOKEY="$TMP/bin/gnokey-forbidden" "$COPY/tools/deploy.sh" --dry-run --ns tbother --tavern-ns tbdev --play-url "$PLAY" --build-dir "$SWAP" 2>&1)" ||
+  { echo "$SW_OUT" >&2; fail "dry run with swapped namespaces failed"; }
 grep -qx 'module = "gno.land/r/tbother/torchbeat/v1"' "$SWAP/r/tbother/torchbeat/v1/gnomod.toml" || fail "swap: hub module"
 grep -q '"gno.land/p/tbother/torchbeat/sim"' "$SWAP/r/tbother/torchbeat/v1/hub.gno" || fail "swap: hub imports sim from tbother"
 grep -q 'torchbeat "gno.land/r/tbother/torchbeat/v1"' "$SWAP/r/tbdev/tavern/tavern.gno" || fail "swap: tavern imports the tbother hub"
 [ ! -e "$SWAP/p/tbother/torchbeat/sim/.DS_Store" ] || fail "stray file copied into the build"
 ok "swapped namespaces map one to one; only .gno, gnomod.toml and README.md are copied"
+
+# --- 2b. a package that stays absent after addpkg -------------------------------------
+# A lagging RPC replica can answer "absent" for a while: deploy.sh waits the
+# whole --wait window before giving up, and says a rerun resumes safely.
+STUB_LOG="$TMP/stub.log"
+cat >"$TMP/bin/gnokey-absent" <<STUB
+#!/usr/bin/env bash
+case "\$1" in
+  list) echo "0. k (local) - addr: $NS pub: x, path: <nil>" ;;
+  query) echo "query \$*" >>"$STUB_LOG"; echo "height: 0"; echo 'data: {"path":"x","status":"absent"}' ;;
+  maketx) echo "maketx \$*" >>"$STUB_LOG"; echo "OK!" ;;
+  *) exit 1 ;;
+esac
+STUB
+chmod +x "$TMP/bin/gnokey-absent"
+if AB_OUT="$(GNOKEY="$TMP/bin/gnokey-absent" "$DEPLOY" --ns tbtest --key k --remote 127.0.0.1:1 --chain-id dev \
+  --play-url "$PLAY" --poll 1 --wait 4 --build-dir "$TMP/build-absent" 2>&1)"; then
+  echo "$AB_OUT" >&2; fail "deploy succeeded with a package that never appeared"
+fi
+grep -q 'Run the same command again' <<<"$AB_OUT" || { echo "$AB_OUT" >&2; fail "absent: no resume advice"; }
+[ "$(grep -c '^maketx' "$STUB_LOG")" = 1 ] || fail "absent: want exactly one addpkg sent"
+POLLS="$(sed -n '/^maketx/,$p' "$STUB_LOG" | grep -c 'qpkgmeta_json')"
+[ "$POLLS" -ge 4 ] || { cat "$STUB_LOG" >&2; fail "absent: gave up after $POLLS polls, before the 4 s window"; }
+ok "a package still absent after addpkg is polled for the whole wait, then a rerun is advised"
 
 # --- 3. dry run: the printed commands ---------------------------------------------
 ADDS="$(grep 'maketx addpkg' <<<"$DRY" | sed -n 's/.*-pkgpath \([^ ]*\).*/\1/p' | tr '\n' ' ')"

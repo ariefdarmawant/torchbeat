@@ -54,7 +54,7 @@ import {
   type PkgUpdate,
 } from './publish';
 import { adenaConnect, adenaContract, ensureNetwork, getAdena } from '../chain/adena';
-import type { ChainConfig } from '../chain/config';
+import { requireHub, type ChainConfig } from '../chain/config';
 import { TxError, type Rpc } from '../chain/rpc';
 import type { Room } from '../game/rooms';
 import { RELICS } from '../game/progress';
@@ -1081,6 +1081,7 @@ export class Forge {
   // ----- the cell and CheckRoom -----
 
   private async ownerFlag(): Promise<boolean> {
+    if (!this.d.cfg.hubPath) return false; // no hub in this build: nothing to own
     if (this.owner === undefined) this.owner = await hubOwner(this.d.rpc, this.d.cfg.hubPath);
     return !!this.owner && this.owner === this.author;
   }
@@ -1115,7 +1116,7 @@ export class Forge {
         const owner = await this.ownerFlag();
         const result = await checkPlacement(
           this.d.rpc,
-          this.d.cfg.hubPath,
+          requireHub(this.d.cfg),
           { roomID: id, name: d.name, objective: d.objective, grid: gridOf(d.map), props: propsOf(d.map), chest: this.chestRelic(), proof: d.proof!.log, x: c.x, y: c.y },
           { rooms: this.d.world().rooms, owner },
         );
@@ -1163,7 +1164,7 @@ export class Forge {
       proof: d.proof!.log,
       lore: d.lore,
       sealed: d.sealed,
-      hubPath: this.d.cfg.hubPath,
+      hubPath: requireHub(this.d.cfg),
     });
     this.view = 'export';
     this.setFoot('export');

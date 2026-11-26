@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { HubReader, OFFLINE_WORLD, WorldFeed, loadWorld, roomFromData, roomPageUrl, shortAddr, type HubQuery, type LoadedWorld } from './hub';
 import { NetError, TxError } from './rpc';
-import { NETWORKS } from './config';
+import { NETWORKS, chainConfig } from './config';
 import { ROOMS } from '../game/rooms';
 
 const cfg = NETWORKS.local;
@@ -218,7 +218,23 @@ describe('room data', () => {
   });
 
   it('links a room page on gnoweb for each network', () => {
-    expect(roomPageUrl(NETWORKS.onyx, CELLAR.id)).toBe(`https://onyx.testnets.gno.land/r/tbdev/torchbeat/v1:room/${CELLAR.id}`);
+    expect(roomPageUrl(chainConfig({ network: 'onyx', hub: 'gno.land/r/tbdev/torchbeat/v1' }), CELLAR.id)).toBe(`https://onyx.testnets.gno.land/r/tbdev/torchbeat/v1:room/${CELLAR.id}`);
     expect(roomPageUrl(NETWORKS.local, CELLAR.id)).toBe(`http://127.0.0.1:8888/r/tbdev/torchbeat/v1:room/${CELLAR.id}`);
+  });
+});
+
+describe('a build with no hub', () => {
+  const none = chainConfig({ network: 'onyx' });
+  it('reads nothing from the chain and plays the launch rooms offline', async () => {
+    const q = fakeQuery({ 'World()': WORLD_JSON });
+    const hub = new HubReader(q, none);
+    await expect(hub.world()).rejects.toThrow(/VITE_TB_HUB/);
+    await expect(hub.verify(CELLAR.id, CELLAR.proof, 0, '')).rejects.toThrow(/VITE_TB_HUB/);
+    const w = await loadWorld(hub, { timeoutMs: 100 });
+    expect(w.source).toBe('offline');
+    expect(q.calls).toEqual([]);
+  });
+  it('links a room to its own realm page, not to a guessed hub', () => {
+    expect(roomPageUrl(none, CELLAR.id)).toBe(`https://onyx.testnets.gno.land${CELLAR.id.replace(/^gno\.land/, '')}`);
   });
 });

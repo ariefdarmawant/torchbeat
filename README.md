@@ -37,9 +37,16 @@ cd web && npm ci && npm run dev
 ```
 
 The game opens straight into Cellar Door. The first key starts the music and
-the run. When the client cannot read a hub (by default it looks on Onyx, where
-none is deployed yet), the six launch rooms play offline and a banner says so. Guest clears are kept in the browser; after you sign in with Adena,
+the run. Guest clears are kept in the browser; after you sign in with Adena,
 "Claim your N clears" submits them in order.
+
+A build for Onyx needs `VITE_TB_HUB`, the hub it reads and signs for
+(`tools/deploy.sh` prints it). Without it the client never touches the chain:
+it plays the six launch rooms offline, says so in a banner, and refuses to sign
+in, so it cannot be pointed at a hub nobody here controls. Only the `local`
+preset (`VITE_TB_NETWORK=local`, gnodev) defaults to the source tree's
+`gno.land/r/tbdev/torchbeat/v1`. When a configured hub cannot be reached, the
+launch rooms also play offline until it answers.
 
 | Key | Action |
 |---|---|
@@ -169,7 +176,8 @@ What it does:
    enabling it.
 3. Calls each room's `Publish` in map order: cellar, leap, waltz, gallery, gate,
    bridge. Each cell touches one published before it.
-4. Prints the settings for the web build, for example:
+4. Prints the settings for the web build (an Onyx build without
+   `VITE_TB_HUB` stays offline), for example:
 
    ```
    VITE_TB_NETWORK=onyx
@@ -241,7 +249,9 @@ namespace):
 
 Storage locks 100 ugnot per byte (on gnodev, 24,128 bytes cost 2,412,800
 ugnot). A full deploy stores 369,094 bytes, about 36.9 GNOT in deposits, plus
-0.835 GNOT in fees. Of that, the tavern's key pays about 3.4 GNOT.
+0.835 GNOT in fees. Of that, the tavern's key pays about 3.4 GNOT. A chain
+that charges per upload adds that charge 10 times (see
+[What has been checked](#what-has-been-checked)).
 
 **A Forge room** at the editor's limits (20x14, 16 monsters, a 240-beat proof):
 addpkg 26,894,244 gas and 12,943 bytes (about 1.3 GNOT), `Publish` 75,703,191
@@ -280,6 +290,11 @@ Not checked yet:
 - a deploy to Onyx, including the approver enabling the packages; the hub's
   upload used 106M gas on gnodev, and Onyx's enable step is reported to be
   capped near 100M;
+- Onyx's per-upload charge: under the inert code submission policy, governance
+  can set `inert_submission_charge`, a flat fee taken from the uploader on every
+  addpkg and not refunded (off by default, capped at 1000 GNOT; `keeper.go` and
+  `params.go` in gno.land's `pkg/sdk/vm`). The costs above leave it out; a full
+  deploy is 10 uploads and a Forge room 1;
 - Adena with a real wallet (sign-in and the Forge's `Publish`);
 - the audio, by ear.
 

@@ -3,7 +3,7 @@
 // no session key can sign. Adena estimates the fee and broadcasts with
 // broadcast_tx_sync; the queue then polls the hash for inclusion.
 
-import type { ChainConfig } from './config';
+import { requireHub, type ChainConfig } from './config';
 import type { HubCall, HubSigner } from './queue';
 import { NetError, chainError, toBase64Hash, type Rpc, type SessionError, type TxError } from './rpc';
 
@@ -135,8 +135,8 @@ export class AdenaHubSigner implements HubSigner {
     readonly master: string,
   ) {}
 
-  send(call: HubCall): Promise<{ hash: string }> {
-    const value = { caller: this.master, send: '', max_deposit: '', pkg_path: this.cfg.hubPath, func: call.func, args: call.args };
+  async send(call: HubCall): Promise<{ hash: string }> {
+    const value = { caller: this.master, send: '', max_deposit: '', pkg_path: requireHub(this.cfg), func: call.func, args: call.args };
     return adenaContract(this.adena, [{ type: '/vm.m_call', value }], 'torchbeat').then((hash) => ({ hash }));
   }
 }

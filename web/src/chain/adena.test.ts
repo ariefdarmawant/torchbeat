@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { AdenaHubSigner, WalletError, adenaConnect, adenaContract, ensureNetwork, type AdenaApi } from './adena';
-import { NETWORKS } from './config';
+import { chainConfig } from './config';
 import { NetError } from './rpc';
 
-const cfg = NETWORKS.onyx;
+const cfg = chainConfig({ network: 'onyx', hub: 'gno.land/r/tbdev/torchbeat/v1' });
 const MASTER = 'g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5';
 const ok = (data: Record<string, unknown> = {}, type = 'SUCCESS') => ({ code: 0, status: 'success' as const, type, message: '', data });
 const no = (code: number, type: string, data: Record<string, unknown> = {}) => ({ code, status: 'failure' as const, type, message: type, data });
@@ -82,5 +82,14 @@ describe('adena', () => {
     await expect(adenaContract(api, [])).rejects.toEqual(expect.objectContaining({ code: 'locked', vm: true }));
     expect(await adenaContract(api, [])).toMatch(/=$/);
     await expect(adenaContract(api, [])).rejects.toBeInstanceOf(NetError);
+  });
+});
+
+describe('AdenaHubSigner with no hub', () => {
+  it('refuses before Adena is asked anything', async () => {
+    const { api, calls } = fake({});
+    const signer = new AdenaHubSigner(api, chainConfig({ network: 'onyx' }), MASTER);
+    await expect(signer.send({ func: 'Commit', args: ['r', 'h'] })).rejects.toThrow(/VITE_TB_HUB/);
+    expect(calls).toEqual([]);
   });
 });

@@ -234,6 +234,8 @@ export class Shell {
 
   /** The world from the chain within 4 s, else the launch rooms; the feed upgrades to the chain world whenever it answers. */
   private async loadWorld(): Promise<void> {
+    // A build with no hub (VITE_TB_HUB unset on Onyx) never touches the chain.
+    if (!this.cfg.hubPath) return this.applyWorld({ source: 'offline', rooms: OFFLINE_WORLD, error: 'no hub is set for this build' });
     this.feed = new WorldFeed(this.hub, (w) => this.worldOnline(w));
     this.applyWorld(await this.feed.start());
   }
@@ -243,7 +245,9 @@ export class Shell {
     document.body.dataset.world_source = w.source;
     const banner = $('#banner');
     banner.hidden = w.source !== 'offline';
-    banner.textContent = 'Offline. Playing the launch rooms.';
+    banner.textContent = this.cfg.hubPath
+      ? 'Offline. Playing the launch rooms.'
+      : 'This build has no hub set, so it plays the launch rooms offline and cannot save clears.';
     if (w.source === 'offline') console.warn('torchbeat: world offline:', w.error);
     else void this.prefetchGrids();
     this.refreshWorldView();
@@ -772,6 +776,7 @@ export class Shell {
 
   private async resumeAccount(): Promise<void> {
     if (__TB_DEV_MNEMONIC__) return; // a dev build signs in with the dev key on request
+    if (!this.cfg.hubPath) return; // no hub to sign for
     // Only fetch the signing chunk early when this browser has played as an account on this chain.
     if (!this.store.getItem(`torchbeat/account/v1/${this.cfg.chainId}`)) return;
     try {
@@ -814,6 +819,10 @@ export class Shell {
   }
 
   private async openSignin(): Promise<void> {
+    if (!this.cfg.hubPath) {
+      this.notices.show('This build has no hub set (VITE_TB_HUB), so clears cannot be saved. Guest play works.', 'bad', 7000);
+      return;
+    }
     if (this.world.isOpen) this.closeWorld();
     this.si = { ...this.si, open: true, error: null };
     $('#signin').hidden = false;

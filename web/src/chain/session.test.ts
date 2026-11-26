@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { MsgCall, PUB_KEY_SECP256K1_TYPE_URL } from '@gnolang/gno-js-client';
 import { PubKeySecp256k1, ResponseDeliverTx, Tx, Wallet, type Provider } from '@gnolang/tm2-js-client';
 import { WalletError, type AdenaApi } from './adena';
-import { NETWORKS } from './config';
+import { chainConfig, requireHub } from './config';
 import { Rpc, base64ToBytes, bytesToBase64 } from './rpc';
 import {
   KeyHubSigner,
@@ -18,7 +18,7 @@ import {
   signOut,
 } from './session';
 
-const cfg = NETWORKS.onyx;
+const cfg = chainConfig({ network: 'onyx', hub: 'gno.land/r/tbdev/torchbeat/v1' });
 const MASTER = 'g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5';
 const nowS = () => Math.floor(Date.now() / 1000);
 
@@ -101,7 +101,7 @@ describe('signDocMessages', () => {
     const full = signDocMessages([createSessionAny(MASTER, key, { expiresAt: 5, allowPaths: ['vm/exec:a/b'], spendLimit: '9ugnot', spendPeriod: 60 })]);
     expect(full[0]).toMatchObject({ allow_paths: ['vm/exec:a/b'], spend_limit: '9ugnot', spend_period: '60' });
 
-    const call = MsgCall.encode({ caller: MASTER, send: '', max_deposit: '', pkg_path: cfg.hubPath, func: 'Cancel', args: [] }).finish();
+    const call = MsgCall.encode({ caller: MASTER, send: '', max_deposit: '', pkg_path: requireHub(cfg), func: 'Cancel', args: [] }).finish();
     expect(signDocMessages([{ type_url: '/vm.m_call', value: call }])[0]).toEqual({
       '@type': '/vm.m_call',
       caller: MASTER,
@@ -284,5 +284,17 @@ describe('signOut', () => {
     signOut(store, MASTER, { setSigner: (s) => void signers.push(s) });
     expect(store.get(MASTER)).toBeNull();
     expect(signers).toEqual([null]);
+  });
+});
+
+describe('a build with no hub', () => {
+  const none = chainConfig({ network: 'onyx' });
+  it('refuses to make session terms, so no session is ever allowed on a guessed hub', () => {
+    expect(() => sessionTerms(none)).toThrow(/VITE_TB_HUB/);
+  });
+  it('refuses to sign a hub call with a session key', async () => {
+    const key = await newSessionKey();
+    const signer = new KeyHubSigner({ rpc: new Rpc('http://127.0.0.1:1'), cfg: none, master: MASTER, privateKey: key.privateKey, session: true });
+    await expect(signer.send({ func: 'Commit', args: ['r', 'h'] })).rejects.toThrow(/VITE_TB_HUB/);
   });
 });

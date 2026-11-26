@@ -30,7 +30,7 @@
 import { WalletError } from './adena';
 import { HOLDS_COMMIT, QUEUE_EVENTS, holdsCommit } from './hold';
 import { commitHash, randomSalt } from './commit';
-import type { ChainConfig } from './config';
+import { requireHub, type ChainConfig } from './config';
 import { NetError, SessionError, TxError, type Rpc, type TxOutcome } from './rpc';
 import { dryRunCall } from './session';
 
@@ -675,7 +675,7 @@ export function hubChain(rpc: Rpc, cfg: ChainConfig, opts: { txTimeoutMs?: numbe
   const q = (s: string) => JSON.stringify(s);
   return {
     async verify(c) {
-      const out = await rpc.qevalString(cfg.hubPath, `Verify(${q(c.roomID)}, ${q(c.log)}, ${c.relic}, ${q(c.owner)})`);
+      const out = await rpc.qevalString(requireHub(cfg), `Verify(${q(c.roomID)}, ${q(c.log)}, ${c.relic}, ${q(c.owner)})`);
       const r = JSON.parse(out) as { ok: boolean; reason?: string; beats?: number; damage?: number };
       return r.ok ? { ok: true, beats: r.beats, damage: r.damage } : { ok: false, reason: r.reason ?? 'unknown' };
     },
@@ -695,7 +695,7 @@ export function hubChain(rpc: Rpc, cfg: ChainConfig, opts: { txTimeoutMs?: numbe
     dryRunReveal: (item) =>
       dryRunCall(rpc, cfg, item.owner, { func: 'Reveal', args: [item.roomID, item.log, String(item.relic), item.salt] }),
     async progress(owner, roomID) {
-      const data = JSON.parse(await rpc.qevalString(cfg.hubPath, `PlayerData(${q(owner)})`)) as {
+      const data = JSON.parse(await rpc.qevalString(requireHub(cfg), `PlayerData(${q(owner)})`)) as {
         rooms?: { id: string; best: number; damage: number }[];
       };
       const r = data.rooms?.find((x) => x.id === roomID);

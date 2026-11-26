@@ -1,7 +1,12 @@
 // Network presets. The build variable VITE_TB_NETWORK picks one (default onyx);
 // VITE_TB_RPC overrides the RPC URL (handy for a gnodev on another port);
-// VITE_TB_HUB points the client at a hub deployed under another namespace
-// (tools/deploy.sh prints it), and the launch rooms are looked for beside it.
+// VITE_TB_HUB is the hub the client reads and signs for (tools/deploy.sh prints
+// it), and the launch rooms are looked for beside it.
+//
+// Only the local preset has a default hub (the source tree's gno.land/r/tbdev,
+// which gnodev loads). On Onyx nobody here controls tbdev, so a build without
+// VITE_TB_HUB has no hub: it reads nothing from the chain, signs nothing and
+// plays the embedded launch rooms offline.
 
 export type NetworkName = 'local' | 'onyx';
 
@@ -10,8 +15,8 @@ export interface ChainConfig {
   chainId: string;
   chainName: string;
   rpcUrl: string;
-  /** The hub realm: every Commit, Reveal and read goes here. */
-  hubPath: string;
+  /** The hub realm: every Commit, Reveal and read goes here. null: none was configured (see requireHub). */
+  hubPath: string | null;
   /** Launch rooms live under this prefix (room IDs are realm paths). */
   roomPrefix: string;
   /** gnoweb for this chain: room pages live at <gnowebUrl>/r/.../v1:room/<id>. */
@@ -37,7 +42,7 @@ export const NETWORKS: Record<NetworkName, ChainConfig> = {
     chainId: 'onyx-1',
     chainName: 'Onyx testnet',
     rpcUrl: 'https://rpc.onyx.testnets.gno.land:443',
-    hubPath: HUB,
+    hubPath: null,
     roomPrefix: ROOMS,
     gnowebUrl: 'https://onyx.testnets.gno.land',
   },
@@ -57,6 +62,12 @@ export interface BuildChoice {
 // its value. Anything else (passing import.meta.env, or `import.meta.env?.X`)
 // makes Vite inline the whole env object, every VITE_ variable included.
 const BUILD: BuildChoice = { network: import.meta.env.VITE_TB_NETWORK, rpc: import.meta.env.VITE_TB_RPC, hub: import.meta.env.VITE_TB_HUB };
+
+/** The configured hub's path; throws when the build has none, so nothing is read or signed for a guessed one. */
+export function requireHub(cfg: ChainConfig): string {
+  if (cfg.hubPath) return cfg.hubPath;
+  throw new Error(`no hub is set for ${cfg.chainName}: build with VITE_TB_HUB=gno.land/r/<namespace>/torchbeat/v1`);
+}
 
 export function chainConfig(b: BuildChoice = BUILD): ChainConfig {
   const name = b.network ?? 'onyx';
