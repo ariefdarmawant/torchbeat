@@ -3,6 +3,7 @@ dist/
 *.log
 .DS_Store
 wasm/sim/
+wasm/gen/
 web/public/sim.wasm
 web/public/wasm_exec.js
 tools/e2e-out/

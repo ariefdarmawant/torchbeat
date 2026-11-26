@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Compiles the Gno sim package as plain Go: copies sim/*.gno (no tests, no
-# filetests) into wasm/sim/*.go, builds the browser bundle and copies Go's JS glue.
+# Compiles the Gno sim and gen packages as plain Go: copies sim/*.gno and
+# gen/*.gno (no tests, no filetests) into wasm/sim/*.go and wasm/gen/*.go (gen's
+# import of sim rewritten to the local copy), builds the browser bundle and
+# copies Go's JS glue.
 set -euo pipefail
 cd "$(dirname "$0")"
-echo "build.sh: generating wasm/sim from the Gno sources (go test ./... needs this first on a fresh checkout)"
+echo "build.sh: generating wasm/sim and wasm/gen from the Gno sources (go test ./... needs this first on a fresh checkout)"
 
 SRC=../gno/p/tbdev/torchbeat/sim
 rm -rf sim
@@ -11,6 +13,14 @@ mkdir sim
 for f in "$SRC"/*.gno; do
   case "$f" in *_test.gno) continue ;; esac
   cp "$f" "sim/$(basename "${f%.gno}").go"
+done
+
+GEN=../gno/p/tbdev/torchbeat/gen
+rm -rf gen
+mkdir gen
+for f in "$GEN"/*.gno; do
+  case "$f" in *_test.gno) continue ;; esac
+  sed 's#"gno.land/p/tbdev/torchbeat/sim"#"torchbeat/wasm/sim"#' "$f" > "gen/$(basename "${f%.gno}").go"
 done
 
 PUBLIC=../web/public
