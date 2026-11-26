@@ -18,10 +18,11 @@ export interface Light {
   glow?: number;
 }
 
-const BANDS = 6;
-const DARK: readonly [number, number, number] = [13, 9, 7];
+/** Light levels the field is quantized into. */
+export const BANDS = 6;
+export const DARK: readonly [number, number, number] = [13, 9, 7];
 // Unlit floor keeps about a fifth of its color, so a room's shape still reads in the dark.
-const DARK_ALPHA = 0.8;
+export const DARK_ALPHA = 0.8;
 const WARM: readonly [number, number, number] = [255, 150, 70];
 
 export class LightLayer {

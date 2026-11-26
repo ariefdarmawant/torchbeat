@@ -23,6 +23,8 @@ import { Split, raceVerdict, type GhostPath } from './game/ghost';
 import type { Room } from './game/rooms';
 import type { SkinId } from './game/progress';
 import { Shell } from './ui/shell';
+import { Panels, type RoomView } from './ui/panels';
+import { laneWarnings, type LaneWarning } from './render/lane';
 
 const BASE = import.meta.env.BASE_URL;
 const DEATH_HOLD_MS = 380;
@@ -52,6 +54,8 @@ export interface AppHooks {
   restart(): boolean;
   /** A death (or out of time), once the death hold is over: true when the shell ends the run on its own card instead of the rewind. */
   over(reason: EndReason): boolean;
+  /** What the shell knows about a room for the panels: its author and your best. */
+  roomInfo(room: Room): Pick<RoomView, 'author' | 'best'>;
 }
 
 const KEYS: Record<string, Hold | 'dash'> = {
@@ -84,7 +88,14 @@ export class App {
     descent: () => undefined,
     restart: () => false,
     over: () => false,
+    roomInfo: () => ({ author: null, best: null }),
   };
+  /** The header, the side panels and the beat lane. */
+  readonly panels: Panels;
+  /** Threats the current snapshot telegraphs, for the lane. */
+  private warnings: LaneWarning[] = [];
+  /** The clock beat the lane last showed (NaN: redraw it on the next frame). */
+  private laneBeat = NaN;
   private readonly input = new InputBuffer();
   private readonly clock: Clock;
   private locked = false;
@@ -112,6 +123,20 @@ export class App {
     const slug = new URLSearchParams(location.search).get('room');
     this.run = new Run(sim, ROOMS[Math.max(0, ROOMS.findIndex((r) => r.slug === slug))]!, 0);
     renderer.setRoom(this.run.room, this.run.snap);
+    this.panels = new Panels(
+      {
+        runPanel: $('#run-panel'),
+        socialPanel: $('#social-panel'),
+        runToggle: $<HTMLButtonElement>('#run-toggle'),
+        socialToggle: $<HTMLButtonElement>('#social-toggle'),
+        roomName: $('#room-name'),
+        roomBy: $('#room-by'),
+        lane: $('#lane'),
+        race: $('#race'),
+      },
+      (n) => this.spriteEl(n),
+    );
+    this.syncPanels();
     this.layoutDom();
     this.setState('title');
     $('#title').hidden = false;
@@ -123,10 +148,7 @@ export class App {
     addEventListener('keyup', (e) => g(() => this.onKeyUp(e)));
     addEventListener('blur', () => this.input.releaseAll());
     addEventListener('resize', () =>
-      g(() => {
-        this.renderer.resize();
-        this.layoutDom();
-      }),
+      g(() => this.layoutDom()),
     );
     document.addEventListener('visibilitychange', () => g(() => this.onVisibility()));
     $('#clear').addEventListener('click', (e) =>
@@ -138,6 +160,12 @@ export class App {
       }),
     );
     $('#title [data-act="descent"]').addEventListener('click', () => g(() => this.startDescent()));
+    $('#descent-btn').addEventListener('click', () => g(() => this.startDescent()));
+    $('#forge-btn').addEventListener('click', () => g(() => this.hooks.forge()));
+    // Header and panel buttons do not keep the focus after a click, so Space and Enter stay game keys.
+    $('#app').addEventListener('mousedown', (e) => {
+      if ((e.target as HTMLElement).closest('button')) e.preventDefault();
+    });
     this.loop.start();
   }
 
@@ -158,6 +186,9 @@ export class App {
   private onKeyDown(e: KeyboardEvent): void {
     // The map or a panel has the keyboard.
     if (this.mode === 'menu' || document.body.dataset.modal) return;
+    // A header or panel control reached with Tab takes its own Enter and Space.
+    const t = e.target instanceof HTMLElement ? e.target : null;
+    if (t?.closest('#app') && t.matches('button, input, textarea, select, a[href]') && ['Enter', 'NumpadEnter', 'Space'].includes(e.code)) return;
     const key = KEYS[e.code];
     if (key !== undefined || e.code === 'Enter') e.preventDefault();
     if (e.repeat) return;
@@ -236,6 +267,7 @@ export class App {
     this.mode = 'play';
     $('#clear').hidden = true;
     this.setState('play');
+    this.syncPanels();
   }
 
   get room(): Room {
@@ -301,6 +333,7 @@ export class App {
     if (this.mode === 'title') {
       this.renderer.reset(this.run.snap);
       this.showSplit();
+      this.syncPanels();
       return;
     }
     this.restart();
@@ -316,6 +349,7 @@ export class App {
       $('#clear').hidden = true;
       this.mode = 'menu';
       this.setState('menu');
+      this.syncPanels();
     } else if (this.mode === 'menu') {
       this.restart();
     }
@@ -391,6 +425,7 @@ export class App {
       this.sequences(now);
     }
     if (!this.locked) this.syncMusic();
+    this.syncLane();
     this.draw(now);
   }
 
@@ -439,6 +474,7 @@ export class App {
     this.stepAt = now;
     if (res.snap.dashCd === 0 && res.prev.dashCd > 0) this.dashReadyAt = now;
     this.last = res;
+    this.syncRun(res.snap);
     if (this.run.state === 'won') {
       this.mode = 'clear';
       this.clearAt = now + CLEAR_DELAY_MS;
@@ -656,16 +692,47 @@ export class App {
     }, { rewinding: this.mode === 'rewind' });
   }
 
+  /** Panels for the window, then the board into the space they leave, then the cards over the board. */
   private layoutDom(): void {
+    const mode = this.panels.layout(window.innerWidth, window.innerHeight);
+    const slot = $('#board').getBoundingClientRect();
+    this.renderer.resize({ left: slot.left, top: slot.top, width: slot.width, height: slot.height }, mode === 'compact');
     const { css, s, dpr } = this.renderer.layout;
     const stage = $('#stage');
     stage.style.left = `${css.left}px`;
     stage.style.top = `${css.top}px`;
     stage.style.width = `${css.width}px`;
     stage.style.height = `${css.height}px`;
-    document.documentElement.style.setProperty('--px', `${s / dpr}px`);
-    // The race line sits just above the HUD strip.
-    $('#race').style.top = `${Math.max(8, css.top - ((20 + 12) * s) / dpr)}px`;
+    const root = document.documentElement.style;
+    root.setProperty('--px', `${s / dpr}px`);
+    // Fixed overlays (banner, notices, the save tray) keep clear of the header, the lane and the right column.
+    root.setProperty('--head-h', `${$('#top').offsetHeight}px`);
+    root.setProperty('--lane-h', `${$('#lane').offsetHeight}px`);
+    root.setProperty('--side-r', mode === 'wide' ? `${$('#social-panel').offsetWidth}px` : '0px');
+  }
+
+  // ----- panels and lane -----
+
+  /** The room, its run and the lane, as the panels show them. Call when the room or run changes. */
+  syncPanels(): void {
+    const room = this.run.room;
+    const kind = room.id.startsWith('descent') ? 'descent' : room.id === 'forge:draft' ? 'test' : 'room';
+    this.panels.update({ room: { name: room.name, par: room.par, objective: room.objective, kind, ...this.hooks.roomInfo(room) } });
+    this.syncRun(this.run.snap);
+  }
+
+  private syncRun(snap: Snapshot): void {
+    this.panels.update({ run: { hp: snap.hp, maxHp: snap.maxHp, dashCd: snap.dashCd, dashMax: snap.dashMax, relic: this.run.relic }, beats: snap.beat });
+    this.warnings = laneWarnings(snap, snap.beat, this.run.room.grid.indexOf('\n'));
+    this.laneBeat = NaN;
+  }
+
+  /** The lane moves once per clock beat (and when the warnings change), never per frame. */
+  private syncLane(): void {
+    const b = this.clock.running ? this.clock.lastBeat : -1;
+    if (b === this.laneBeat) return;
+    this.laneBeat = b;
+    this.panels.lane(b, this.mode === 'play' ? this.warnings : []);
   }
 
   private setState(s: string): void {
@@ -685,7 +752,7 @@ async function boot(): Promise<void> {
       document.fonts.load('16px "Pixelify Sans"').catch(() => undefined),
     ]);
     const canvas = $<HTMLCanvasElement>('#screen');
-    const app = new App(sim, new Renderer(canvas, atlas), audio);
+    const app = new App(sim, new Renderer(canvas, atlas, $<HTMLCanvasElement>('#backdrop')), audio);
     const shell = new Shell(app, sim, atlas);
     // The map, saves and dares start after the first frame is up.
     requestAnimationFrame(() => setTimeout(() => void shell.start(), 0));

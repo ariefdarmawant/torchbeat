@@ -8,6 +8,12 @@
   --red: #d07a6a;
   /* CSS px per game px, set from the board's integer scale. */
   --px: 3px;
+  --panel: rgba(20, 17, 15, 0.88);
+  --rule: #2a2420;
+  /* Header and lane heights and the right column's width, set from the layout (main.ts). */
+  --head-h: 52px;
+  --lane-h: 56px;
+  --side-r: 0px;
   color-scheme: dark;
 }
 
@@ -34,16 +40,25 @@ input {
   font-feature-settings: 'liga' 0, 'clig' 0;
 }
 
-#screen {
+#backdrop {
   position: fixed;
   inset: 0;
   display: block;
   image-rendering: pixelated;
 }
 
+/* The board canvas: placed and sized by the renderer on whole device pixels. */
+#screen {
+  position: fixed;
+  display: block;
+  image-rendering: pixelated;
+  z-index: 1;
+}
+
 #stage {
   position: fixed;
   pointer-events: none;
+  z-index: 2;
 }
 
 .card {
@@ -249,6 +264,7 @@ kbd {
 #paused {
   position: fixed;
   inset: 0;
+  z-index: 25;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -333,30 +349,431 @@ button.link.gold {
   padding: 4px 6px;
 }
 
-/* ---- top bar, chips, banner, race line ---- */
+/* ---- the play screen: header, run panel, board, social panel, beat lane ---- */
 
-#bar {
-  position: fixed;
-  top: 12px;
-  left: 12px;
-  right: 12px;
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  pointer-events: none;
-  z-index: 5;
+#app {
+  height: 100%;
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr) 280px;
+  grid-template-rows: auto minmax(0, 1fr) auto;
 }
 
-#bar .right {
+#top {
+  grid-column: 1 / -1;
+  position: relative;
+  z-index: 4;
   display: flex;
+  align-items: center;
+  gap: 18px;
+  min-width: 0;
+  padding: 8px 16px;
+  background: var(--panel);
+  border-bottom: 2px solid var(--rule);
+}
+
+#top .logo {
+  color: var(--flame);
+  font-size: 22px;
+  letter-spacing: 0.5px;
+  text-shadow: 0 2px 0 #000;
+}
+
+.room-line {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 18px;
+}
+
+.room-by {
+  margin-left: 6px;
+  color: var(--dim);
+  font-size: 15px;
+}
+
+#bar {
+  display: flex;
+  align-items: center;
   gap: 8px;
 }
 
-body[data-state='title'] #bar,
-body[data-state='loading'] #bar,
-body[data-world] #bar {
-  visibility: hidden;
+#bar .chip {
+  font-size: 15px;
+  padding: 6px 9px 5px;
 }
+
+.chip.toggle[aria-expanded='true'] {
+  border-color: var(--flame);
+  color: var(--flame);
+}
+
+.chip.toggle[hidden] {
+  display: none;
+}
+
+.panel {
+  /* Sprites in the panels draw at 2 CSS px per art pixel, whatever the board's scale. */
+  --px: 2px;
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  min-height: 0;
+  padding: 16px 16px 18px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--stone) transparent;
+  background: var(--panel);
+  font-size: 15px;
+  line-height: 1.35;
+}
+
+.panel[hidden] {
+  display: none;
+}
+
+.panel.left {
+  border-right: 2px solid var(--rule);
+}
+
+.panel.right {
+  border-left: 2px solid var(--rule);
+}
+
+.panel h3 {
+  margin: 0 0 8px;
+  font-size: 12px;
+  font-weight: 400;
+  letter-spacing: 2px;
+  text-transform: uppercase;
+  color: var(--dim);
+}
+
+.panel p {
+  margin: 4px 0 0;
+}
+
+.panel .muted,
+.panel .note {
+  color: var(--dim);
+}
+
+.panel .row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+}
+
+/* Hearts and pips overlap their 16 px frames like the board's HUD does. */
+.hearts {
+  margin-left: calc(var(--px) * -2);
+}
+
+.hearts .sprite {
+  margin-right: calc(var(--px) * -4);
+}
+
+.hearts .lost {
+  animation: heart-pop 320ms ease-out;
+}
+
+@keyframes heart-pop {
+  40% {
+    translate: 0 calc(var(--px) * -3);
+  }
+}
+
+.pips {
+  margin-left: calc(var(--px) * -3);
+}
+
+.pips .sprite {
+  margin-right: calc(var(--px) * -7);
+}
+
+.pips.long .sprite {
+  margin-right: calc(var(--px) * -9);
+}
+
+.pips .off {
+  opacity: 0.18;
+}
+
+.pips:not(.ready) .on {
+  opacity: 0.55;
+}
+
+.pips.ready-now .on {
+  animation: pip-ready 220ms steps(1);
+}
+
+@keyframes pip-ready {
+  0% {
+    filter: brightness(2.2);
+  }
+}
+
+.relic .sprite {
+  margin: 0 2px 0 -6px;
+}
+
+.count {
+  gap: 0;
+  font-size: 16px;
+}
+
+.count b {
+  margin: 0 6px;
+  font-size: 22px;
+  font-weight: 400;
+  color: var(--gold);
+}
+
+.count b.over {
+  color: var(--red);
+}
+
+.panel .bar {
+  height: 6px;
+  margin: 4px 0 8px;
+  background: #2a2420;
+}
+
+.panel .bar[hidden] {
+  display: none;
+}
+
+.panel .bar i {
+  display: block;
+  height: 100%;
+  background: var(--flame);
+}
+
+.panel .bar.over i {
+  background: var(--red);
+}
+
+.stars .sprite {
+  margin-right: -4px;
+}
+
+#race[hidden] {
+  display: none;
+}
+
+#race .head {
+  color: var(--ink);
+}
+
+#race .split {
+  color: #a9c3e8;
+}
+
+#race .split[data-tone='behind'] {
+  color: var(--red);
+}
+
+#race .split[data-tone='ahead'] {
+  color: #5fbf77;
+}
+
+.descent-rows .row b {
+  margin: 0 6px;
+  font-size: 20px;
+  font-weight: 400;
+  color: var(--gold);
+}
+
+.chat-sec {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 140px;
+}
+
+.chat-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  padding: 10px 12px;
+  background: rgba(12, 10, 9, 0.5);
+  border: 2px solid var(--rule);
+}
+
+.board-body {
+  padding: 2px 0 0;
+}
+
+.note {
+  font-size: 14px;
+}
+
+#board {
+  min-width: 0;
+  min-height: 0;
+}
+
+#lane {
+  grid-column: 1 / -1;
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  min-width: 0;
+  padding: 10px 18px;
+  background: var(--panel);
+  border-top: 2px solid var(--rule);
+}
+
+.lane-label {
+  font-size: 12px;
+  letter-spacing: 2px;
+  text-transform: uppercase;
+  color: var(--dim);
+}
+
+.ticks {
+  position: relative;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  height: 32px;
+  overflow: hidden;
+}
+
+.tick {
+  flex: 1;
+  height: 10px;
+  border-left: 2px solid #3a312a;
+}
+
+.tick.kick {
+  height: 24px;
+  border-left-color: var(--gold);
+}
+
+.tick.threat {
+  height: 32px;
+  border-left: 4px solid var(--red);
+}
+
+.ticks .now {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 4px;
+  background: var(--flame);
+}
+
+.warn {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  min-width: 320px;
+  white-space: nowrap;
+  font-size: 15px;
+}
+
+.chip-warn {
+  padding: 4px 9px 3px;
+  border: 2px solid var(--stone);
+  background: #1c1815;
+}
+
+.chip-warn b {
+  font-weight: 400;
+  color: var(--gold);
+}
+
+.chip-warn[data-in='1'] {
+  border-color: var(--red);
+}
+
+.chip-warn[data-in='1'] b {
+  color: var(--red);
+}
+
+.lane-rewind {
+  display: none;
+  color: var(--gold);
+}
+
+body[data-state='rewind'] .lane-rewind {
+  display: inline;
+}
+
+body[data-state='rewind'] .warn {
+  display: none;
+}
+
+/* Narrow or short windows: the board takes the middle; the side panels open over it from the header toggles. */
+body[data-layout='compact'] #app {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+body[data-layout='compact'] #top {
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 8px 12px;
+}
+
+body[data-layout='compact'] #bar {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+body[data-layout='compact'] #bar .chip {
+  font-size: 14px;
+  padding: 5px 8px 4px;
+}
+
+body[data-layout='compact'] .panel {
+  grid-row: 2;
+  grid-column: 1;
+  z-index: 3;
+  background: rgba(20, 17, 15, 0.97);
+  width: min(300px, 88vw);
+  box-shadow: 0 0 0 2px #0c0a09;
+}
+
+body[data-layout='compact'] .panel.left {
+  justify-self: start;
+}
+
+body[data-layout='compact'] .panel.right {
+  justify-self: end;
+}
+
+body[data-layout='compact'] #board {
+  grid-row: 2;
+  grid-column: 1;
+}
+
+body[data-layout='compact'] #lane {
+  gap: 12px;
+  padding: 8px 12px;
+}
+
+body[data-layout='compact'] .tick:nth-child(n + 10) {
+  display: none;
+}
+
+body[data-layout='compact'] .warn {
+  min-width: 0;
+  flex-wrap: wrap;
+  font-size: 14px;
+}
+
+/* ---- chips, banner ---- */
 
 .chip {
   pointer-events: auto;
@@ -407,7 +824,7 @@ body[data-world] #bar {
 
 #banner {
   position: fixed;
-  top: 14px;
+  top: calc(var(--head-h) + 10px);
   left: 50%;
   translate: -50% 0;
   margin: 0;
@@ -423,49 +840,11 @@ body[data-world] #bar {
   display: none;
 }
 
-#race {
-  position: fixed;
-  left: 50%;
-  translate: -50% 0;
-  display: flex;
-  align-items: baseline;
-  gap: 14px;
-  white-space: nowrap;
-  font-size: 18px;
-  color: #a9c3e8;
-  text-shadow: 0 2px 0 #000;
-  z-index: 3;
-  pointer-events: none;
-}
-
-#race[hidden],
-body[data-world] #race,
-body[data-state='title'] #race {
-  display: none;
-}
-
-#race .head {
-  color: var(--ink);
-}
-
-#race .split {
-  min-width: 13ch;
-  color: #a9c3e8;
-}
-
-#race .split[data-tone='behind'] {
-  color: var(--red);
-}
-
-#race .split[data-tone='ahead'] {
-  color: #5fbf77;
-}
-
 /* ---- notices ---- */
 
 .notices {
   position: fixed;
-  top: 56px;
+  top: calc(var(--head-h) + 48px);
   left: 50%;
   translate: -50% 0;
   display: flex;
@@ -506,8 +885,8 @@ body[data-state='title'] #race {
 
 #tray {
   position: fixed;
-  right: 12px;
-  bottom: 12px;
+  right: calc(var(--side-r) + 12px);
+  bottom: calc(var(--lane-h) + 12px);
   width: min(300px, calc(100vw - 24px));
   display: flex;
   flex-direction: column;
@@ -1074,7 +1453,7 @@ body[data-world] #tray {
 #testplay {
   position: fixed;
   left: 50%;
-  bottom: 16px;
+  bottom: calc(var(--lane-h) + 12px);
   translate: -50% 0;
   margin: 0;
   white-space: nowrap;
@@ -1117,7 +1496,7 @@ body[data-forge-test] #clear .share {
   display: none;
 }
 
-body[data-forge-test] #bar {
+body[data-forge-test] #bar > :not(.toggle) {
   visibility: hidden;
 }
 

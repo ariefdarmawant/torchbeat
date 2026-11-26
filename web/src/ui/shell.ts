@@ -210,6 +210,7 @@ export class Shell {
         return true;
       },
       over: () => this.descentOver(),
+      roomInfo: (room) => ({ author: this.authorOf(room.id), best: this.bestOf(room.id) }),
     };
     app.setSkin(this.skinFor());
   }
@@ -234,6 +235,7 @@ export class Shell {
 
   private bind(): void {
     $('#map-btn').addEventListener('click', () => this.openWorld());
+    this.syncPanels();
     $('#account-chip').addEventListener('click', () => void this.openSignin());
     $('#save-chip').addEventListener('click', () => void this.openSignin());
     $('#clear').addEventListener('click', (e) => {
@@ -266,6 +268,62 @@ export class Shell {
     for (const type of Object.values(QUEUE_EVENTS)) addEventListener(type, (e) => this.onQueueEvent(type, (e as CustomEvent).detail ?? {}));
     addEventListener(DESCENT_EVENT, (e) => this.onDescentState((e as CustomEvent<SubmitState>).detail));
     addEventListener('torchbeat:clear', (e) => this.onClear((e as CustomEvent).detail));
+  }
+
+  // ----- the panels -----
+
+  /** Room authors' display names by room ID, once read from the chain. */
+  private readonly authors = new Map<string, string>();
+  /** Author reads in flight, or failed (the time), so a flaky chain is asked at most every 30 s per room. */
+  private readonly authorReads = new Map<string, number>();
+
+  /** The author of a hub room if known; starts reading it when online (the panels update when it arrives). */
+  private authorOf(id: string): string | null {
+    const known = this.authors.get(id);
+    if (known !== undefined) return known;
+    if (this.loaded.source !== 'chain' || isDescentRoom(id) || id === FORGE_TEST_ID) return null;
+    const last = this.authorReads.get(id);
+    if (last !== undefined && (last === Infinity || Date.now() - last < 30_000)) return null;
+    this.authorReads.set(id, Infinity);
+    void (async () => {
+      try {
+        const data = await this.hub.roomData(id);
+        this.authors.set(id, await this.hub.displayName(data.author));
+        this.authorReads.delete(id);
+        if (this.app.room.id === id) this.app.syncPanels();
+      } catch {
+        // shown without a byline until a later try
+        this.authorReads.set(id, Date.now());
+      }
+    })();
+    return null;
+  }
+
+  /** Your best clear of a hub room: the account's record and this browser's clears, fewest beats, stars combined. */
+  private bestOf(id: string): { beats: number; stars: number } | null {
+    if (isDescentRoom(id) || id === FORGE_TEST_ID) return null;
+    let best: { beats: number; stars: number } | null = null;
+    const rec = this.desk.chainRecord().rooms.get(id);
+    if (rec) best = { beats: rec.best, stars: rec.stars };
+    for (const r of this.guest.runs()) {
+      if (r.roomID !== id) continue;
+      best = best ? { beats: Math.min(best.beats, r.beats), stars: best.stars | r.stars } : { beats: r.beats, stars: r.stars };
+    }
+    return best;
+  }
+
+  /** The descent, Tavern and board panels from what the shell knows now, and the room panel. */
+  private syncPanels(): void {
+    const d = this.activeDescent();
+    const day = d?.run.day ?? todayUTC();
+    const best = this.descents.best(day);
+    const offline = this.loaded.source === 'offline';
+    this.app.panels.update({
+      descent: { day, floors: this.rules.floors, live: d && !d.run.ended ? { floor: d.run.floor, attempt: d.run.attempt } : null, bestToday: best ? best.floors : null },
+      chat: !this.cfg.tavernPath ? 'no-tavern' : offline ? 'offline' : this.account?.canSign && !this.needsSignin ? 'signed-in' : 'guest',
+      board: !this.cfg.descentPath ? 'no-descent' : offline ? 'offline' : 'online',
+    });
+    this.app.syncPanels();
   }
 
   private chain(): Promise<typeof import('../chain/account')> {
@@ -767,6 +825,7 @@ export class Shell {
     this.app.play(p.room, p.relic, race, { hp: p.hp, maxBeats: this.rules.maxBeats });
     if (this.app.started) this.app.setMenu(false);
     document.body.dataset.descent = `${s.run.day}:${p.n}:${s.run.attempt}`;
+    this.syncPanels();
   }
 
   /** Enter on a descent card: the next floor, or a new attempt once this one is over. */
@@ -789,6 +848,7 @@ export class Shell {
     if (s.phase === 'card') void this.descentReader?.prefetchFloorBest(s.run.day, s.run.floor);
     this.sendDescent(s);
     this.descentCard(card);
+    this.syncPanels();
   }
 
   /** Hands the attempt to the descent submitter (it sends it only if it beats the chain best of the day). */
@@ -842,6 +902,7 @@ export class Shell {
     // The floors cleared before it are final now: the submitter may take this run up again later (another tab).
     if (s!.run.cleared > 0) this.sendDescent(s!);
     this.descentCard(card);
+    this.syncPanels();
     return true;
   }
 
@@ -858,6 +919,7 @@ export class Shell {
     // A forfeit ends the run like a death: its floors so far are final.
     if (s.run.ended && s.run.cleared > 0) this.sendDescent(s);
     if (s.card) this.descentCard(s.card);
+    this.syncPanels();
   }
 
   /** The menu closed: back to the descent card it left (never a replay of that floor), else the room as it was. */
@@ -1119,6 +1181,7 @@ export class Shell {
     }
     if (this.si.open) this.renderSigninPanel();
     this.renderSaveNote();
+    this.syncPanels();
   }
 
   private async openSignin(): Promise<void> {

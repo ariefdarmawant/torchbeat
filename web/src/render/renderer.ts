@@ -7,6 +7,7 @@ import type { Atlas } from './atlas';
 import { Effects } from './fx';
 import { LightLayer, type Light } from './light';
 import { drawHud, HUD_H, CAPTION_H, type HudInfo } from './hud';
+import { Surround } from './surround';
 import { aimLine, actsNext, FACING, placeTorches, spikeState, tileHash, wallSprite, type Torch } from './scene';
 import { EV, KIND, T, type Mon, type Snapshot } from '../game/simbridge';
 import type { Room } from '../game/rooms';
@@ -15,6 +16,8 @@ import type { GhostPath } from '../game/ghost';
 
 const TILE = 16;
 const PAD = 8;
+/** Room around the board inside its canvas, in game px, so a screen shake never clips it. */
+const MARGIN = 6;
 const STEP_MS = 100;
 const DASH_MS = 115;
 const MON_MS = 120;
@@ -47,21 +50,35 @@ const MON_COLORS: Record<number, string[]> = {
   [KIND.Gargoyle]: ['#6f93c9', '#a9c3e8'],
 };
 
+/** A rect in CSS px, window coordinates. */
+export interface Rect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
 export interface Layout {
   /** Device px per game px. */
   s: number;
   dpr: number;
-  /** Board origin in device px. */
+  /** Board origin in the board canvas, device px. */
   ox: number;
   oy: number;
-  /** Board rect in CSS px, for DOM overlays. */
-  css: { left: number; top: number; width: number; height: number };
+  /** Board rect in CSS px (window coordinates), for DOM overlays. */
+  css: Rect;
+  /** The HUD strip and caption are drawn on the canvas (the side panels are collapsed). */
+  hud: boolean;
 }
 
 export class Renderer {
   private readonly ctx: CanvasRenderingContext2D;
   readonly fx = new Effects();
-  layout: Layout = { s: 2, dpr: 1, ox: 0, oy: 0, css: { left: 0, top: 0, width: 0, height: 0 } };
+  layout: Layout = { s: 2, dpr: 1, ox: 0, oy: 0, css: { left: 0, top: 0, width: 0, height: 0 }, hud: true };
+  /** The space the board is fitted into, and whether it carries the HUD (the last resize). */
+  private slot: Rect | null = null;
+  private withHud = true;
+  private readonly surround: Surround | null;
 
   private room!: Room;
   private w = 0;
@@ -87,8 +104,14 @@ export class Renderer {
   private stepParity = 0;
   hurtAt = -1e9;
 
-  constructor(private readonly canvas: HTMLCanvasElement, private readonly atlas: Atlas) {
-    this.ctx = canvas.getContext('2d', { alpha: false })!;
+  /** canvas: the board's own canvas, sized to the board; backdrop: a window-sized canvas behind it for the dungeon around the room. */
+  constructor(
+    private readonly canvas: HTMLCanvasElement,
+    private readonly atlas: Atlas,
+    backdrop: HTMLCanvasElement | null = null,
+  ) {
+    this.ctx = canvas.getContext('2d')!;
+    this.surround = backdrop ? new Surround(backdrop, atlas) : null;
     this.fx.reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
   }
 
@@ -103,7 +126,7 @@ export class Renderer {
     this.light = new LightLayer(this.w * TILE, this.h * TILE);
     this.base = this.bake(initial.tiles);
     this.reset(initial);
-    this.resize();
+    if (this.slot) this.resize(this.slot, this.withHud);
   }
 
   /** Shows a snapshot with no motion (spawn, restart). */
@@ -171,27 +194,44 @@ export class Renderer {
     return { w: this.atlas.img.width, h: this.atlas.img.height };
   }
 
-  resize(): void {
+  /**
+   * Fits the board into slot (CSS px) at the largest whole scale, centered,
+   * with the HUD strip above and the caption below when hud is set. The board
+   * canvas covers just the board (plus a margin for shakes, and the HUD); the
+   * backdrop fills the window around it on the same tile grid.
+   */
+  resize(slot: Rect, hud: boolean): void {
+    this.slot = slot;
+    this.withHud = hud;
+    if (!this.w) return;
     const dpr = window.devicePixelRatio || 1;
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
+    const top = hud ? HUD_H : 0;
+    const bottom = hud ? CAPTION_H : 0;
     const gw = this.w * TILE + PAD * 2;
-    const gh = this.h * TILE + HUD_H + CAPTION_H + PAD * 2;
-    const fit = Math.floor(Math.min((vw * dpr) / gw, (vh * dpr) / gh));
-    const s = Math.max(Math.round(2 * dpr), fit);
-    const W = Math.round(vw * dpr);
-    const H = Math.round(vh * dpr);
+    const gh = this.h * TILE + top + bottom + PAD * 2;
+    const fit = Math.floor(Math.min((slot.width * dpr) / gw, (slot.height * dpr) / gh));
+    const s = Math.max(1, fit);
+    const bw = this.w * TILE * s;
+    const bh = this.h * TILE * s;
+    // Board top-left in window device px.
+    const bx = Math.round(slot.left * dpr + (slot.width * dpr - bw) / 2);
+    const by = Math.round(slot.top * dpr + (slot.height * dpr - bh - (top + bottom) * s) / 2 + top * s);
+    const m = MARGIN * s;
+    const cx = bx - m;
+    const cy = by - m - top * s;
+    const W = bw + 2 * m;
+    const H = bh + 2 * m + (top + bottom) * s;
     if (this.canvas.width !== W || this.canvas.height !== H) {
       this.canvas.width = W;
       this.canvas.height = H;
     }
-    this.canvas.style.width = `${vw}px`;
-    this.canvas.style.height = `${vh}px`;
-    const bw = this.w * TILE * s;
-    const bh = this.h * TILE * s;
-    const ox = Math.round((W - bw) / 2);
-    const oy = Math.round((H - bh + (HUD_H - CAPTION_H) * s) / 2);
-    this.layout = { s, dpr, ox, oy, css: { left: ox / dpr, top: oy / dpr, width: bw / dpr, height: bh / dpr } };
+    const st = this.canvas.style;
+    st.left = `${cx / dpr}px`;
+    st.top = `${cy / dpr}px`;
+    st.width = `${W / dpr}px`;
+    st.height = `${H / dpr}px`;
+    this.layout = { s, dpr, ox: m, oy: m + top * s, css: { left: bx / dpr, top: by / dpr, width: bw / dpr, height: bh / dpr }, hud };
+    this.surround?.draw(Math.round(window.innerWidth * dpr), Math.round(window.innerHeight * dpr), bx, by, this.w, this.h, s, dpr);
   }
 
   /** Draws one frame. musicBeat is the clock's beat index (-1 before it starts), hud the strip's data. */
@@ -200,8 +240,7 @@ export class Renderer {
     const { s, ox, oy } = this.layout;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.imageSmoothingEnabled = false;
-    ctx.fillStyle = '#14110f';
-    ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+    ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
 
     const [shx, shy] = this.fx.shakeOffset(now);
     const tx = ox + Math.round(shx * s);
@@ -286,7 +325,7 @@ export class Renderer {
       const off = Math.floor(now / 30) % 6;
       for (let y = oy + off * band; y < oy + bh; y += band * 6) ctx.fillRect(ox, y, bw, band);
     }
-    drawHud(ctx, this.atlas, s, ox, oy, this.w * TILE, this.h * TILE, { ...hud, rewinding: !!o.rewinding }, now);
+    if (this.layout.hud) drawHud(ctx, this.atlas, s, ox, oy, this.w * TILE, this.h * TILE, { ...hud, rewinding: !!o.rewinding }, now);
   }
 
   // ----- static layer -----

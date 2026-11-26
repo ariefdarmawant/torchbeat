@@ -9,7 +9,34 @@
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath fill='%23ff8a3d' d='M3 0h1v1h1v1h1v3H5v1H3V5H2V2h1z'/%3E%3Cpath fill='%23ffd27a' d='M3 2h1v1h1v2H3z'/%3E%3Cpath fill='%23b08d57' d='M3 6h2v2H3z'/%3E%3C/svg%3E" />
   </head>
   <body data-state="loading">
-    <canvas id="screen" aria-label="Torchbeat game board"></canvas>
+    <canvas id="backdrop" aria-hidden="true"></canvas>
+    <div id="app">
+      <header id="top">
+        <span class="logo">Torchbeat</span>
+        <p class="room-line"><span id="room-name" class="room-name"></span> <span id="room-by" class="room-by"></span></p>
+        <nav id="bar" aria-label="Game">
+          <button type="button" id="run-toggle" class="chip toggle" aria-controls="run-panel" aria-expanded="false" hidden>Run</button>
+          <button type="button" id="social-toggle" class="chip toggle" aria-controls="social-panel" aria-expanded="false" hidden>Tavern</button>
+          <button type="button" id="descent-btn" class="chip">Daily descent</button>
+          <button type="button" id="map-btn" class="chip"><kbd>M</kbd> World</button>
+          <button type="button" id="forge-btn" class="chip"><kbd>F</kbd> Forge</button>
+          <button type="button" id="save-chip" class="chip gold" hidden></button>
+          <button type="button" id="account-chip" class="chip">Guest</button>
+        </nav>
+      </header>
+      <aside id="run-panel" class="panel left" aria-label="Your run">
+        <section id="race" class="sec" hidden aria-live="polite">
+          <h3>Ghost</h3>
+          <p class="head"></p>
+          <p class="split" data-tone="even"></p>
+        </section>
+      </aside>
+      <main id="board">
+        <canvas id="screen" aria-label="Torchbeat game board"></canvas>
+      </main>
+      <aside id="social-panel" class="panel right" aria-label="The Tavern and today's descent board"></aside>
+      <footer id="lane" aria-label="Beat lane"><span class="lane-rewind">Rewind</span></footer>
+    </div>
     <div id="stage">
       <section id="title" class="card" hidden>
         <h1>Torchbeat</h1>
@@ -37,14 +64,6 @@
       </section>
     </div>
     <p id="testplay" hidden aria-live="polite">Test-play. Clear the room to record your proof. <kbd>M</kbd>Back to the Forge</p>
-    <div id="race" hidden aria-live="polite"><span class="head"></span><span class="split" data-tone="even"></span></div>
-    <nav id="bar" aria-label="Game">
-      <button type="button" id="map-btn" class="chip"><kbd>M</kbd> World</button>
-      <div class="right">
-        <button type="button" id="save-chip" class="chip gold" hidden></button>
-        <button type="button" id="account-chip" class="chip">Guest</button>
-      </div>
-    </nav>
     <p id="banner" hidden role="status"></p>
     <aside id="tray" aria-live="polite" aria-label="Saves to gno.land" hidden></aside>
     <section id="signin" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="signin-title"></section>

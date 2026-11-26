@@ -1,0 +1,92 @@
+// The beat lane under the board: the next few beats with the kick, and a
+// countdown for each threat the board already telegraphs. Pure: it reads a
+// sim snapshot with the sim's own timing rules (sim/monsters.gno, game.gno)
+// and never decides anything the sim does not.
+
+import { KIND, T, type Snapshot } from '../game/simbridge';
+
+export interface LaneWarning {
+  label: string;
+  /** Steps until it happens: 1 is the next beat. */
+  inBeats: number;
+}
+
+export interface LaneTick {
+  /** A quarter-note beat of the music (the kick). */
+  kick: boolean;
+  /** A warning lands on this beat. */
+  threat: boolean;
+}
+
+/** Warnings look this many beats ahead: every threat is telegraphed at least 2 beats before it lands. */
+export const LANE_HORIZON = 2;
+/** Spikes and slimes count only this close to the hero (Manhattan tiles): what a step or a dash reaches. */
+const NEAR = 2;
+
+/** Labels in the order they are listed on a tie. */
+const ORDER = ['Spikes rise', 'Archer fires', 'Brute strikes', 'Gargoyle fires', 'Slime acts'] as const;
+type Label = (typeof ORDER)[number];
+
+/**
+ * Threats due within LANE_HORIZON beats, soonest first, one per kind.
+ * beat is the sim beat the next step runs (the snapshot's beat), w the room's width.
+ *
+ * - Spikes near the hero: up on beat b when (b+x+y)%4 >= 2, so they rise in 1
+ *   when the next beat's phase is 2 (the board shows their rattle) and in 2 when it is 1.
+ * - An aiming archer fires when its aim runs out (wind beats); a winding brute strikes likewise.
+ * - A gargoyle fires on beats where (b+phase)%4 == 0 (its tile glows the beat before).
+ * - A slime near the hero acts on beats where (b+phase)%2 == 0 (it squashes the beat before).
+ */
+export function laneWarnings(snap: Snapshot, beat: number, w: number): LaneWarning[] {
+  if (snap.won || snap.dead) return [];
+  const soonest = new Map<Label, number>();
+  const add = (label: Label, k: number) => {
+    if (k < 1 || k > LANE_HORIZON) return;
+    const prev = soonest.get(label);
+    if (prev === undefined || k < prev) soonest.set(label, k);
+  };
+  const near = (x: number, y: number) => Math.abs(x - snap.hx) + Math.abs(y - snap.hy) <= NEAR;
+
+  if (w > 0) {
+    for (let i = 0; i < snap.tiles.length; i++) {
+      if (snap.tiles[i] !== T.Spikes) continue;
+      const x = i % w;
+      const y = Math.floor(i / w);
+      if (!near(x, y)) continue;
+      const p = (beat + x + y) % 4;
+      if (p === 2) add('Spikes rise', 1);
+      else if (p === 1) add('Spikes rise', 2);
+    }
+  }
+  for (const m of snap.mons) {
+    if (!m.alive) continue;
+    switch (m.k) {
+      case KIND.Archer:
+        if (m.aim) add('Archer fires', m.wind);
+        break;
+      case KIND.Brute:
+        if (m.wind > 0) add('Brute strikes', m.wind);
+        break;
+      case KIND.Gargoyle:
+        add('Gargoyle fires', ((4 - ((beat + m.phase) % 4)) % 4) + 1);
+        break;
+      case KIND.Slime:
+        if (near(m.x, m.y)) add('Slime acts', (beat + m.phase) % 2 === 0 ? 1 : 2);
+        break;
+    }
+  }
+  return [...soonest]
+    .map(([label, inBeats]) => ({ label, inBeats }))
+    .sort((a, b) => a.inBeats - b.inBeats || ORDER.indexOf(a.label as Label) - ORDER.indexOf(b.label as Label));
+}
+
+/**
+ * The lane's n ticks, from the clock beat now (-1 before the clock runs, drawn
+ * from beat 0): the kick on every fourth beat (the music starts on one), and
+ * the beats the warnings land on.
+ */
+export function laneTicks(beat: number, n: number, warnings: readonly LaneWarning[]): LaneTick[] {
+  const b0 = Math.max(0, beat);
+  const due = new Set(warnings.map((x) => x.inBeats));
+  return Array.from({ length: n }, (_, i) => ({ kick: (b0 + i) % 4 === 0, threat: due.has(i) }));
+}

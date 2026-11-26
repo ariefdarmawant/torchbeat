@@ -334,7 +334,7 @@ async function main() {
     await page.goto(`${base}?debug`, { waitUntil: 'load' });
     await page.waitForFunction(() => document.body.dataset.world_source, { timeout: 8000 });
     const off = await page.evaluate(() => [document.body.dataset.world_source, document.querySelector('#banner').hidden, document.querySelector('#banner').textContent]);
-    check(off[0] === 'offline' && !off[1] && off[2] === 'Offline. Playing the launch rooms.', `chain unreachable: "${off[2]}"`);
+    check(off[0] === 'offline' && !off[1] && off[2] === 'Offline. The launch rooms and the daily descent play here.', `chain unreachable: "${off[2]}"`);
     await drive(page, PROOF);
     await page.waitForSelector('body[data-state="clear"]', { timeout: 5000 });
     check(true, 'Cellar Door still plays and clears offline');
