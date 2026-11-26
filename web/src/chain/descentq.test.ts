@@ -2,10 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { BUSY, DESCENT_EVENT, DescentSubmitter, NOT_SENT, exclusive, type Exclusive, type SubmitState } from './descentq';
 import type { HubSigner } from './queue';
 import { NetError, SessionError, TxError } from './rpc';
-import { DescentRun, DescentStore } from '../game/descent';
+import { DescentRun, DescentStore, type DescentRules } from '../game/descent';
 import { DAY, DESCENT, FakeDescent, ME, WINDOW, clear, floorsRevealed, memStorage, run } from '../test/fakedescent';
 
-function submitter(fake: FakeDescent, o: { storage?: ReturnType<typeof memStorage>; signer?: HubSigner | null; lock?: ReturnType<typeof exclusive>; events?: EventTarget } = {}) {
+function submitter(
+  fake: FakeDescent,
+  o: { storage?: ReturnType<typeof memStorage>; signer?: HubSigner | null; lock?: ReturnType<typeof exclusive>; events?: EventTarget; rules?: DescentRules } = {},
+) {
   const storage = o.storage ?? memStorage();
   let salt = 0;
   const s = new DescentSubmitter({
@@ -19,6 +22,7 @@ function submitter(fake: FakeDescent, o: { storage?: ReturnType<typeof memStorag
     sleep: async () => undefined,
     newSalt: () => (++salt).toString(16).padStart(32, '0'),
     lock: o.lock ?? ((fn) => fn()),
+    rules: o.rules ?? { floors: 10, maxBeats: 160 },
   });
   return { s, storage };
 }
@@ -35,6 +39,16 @@ describe('DescentSubmitter', () => {
     expect(fake.story()).toEqual(['Start', 'Commit', 'Reveal:1', 'Commit', 'Reveal:2', 'Commit', 'Reveal:3']);
     expect(fake.rec).toMatchObject({ floor: 4, beats: 11 + 12 + 13, pending: null });
     expect(seen.at(-1)).toMatchObject({ status: 'caught-up', onChain: 3 });
+  });
+
+  it('takes the day\'s floors and the beat cap from the rules it is given, not its own copy (M2)', async () => {
+    const fake = new FakeDescent();
+    const { s } = submitter(fake, { rules: { floors: 3, maxBeats: 13 } });
+    // All three floors of a three-floor day: done, not merely caught up.
+    expect(await s.submitAttempt(run(3))).toMatchObject({ status: 'done', onChain: 3 });
+    // A fourth floor, or a log past the cap, is not a cleared floor under these rules.
+    await expect(submitter(new FakeDescent(), { rules: { floors: 3, maxBeats: 13 } }).s.submitAttempt(run(4))).rejects.toThrow(/too many floors/);
+    await expect(submitter(new FakeDescent(), { rules: { floors: 10, maxBeats: 12 } }).s.submitAttempt(run(3))).rejects.toThrow(/floor 3 is not a cleared floor/);
   });
 
   it('sends all ten floors of an attempt played before signing in, in one run', async () => {

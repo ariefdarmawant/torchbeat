@@ -7,6 +7,8 @@ import { SessionError } from './rpc';
 import type { HubSigner } from './queue';
 import { FakeDescent, floorsRevealed, memStorage as fakeStorage, run } from '../test/fakedescent';
 
+const RULES = { floors: 10, maxBeats: 160 };
+
 const cfg = chainConfig({ network: 'local' });
 const MASTER = 'g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5';
 
@@ -21,7 +23,7 @@ const offline = new Rpc('http://127.0.0.1:1', { fetch: (async () => Promise.reje
 async function account(allowPaths: string[] | null) {
   const key = await newSessionKey();
   const signer = new KeyHubSigner({ rpc: offline, cfg, master: MASTER, privateKey: key.privateKey, session: allowPaths !== null, allowPaths: allowPaths ?? [] });
-  return Account.withSigner({ cfg, rpc: offline, storage: memStorage(), events: new EventTarget(), adena: () => null }, signer);
+  return Account.withSigner({ cfg, rpc: offline, storage: memStorage(), events: new EventTarget(), adena: () => null, rules: RULES }, signer);
 }
 
 describe('Account and the descent', () => {
@@ -52,6 +54,7 @@ describe('Account renewal and hand-over (fix round 1)', () => {
         storage: fakeStorage(),
         events: new EventTarget(),
         adena: () => null,
+        rules: RULES,
         descentChain: fake,
         makeSession: async () => {
           const s = fake.signer();
@@ -115,7 +118,7 @@ describe('Account.claimName', () => {
     };
     const key = await newSessionKey();
     const signer = new KeyHubSigner({ rpc: offline, cfg, master: MASTER, privateKey: key.privateKey, session: true, allowPaths: sessionPaths(cfg) });
-    const acct = Account.withSigner({ cfg, rpc: node, storage: memStorage(), events: new EventTarget(), adena: () => adena as never }, signer);
+    const acct = Account.withSigner({ cfg, rpc: node, storage: memStorage(), events: new EventTarget(), adena: () => adena as never, rules: RULES }, signer);
     await acct.claimName('nym-arief123');
     expect(sent).toHaveLength(1);
     expect((sent[0] as { messages: unknown[] }).messages).toEqual([

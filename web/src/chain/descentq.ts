@@ -37,16 +37,18 @@ import type { ChainConfig } from './config';
 import type { ChainAttempt, ChainDayBest, DescentReader } from './descent';
 import type { HubCall, HubSigner } from './queue';
 import { NetError, SequenceError, SessionError, TxError, type Rpc, type TxOutcome } from './rpc';
-import type { FloorClear } from '../game/descent';
+import type { DescentRules, FloorClear } from '../game/descent';
 
 import { DESCENT_EVENT, NOT_SENT } from './hold';
 
 export { DESCENT_EVENT, NOT_SENT };
 
-/** Blocks a commit stays revealable (descent.gno revealWindow). */
+/**
+ * Blocks a commit stays revealable. Mirrors the realm's revealWindow
+ * (gno/r/tbdev/torchbeat/descent/descent.gno), which the WASM build does not carry:
+ * change both together.
+ */
 export const REVEAL_WINDOW = 600;
-/** Floors a day (gen.Floors). */
-const FLOORS = 10;
 const BACKOFF_MS = [1000, 2000, 4000, 8000];
 const MAX_ATTEMPTS = 5;
 /** Steps (chain reads, each sending at most one tx) without a floor landing before a run pauses; a floor takes 2 to 4. */
@@ -55,7 +57,7 @@ const MAX_IDLE_STEPS = 12;
 const MAX_STARTS = 3;
 /** A tx not seen this many blocks after it was sent is taken as dropped. */
 const DROPPED_AFTER = 20;
-const LOG_RE = /^[0-8]{1,160}$/;
+const LOG_RE = /^[0-8]+$/;
 
 /**
  * A local attempt as it stands: its day, this browser's attempt number (for
@@ -135,6 +137,8 @@ export interface DescentSubmitterDeps {
   maxWaitMs?: number;
   /** Defaults to exclusive(`torchbeat-descent:<storageKey>`, storage). */
   lock?: Exclusive;
+  /** Floors a day and the beat cap, as the WASM build of the generator states them (descentRules). */
+  rules: DescentRules;
 }
 
 /** The job: the one local attempt being sent, and what this browser knows of its chain attempt. */
@@ -235,13 +239,13 @@ function matchedPrefix(clears: readonly FloorClear[], a: ChainAttempt): number {
   return k;
 }
 
-function checkAttempt(run: LocalAttempt): void {
+function checkAttempt(run: LocalAttempt, rules: DescentRules): void {
   if (!Number.isInteger(run.day) || run.day < 0 || !Number.isInteger(run.attempt) || run.attempt < 1) throw new Error('descent: bad attempt');
   if (typeof run.id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(run.id)) throw new Error('descent: bad attempt id');
   if (typeof run.ended !== 'boolean') throw new Error('descent: say whether the attempt has ended');
-  if (run.clears.length > FLOORS) throw new Error('descent: too many floors');
+  if (run.clears.length > rules.floors) throw new Error('descent: too many floors');
   run.clears.forEach((c, i) => {
-    if (c.floor !== i + 1 || !LOG_RE.test(c.log) || !Number.isInteger(c.relic) || c.relic < 0 || c.relic > 2) {
+    if (c.floor !== i + 1 || !LOG_RE.test(c.log) || c.log.length > rules.maxBeats || !Number.isInteger(c.relic) || c.relic < 0 || c.relic > 2) {
       throw new Error(`descent: floor ${i + 1} is not a cleared floor of this attempt`);
     }
   });
@@ -296,7 +300,7 @@ export class DescentSubmitter {
    */
   submitAttempt(run: LocalAttempt): Promise<SubmitState> {
     try {
-      checkAttempt(run);
+      checkAttempt(run, this.d.rules);
     } catch (e) {
       return Promise.reject(e);
     }
@@ -488,7 +492,7 @@ export class DescentSubmitter {
         this.update(job, (j) => (j.onChain = k));
         this.emit(job);
       }
-      if (k === job.clears.length) return new Finish(k >= FLOORS ? 'done' : 'caught-up');
+      if (k === job.clears.length) return new Finish(k >= this.d.rules.floors ? 'done' : 'caught-up');
       await this.floorStep(job, a!, k);
       return null;
     }

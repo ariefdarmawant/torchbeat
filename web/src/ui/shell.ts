@@ -518,7 +518,7 @@ export class Shell {
   }
 
   private deps(): AccountDeps {
-    return { cfg: this.cfg, rpc: this.rpc, storage: this.store, events: window };
+    return { cfg: this.cfg, rpc: this.rpc, storage: this.store, events: window, rules: this.rules };
   }
 
   // ----- data -----

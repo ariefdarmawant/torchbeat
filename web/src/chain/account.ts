@@ -15,6 +15,7 @@ import { Rpc } from './rpc';
 import { claimName, registerPrice } from './names';
 import { DescentReader } from './descent';
 import { DescentSubmitter, descentChain, descentKey, type DescentChain, type LocalAttempt, type SubmitState } from './descentq';
+import type { DescentRules } from '../game/descent';
 import { SessionError } from './rpc';
 import { SessionStore, createSessionWithAdena, sessionCovers, sessionSigner, signOut as endSession, type SignOutResult } from './session';
 
@@ -38,6 +39,8 @@ export interface AccountDeps {
   /** Queue events are dispatched here. */
   events: EventTarget;
   adena?: () => AdenaApi | null;
+  /** Floors a day and the beat cap, from the WASM build (descentRules): the descent submitter checks attempts by them. */
+  rules: DescentRules;
   /** Tests: the descent chain (default: the descent realm over rpc). */
   descentChain?: DescentChain;
   /** Tests: makes the new play key (default: createSessionWithAdena, one approval). */
@@ -132,6 +135,7 @@ export class Account {
         storage: this.d.storage,
         storageKey: descentKey(this.d.cfg, this.master),
         events: this.d.events,
+        rules: this.d.rules,
       });
     } else {
       this.descent?.setSigner(this.silent());

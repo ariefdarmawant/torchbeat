@@ -311,6 +311,7 @@ describe.skipIf(!RUN)('chain layer on gnodev', () => {
       storageKey: `torchbeat/descentq/v1/dev/${alice.address}`,
       pollMs: 250,
       lock: (fn) => fn(),
+      rules: descentRules(sim),
     });
     const spentBefore = Number.parseInt((await rpc.session(alice.address, sess.address))!.spendUsed) || 0;
     const h0 = await rpc.height();
