@@ -172,6 +172,12 @@ const KEEP_VERIFIED = 50;
 const ACTIVE: ItemState[] = ['queued', 'committing', 'committed', 'revealing'];
 /** Parked in these states, the item's commit may still be the player's pending one. */
 const HOLDS_COMMIT: ItemState[] = ['committed', 'revealing'];
+
+/** A parked item whose Commit may be the player's pending one: committing anything else would replace it. */
+function holdsCommit(i: QueueItem): boolean {
+  if (i.state !== 'parked') return false;
+  return HOLDS_COMMIT.includes(i.parkedFrom ?? 'queued') || (i.parkedFrom === 'committing' && !!i.commitSent);
+}
 const OWNER_RE = /^g1[02-9ac-hj-np-z]{38}$/;
 // Any realm on the chain's domain: community rooms live in their authors' namespaces.
 const ROOM_RE = /^gno\.land\/r\/[a-z0-9_]+(\/[a-z0-9_]+)+$/;
@@ -256,19 +262,24 @@ export class SubmitQueue {
   }
 
   /**
-   * Puts a parked item back in line. One parked after committing starts over
-   * with a fresh commit (its old one may have expired or been replaced), unless
-   * a reveal of it is still unsettled: that is settled first.
+   * Puts a parked item back in line, with its one re-commit available again.
+   * One parked after committing starts over with a fresh commit (its old one
+   * may have expired or been replaced), unless a reveal of it is still
+   * unsettled: that is settled first. One parked while committing adopts its
+   * sent Commit if found, unless this queue has sent a Commit since.
    */
   retry(id: string): void {
     const item = this.load().find((i) => i.id === id);
     if (!item || item.state !== 'parked') return;
     const from = item.parkedFrom ?? 'queued';
-    if (HOLDS_COMMIT.includes(from) && !(item.reveal && item.reveal.commitHash === item.commitHash)) {
+    const unsettledReveal = !!item.reveal && item.reveal.commitHash === item.commitHash;
+    const replaced = !!item.commitSent && this.meta().lastCommitSentAt > item.commitSent.sentAt;
+    if ((HOLDS_COMMIT.includes(from) && !unsettledReveal) || (from === 'committing' && replaced)) {
       this.freshCommit(item);
     } else {
       item.state = from;
     }
+    item.recommitted = false;
     item.attempts = 0;
     delete item.parkedFrom;
     delete item.reason;
@@ -289,7 +300,7 @@ export class SubmitQueue {
     for (;;) {
       const all = this.load();
       // A parked item may still own the player's single pending commit: committing anything else would replace it.
-      if (all.some((i) => i.state === 'parked' && HOLDS_COMMIT.includes(i.parkedFrom ?? 'queued'))) return;
+      if (all.some(holdsCommit)) return;
       const item = all.find((i) => ACTIVE.includes(i.state));
       if (!item) return;
       if (this.signer && this.signer.master !== this.deps.owner) {
@@ -503,7 +514,9 @@ export class SubmitQueue {
       return 'next';
     }
     if (e instanceof SessionError) {
-      delete item.reveal; // refused or failed on chain: nothing was spent
+      // Refused before broadcast or failed on chain: no commit is pending and no reveal spent anything.
+      delete item.reveal;
+      delete item.commitSent;
       this.save(item);
       const fb = this.signer?.mode === 'wallet' ? null : await this.deps.fallback?.();
       this.signer = fb ?? null;
@@ -515,7 +528,9 @@ export class SubmitQueue {
       return 'next';
     }
     if (e instanceof WalletError && e.kind !== 'busy') {
-      if (item.reveal?.via === 'wallet' && !item.reveal.txHash) delete item.reveal; // refused before broadcast
+      // Refused before broadcast: nothing went out.
+      if (item.reveal?.via === 'wallet' && !item.reveal.txHash) delete item.reveal;
+      if (item.commitSent && !item.commitSent.txHash) delete item.commitSent;
       if (e.kind === 'cancelled' || e.kind === 'failed') {
         this.park(item, e.kind === 'cancelled' ? 'cancelled' : e.message);
         return e.kind === 'cancelled' ? 'stop' : 'next';

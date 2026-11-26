@@ -565,4 +565,65 @@ describe('SubmitQueue', () => {
     expect(items.every((i) => i.state === 'verified')).toBe(true);
     expect(items[0]!.log).toBe('1111');
   });
+
+  // ----- round 2 -----
+
+  /** A parks from `committing` after its Commit went out; B is queued behind it. */
+  async function parkedAfterCommitSent() {
+    const t = setup();
+    const q = t.make();
+    q.add(clear);
+    q.add({ ...clear, roomID: 'gno.land/r/tbdev/torchbeat/rooms/leap', log: '1111' });
+    const origWait = t.chain.waitTx.bind(t.chain);
+    t.chain.waitTx = (hash) => (hash === 'tx1-session' ? Promise.reject(new TypeError('boom')) : origWait(hash));
+    await q.run();
+    t.chain.waitTx = origWait;
+    return { t, q };
+  }
+
+  it('does not commit past an item parked after its Commit was sent', async () => {
+    const { t, q } = await parkedAfterCommitSent();
+    expect(q.items()[0]).toMatchObject({ state: 'parked', parkedFrom: 'committing', commitSent: { txHash: 'tx1-session' } });
+    expect(q.items()[1]!.state).toBe('queued');
+    expect(t.chain.sent.map((c) => c.func)).toEqual(['Commit']);
+  });
+
+  it('on retry adopts that Commit when nothing was committed since', async () => {
+    const { t, q } = await parkedAfterCommitSent();
+    q.retry(q.items()[0]!.id);
+    await q.run();
+    const names = t.chain.sent.map((c) => `${c.func} ${c.args[0]!.split('/').pop()}`);
+    expect(names).toEqual(['Commit cellar', 'Reveal cellar', 'Commit leap', 'Reveal leap']);
+    expect(q.items()[0]!.commit!.txHash).toBe('tx1-session');
+  });
+
+  it('on retry commits afresh when a later Commit may have replaced it', async () => {
+    const { t, q } = await parkedAfterCommitSent();
+    const sentAt = q.items()[0]!.commitSent!.sentAt;
+    t.storage.setItem(`${KEY}/meta`, JSON.stringify({ lastIncluded: 0, lastCommitSentAt: sentAt + 5 }));
+    q.retry(q.items()[0]!.id);
+    expect(q.items()[0]).toMatchObject({ state: 'committing' });
+    expect(q.items()[0]!.commitSent).toBeUndefined();
+    await q.run();
+    expect(t.chain.sent.map((c) => c.func)).toEqual(['Commit', 'Commit', 'Reveal', 'Commit', 'Reveal']);
+    expect(t.chain.sent[1]!.args[1]).not.toBe(t.chain.sent[0]!.args[1]);
+    expect(q.items().map((i) => i.state)).toEqual(['verified', 'verified']);
+  });
+
+  it('gives a retried item its one re-commit again', async () => {
+    const t = setup();
+    const q = t.make();
+    q.add(clear);
+    t.chain.revealCodes = ['expired'];
+    // commit, reveal (expired), re-commit, then the second reveal breaks before broadcast
+    t.session.failures = [undefined, undefined, undefined, new TypeError('boom')];
+    await q.run();
+    expect(q.items()[0]).toMatchObject({ state: 'parked', recommitted: true });
+    q.retry(q.items()[0]!.id);
+    expect(q.items()[0]!.recommitted).toBe(false);
+    t.chain.revealCodes = ['expired'];
+    await q.run();
+    expect(t.chain.sent.map((c) => c.func)).toEqual(['Commit', 'Reveal', 'Commit', 'Reveal', 'Commit', 'Reveal']);
+    expect(q.items()[0]!.state).toBe('verified');
+  });
 });

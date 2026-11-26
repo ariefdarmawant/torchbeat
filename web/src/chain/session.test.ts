@@ -162,6 +162,12 @@ describe('sessionSigner', () => {
     expect(s.store.get(MASTER)).toBeNull();
   });
 
+  it('drops a session with an empty spend limit: the chain lets it spend nothing (auth/spend.go)', async () => {
+    const s = await stored('active');
+    expect(await sessionSigner(fakeNode({ sessions: [{ address: s.key.address, spend_limit: '' }] }).rpc, cfg, MASTER, s.store)).toBeNull();
+    expect(s.store.get(MASTER)).toBeNull();
+  });
+
   it('activates a pending key the chain has and returns its signer', async () => {
     const { key, store } = await stored('pending');
     const signer = await sessionSigner(fakeNode({ sessions: [{ address: key.address }] }).rpc, cfg, MASTER, store);
