@@ -174,6 +174,13 @@ What it does:
    with `gnokey maketx addpkg`, and after each one polls `vm/qpkgmeta_json` every
    5 seconds until the package is live. On Onyx that wait is the approver
    enabling it.
+
+   Every transaction is simulated first (`-simulate only`) and sent with
+   gas_wanted = the simulated gas x1.2, rounded up to a multiple of 1000, so it
+   fits whatever the chain charges. If a simulation fails, the script sends
+   with a fallback table sized for the packages even with their tests in them
+   (sim 160M, commit 15M, hub 220M, room 40M, tavern 45M, Publish 50M);
+   `--no-estimate` uses that table directly.
 3. Calls each room's `Publish` in map order: cellar, leap, waltz, gallery, gate,
    bridge. Each cell touches one published before it.
 4. Prints the settings for the web build (an Onyx build without
@@ -185,8 +192,9 @@ What it does:
    ```
 
 The key that deploys the hub becomes its admin. gnokey asks for your key's
-password itself, once per transaction (16 in all); the script never reads key
-material. Fees are gas_wanted / 1000 ugnot. If a step fails or a wait times out,
+password itself, once per simulation and once per transaction (32 in all, 16
+with `--no-estimate`); the script never reads key material. Fees are
+gas_wanted / 1000 ugnot, rounded up. If a step fails or a wait times out,
 run the same command again: live packages (checked file by file against the
 build) and rooms already on the map are skipped. A package that is live with
 different files stops the run, since packages cannot change; pick a new `--ns`.
@@ -223,7 +231,7 @@ the node's 3B query ceiling.
 | Transaction | Gas |
 |---|---:|
 | `Commit` | 7,931,842 |
-| `Reveal`, Cellar Door (22 beats) | 16,141,569 |
+| `Reveal`, Cellar Door (22 beats) | 16,300,613 |
 
 One clear spent 1,032,400 ugnot (about 1.03 GNOT) from the session account,
 mostly storage deposits. The 50 GNOT session covers about 48 clears.
@@ -233,23 +241,34 @@ mostly storage deposits. The 50 GNOT session covers about 48 clears.
 | Render | Gas |
 |---|---:|
 | the largest room page: 20x14, 16 monsters, its 240-beat best run animated | 255,615,077 |
-| the home page with 20 rooms | 9,758,062 |
+| the home page with 20 rooms | 9,789,190 |
+| the home page with 34 rooms, all hidden (32 listed) | 19,638,314 |
 
-**Deploying** (`tools/deploy.test.sh --gnodev`, under a 40-character address
-namespace):
+**Deploying** the test-free build `tools/deploy.sh` uploads. The gnodev column
+and the storage come from `tools/deploy.test.sh --gnodev` (under a 40-character
+address namespace). The inert columns come from gno's integration test chain at
+v1.8.0-rc.1 with `code_submission_policy` set to `inert`, as on Onyx: there,
+addpkg only parks the package, and the approver's enable runs the rest. A
+calibration against three real Onyx enables put Onyx about 0.4M above the
+local enable figures.
 
-| Transaction | Gas | Stored |
-|---|---:|---:|
-| addpkg sim | 54,018,782 | 24,128 bytes |
-| addpkg commit | 6,048,184 | 5,086 bytes |
-| addpkg hub | 105,988,457 | 99,053 bytes |
-| addpkg each room | 25.9M to 26.3M | 12,320 to 12,628 bytes |
-| addpkg tavern | 28,501,983 | 33,763 bytes |
-| `Publish`, cellar to bridge | 17,895,677 to 30,538,320 | 18,747 to 22,754 bytes |
+| Package | addpkg, gnodev | addpkg, inert | enable, inert | Stored |
+|---|---:|---:|---:|---:|
+| sim | 54,018,782 | 47,689,976 | 10,137,653 | 24,128 bytes |
+| commit | 6,064,671 | 4,359,663 | 4,472,047 | 5,086 bytes |
+| hub | 107,688,000 | 77,434,187 | 34,394,729 | 101,030 bytes |
+| each room | 26.0M to 26.4M | 6.2M to 6.6M | 22.3M | 12,320 to 12,628 bytes |
+| tavern | 28,545,889 | 6,077,671 | 24,959,144 | 33,763 bytes |
+
+Every enable is well under the cap the design notes give for Onyx's approver
+(about 100M). `Publish`, cellar to bridge, used 17,910,873 to 30,553,499 gas
+and stored 18,747 to 22,754 bytes.
 
 Storage locks 100 ugnot per byte (on gnodev, 24,128 bytes cost 2,412,800
-ugnot). A full deploy stores 369,094 bytes, about 36.9 GNOT in deposits, plus
-0.835 GNOT in fees. Of that, the tavern's key pays about 3.4 GNOT. A chain
+ugnot). A full deploy stores 371,071 bytes, about 37.1 GNOT in deposits, plus
+fees of 1.2x the gas used: 0.59 GNOT on gnodev's figures, less under the inert
+policy, where addpkg costs less. Of the deposits, the tavern's key pays about
+3.4 GNOT. A chain
 that charges per upload adds that charge 10 times (see
 [What has been checked](#what-has-been-checked)).
 
@@ -287,9 +306,8 @@ On a local gnodev v1.8.0-rc.1 node:
 
 Not checked yet:
 
-- a deploy to Onyx, including the approver enabling the packages; the hub's
-  upload used 106M gas on gnodev, and Onyx's enable step is reported to be
-  capped near 100M;
+- a deploy to Onyx, including the approver enabling the packages (the enable
+  gas above was measured locally, not on Onyx);
 - Onyx's per-upload charge: under the inert code submission policy, governance
   can set `inert_submission_charge`, a flat fee taken from the uploader on every
   addpkg and not refunded (off by default, capped at 1000 GNOT; `keeper.go` and

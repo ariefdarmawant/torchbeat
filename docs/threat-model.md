@@ -105,8 +105,10 @@ design notes say Onyx enforces namespaces; check it before relying on it.
 
 A hidden room cannot be revealed or verified (`hidden`), and its page says it is
 hidden. It keeps its cell and still counts for adjacency for players who
-cleared it before. `World()` marks it `"hidden": true`. The hub home has no list
-of hidden rooms; the `RoomHidden` events are the record.
+cleared it before. `World()` marks it `"hidden": true`, and the hub home lists
+the hidden rooms (the first 32 by path, with a count of the rest), each linked
+to its page and marked as hidden by the admin. The `RoomHidden` events are the
+full record.
 
 ### Sessions allow every hub function
 
@@ -153,9 +155,11 @@ render (`render_gas_test.gno` probes).
 ## Not verified
 
 - **Onyx.** Nothing has been deployed to Onyx yet. Everything here was run on
-  gnodev v1.8.0-rc.1. In particular, the hub's addpkg used 106.0M gas on gnodev,
-  and the design notes put Onyx's package enable step at about 100M; whether
-  that limit applies to the hub's upload has not been checked.
+  gnodev v1.8.0-rc.1 and gno's integration test chain. The approver's enable
+  step was measured there under the inert policy: sim 10.1M, commit 4.5M, hub
+  34.4M, each room 22.3M, tavern 25.0M gas, all under the roughly 100M
+  cap the design notes give; a calibration against three real Onyx enables put
+  Onyx about 0.4M higher.
 - **Upload charge.** Under the inert code submission policy, governance can set
   `inert_submission_charge`: a flat fee taken from the uploader on every addpkg
   and kept, not refunded (off by default, capped at 1000 GNOT; `keeper.go` and

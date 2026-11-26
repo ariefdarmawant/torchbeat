@@ -10,8 +10,9 @@
 # modified. Run it again after a failure or a timeout: live packages and rooms
 # already on the map are skipped.
 #
-# gnokey asks for your key's password itself, once per transaction (16 in all);
-# this script never reads, stores or prints key material.
+# gnokey asks for your key's password itself: once per simulation and once per
+# transaction (32 in all, 16 with --no-estimate); this script never reads,
+# stores or prints key material.
 #
 # Usage: tools/deploy.sh --ns NAMESPACE --play-url URL [options]   (--help lists them)
 set -euo pipefail
@@ -28,14 +29,18 @@ SRC_PKGS="p/tbdev/torchbeat/sim p/tbdev/torchbeat/commit r/tbdev/torchbeat/v1"
 for r in $ROOM_SLUGS; do SRC_PKGS="$SRC_PKGS r/tbdev/torchbeat/rooms/$r"; done
 SRC_PKGS="$SRC_PKGS r/tbother/tavern"
 
-# gas_wanted per transaction; the fee is gas_wanted/1000 ugnot (Onyx's minimum
-# gas price, and Gno charges the whole fee). About 1.5x the gas measured by
-# tools/deploy.test.sh --gnodev, so a fresh deploy never runs out.
+# Each transaction is first simulated (gnokey maketx ... -simulate only) and
+# sent with gas_wanted = the simulated gas x1.2, rounded up to a multiple of
+# 1000; the fee is gas_wanted/1000 ugnot (Onyx's minimum gas price; Gno charges
+# the whole fee). This table is the fallback when a simulation fails, and with
+# --no-estimate. It covers the packages even with their test files in them
+# (measured on gno's test chain, inert and plain code submission policies),
+# about 3x what the test-free build uses, so a fallback never runs out.
 gas_for() {
   case "$1" in
-    */torchbeat/sim) echo 80000000 ;;
-    */torchbeat/commit) echo 10000000 ;;
-    */torchbeat/v1) echo 160000000 ;;
+    */torchbeat/sim) echo 160000000 ;;
+    */torchbeat/commit) echo 15000000 ;;
+    */torchbeat/v1) echo 220000000 ;;
     */torchbeat/rooms/*) echo 40000000 ;;
     */tavern) echo 45000000 ;;
     publish) echo 50000000 ;;
@@ -62,6 +67,8 @@ Options:
   --build-dir DIR    where the rewritten packages go; must not exist (default: a new temp dir)
   --poll SECS        seconds between package status checks (default: 5)
   --wait SECS        how long to wait for each package to go live (default: 1800)
+  --no-estimate      send with the fallback gas table instead of simulating each
+                     transaction first (one password prompt per transaction, not two)
   --dry-run          build and lint, then print every command instead of sending it
   -h, --help         this text
 
@@ -71,11 +78,12 @@ EOF
 
 die() { echo "deploy: $*" >&2; exit 1; }
 
-NS="" TNS="" PLAY="" KEY=mykey TKEY="" REMOTE="$ONYX_REMOTE" CHAIN="$ONYX_CHAIN" KHOME="" BUILD="" POLL=5 WAIT=1800 DRY=0
+NS="" TNS="" PLAY="" KEY=mykey TKEY="" REMOTE="$ONYX_REMOTE" CHAIN="$ONYX_CHAIN" KHOME="" BUILD="" POLL=5 WAIT=1800 DRY=0 ESTIMATE=1
 while [ $# -gt 0 ]; do
   case "$1" in
     -h | --help) usage; exit 0 ;;
     --dry-run) DRY=1; shift; continue ;;
+    --no-estimate) ESTIMATE=0; shift; continue ;;
     --ns | --tavern-ns | --play-url | --key | --tavern-key | --remote | --chain-id | --home | --build-dir | --poll | --wait)
       [ $# -ge 2 ] || die "$1 needs a value" ;;
     *) usage >&2; die "unknown argument: $1" ;;
@@ -243,6 +251,48 @@ key_addr() { # key_addr NAME: the key's address from the keybase listing (public
     sed -n "s/^[0-9][0-9]*\. ${1//./\\.} ([^)]*) - addr: \(g1[a-z0-9]*\) .*/\1/p" | head -1
 }
 
+# tx_cmd WANTED KEY BASE...: sets CMD to the gnokey command BASE with gas, fee, network and key.
+tx_cmd() {
+  local w="$1" k="$2"; shift 2
+  CMD=("$@" -gas-fee "$((w / 1000))ugnot" -gas-wanted "$w" -broadcast -chainid "$CHAIN" -remote "$REMOTE" "$k")
+}
+
+# sim_cmd FALLBACK KEY BASE...: sets SIM to BASE as a simulation with twice the fallback gas.
+sim_cmd() {
+  local w=$(($1 * 2)) k="$2"; shift 2
+  SIM=("$@" -gas-fee "$((w / 1000))ugnot" -gas-wanted "$w" -simulate only -chainid "$CHAIN" -remote "$REMOTE" "$k")
+}
+
+# sized FALLBACK KEY BASE...: prints the gas_wanted to send BASE with: its
+# simulated gas x1.2 rounded up to 1000, or FALLBACK when the simulation fails.
+# gnokey's password prompt and errors reach the terminal on stderr.
+sized() {
+  local fb="$1" out used
+  [ "$ESTIMATE" = 1 ] || { echo "$fb"; return; }
+  sim_cmd "$@"
+  out="$("${SIM[@]}")" || out=""
+  used="$(sed -n 's/^GAS USED: *\([0-9][0-9]*\).*/\1/p' <<<"$out" | head -1)"
+  if [ -z "$used" ] || [ "$used" = 0 ]; then
+    echo "  simulation failed; sending with the fallback gas_wanted $fb" >&2
+    echo "$fb"
+    return
+  fi
+  local thousands=$(((used * 12 + 9999) / 10000)) # ceil(used x 1.2 / 1000)
+  echo $((thousands * 1000))
+}
+
+# dry_show FALLBACK KEY BASE...: prints the simulation and the send as they would run.
+dry_show() {
+  local fb="$1" k="$2"; shift 2
+  if [ "$ESTIMATE" = 1 ]; then
+    sim_cmd "$fb" "$k" "$@"
+    echo "# estimate, then send with gas_wanted = simulated gas x1.2 (shown: the fallback):"
+    show "${SIM[@]}"
+  fi
+  tx_cmd "$fb" "$k" "$@"
+  show "${CMD[@]}"
+}
+
 # --- 2. preflight (real runs only) --------------------------------------------------
 if [ "$DRY" = 0 ]; then
   command -v "$GNOKEY" >/dev/null || die "gnokey not found"
@@ -260,12 +310,11 @@ i=0
 for src in $SRC_PKGS; do
   i=$((i + 1))
   rel="$(dest_of "$src")" path="gno.land/$(dest_of "$src")"
-  wanted="$(gas_for "$path")"
-  cmd=("$GNOKEY" maketx addpkg ${HOME_ARGS[@]+"${HOME_ARGS[@]}"} -pkgpath "$path" -pkgdir "$BUILD/$rel"
-    -gas-fee "$((wanted / 1000))ugnot" -gas-wanted "$wanted" -broadcast -chainid "$CHAIN" -remote "$REMOTE" "$(key_of "$src")")
+  fb="$(gas_for "$path")" k="$(key_of "$src")"
+  base=("$GNOKEY" maketx addpkg ${HOME_ARGS[@]+"${HOME_ARGS[@]}"} -pkgpath "$path" -pkgdir "$BUILD/$rel")
   echo "# [$i/10] $path"
   if [ "$DRY" = 1 ]; then
-    show "${cmd[@]}"
+    dry_show "$fb" "$k" "${base[@]}"
     echo "# then, every ${POLL}s until \"status\":\"live\":"
     show "$GNOKEY" query vm/qpkgmeta_json -remote "$REMOTE" -data "$path"
     continue
@@ -280,7 +329,8 @@ for src in $SRC_PKGS; do
       echo "  already uploaded, waiting for it to be enabled"
       wait_live "$path" ;;
     *)
-      "${cmd[@]}" || die "addpkg $path failed"
+      tx_cmd "$(sized "$fb" "$k" "${base[@]}")" "$k" "${base[@]}"
+      "${CMD[@]}" || die "addpkg $path failed"
       wait_live "$path" ;;
   esac
 done
@@ -290,13 +340,13 @@ i=0
 for slug in $ROOM_SLUGS; do
   i=$((i + 1))
   path="gno.land/r/$NS/torchbeat/rooms/$slug"
-  wanted="$(gas_for publish)"
-  cmd=("$GNOKEY" maketx call ${HOME_ARGS[@]+"${HOME_ARGS[@]}"} -pkgpath "$path" -func Publish
-    -gas-fee "$((wanted / 1000))ugnot" -gas-wanted "$wanted" -broadcast -chainid "$CHAIN" -remote "$REMOTE" "$KEY")
+  fb="$(gas_for publish)"
+  base=("$GNOKEY" maketx call ${HOME_ARGS[@]+"${HOME_ARGS[@]}"} -pkgpath "$path" -func Publish)
   echo "# [publish $i/6] $slug"
-  if [ "$DRY" = 1 ]; then show "${cmd[@]}"; continue; fi
+  if [ "$DRY" = 1 ]; then dry_show "$fb" "$KEY" "${base[@]}"; continue; fi
   if on_map "$path"; then echo "  already on the map, skipping"; continue; fi
-  "${cmd[@]}" || die "Publish $slug failed"
+  tx_cmd "$(sized "$fb" "$KEY" "${base[@]}")" "$KEY" "${base[@]}"
+  "${CMD[@]}" || die "Publish $slug failed"
   on_map "$path" || die "Publish $slug was sent but the hub does not list the room"
   echo "  on the map"
 done

@@ -380,8 +380,10 @@ function bundleCheck(onyxDir, localDir, marker, mnemonic) {
   check(!onyx.files.some((f) => f.startsWith('devsigner')), `onyx build has no devsigner chunk (${onyx.files.join(', ')})`);
   check(!onyx.text.includes(SIGNER), 'onyx build has no dev-signer code');
   check(!onyx.text.includes(marker) && !onyx.text.includes('zoo zoo'), 'onyx build has no trace of the marker mnemonic planted in web/.env.local and the env');
-  const envNames = onyx.text.match(/\b(?:VITE|TB)_[A-Z_]+/g) ?? [];
-  check(envNames.length === 0, `onyx build inlines no env object (env names found: ${envNames.join(', ') || 'none'})`);
+  // An inlined env object shows its names as object keys ({VITE_X:"..."} or {"VITE_X":"..."}).
+  // A name inside a message, such as the no-hub notice naming VITE_TB_HUB, is not one.
+  const envNames = onyx.text.match(/["']?\b(?:VITE|TB)_[A-Z_]+["']?\s*:/g) ?? [];
+  check(envNames.length === 0, `onyx build inlines no env object (env keys found: ${envNames.join(', ') || 'none'})`);
   check(onyx.text.includes('onyx-1'), 'onyx build targets onyx-1');
   check(local.files.some((f) => f.startsWith('devsigner')) && local.text.includes(SIGNER) && local.text.includes(mnemonic), 'local build does carry the dev signer (control)');
 }

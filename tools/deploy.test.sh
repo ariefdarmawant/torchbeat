@@ -113,7 +113,14 @@ cat >"$TMP/bin/gnokey-absent" <<STUB
 case "\$1" in
   list) echo "0. k (local) - addr: $NS pub: x, path: <nil>" ;;
   query) echo "query \$*" >>"$STUB_LOG"; echo "height: 0"; echo 'data: {"path":"x","status":"absent"}' ;;
-  maketx) echo "maketx \$*" >>"$STUB_LOG"; echo "OK!" ;;
+  maketx)
+    case " \$* " in
+      *" -simulate only "*)
+        echo "sim \$*" >>"$STUB_LOG"
+        [ -z "\${STUB_SIMFAIL:-}" ] || exit 1
+        echo "GAS USED:   1000001" ;;
+      *) echo "maketx \$*" >>"$STUB_LOG"; echo "OK!" ;;
+    esac ;;
   *) exit 1 ;;
 esac
 STUB
@@ -124,15 +131,37 @@ if AB_OUT="$(GNOKEY="$TMP/bin/gnokey-absent" "$DEPLOY" --ns tbtest --key k --rem
 fi
 grep -q 'Run the same command again' <<<"$AB_OUT" || { echo "$AB_OUT" >&2; fail "absent: no resume advice"; }
 [ "$(grep -c '^maketx' "$STUB_LOG")" = 1 ] || fail "absent: want exactly one addpkg sent"
+[ "$(grep -c '^sim' "$STUB_LOG")" = 1 ] || fail "absent: want exactly one simulation before it"
+# 1,000,001 simulated x1.2 = 1,200,001.2, rounded up to a multiple of 1000.
+grep -q -- '-gas-fee 1201ugnot -gas-wanted 1201000 ' "$STUB_LOG" || { cat "$STUB_LOG" >&2; fail "addpkg not sized at simulated gas x1.2"; }
 POLLS="$(sed -n '/^maketx/,$p' "$STUB_LOG" | grep -c 'qpkgmeta_json')"
 [ "$POLLS" -ge 4 ] || { cat "$STUB_LOG" >&2; fail "absent: gave up after $POLLS polls, before the 4 s window"; }
 ok "a package still absent after addpkg is polled for the whole wait, then a rerun is advised"
+ok "gas_wanted is the simulated gas x1.2, rounded up to 1000"
+
+# A failed simulation falls back to the table.
+: >"$STUB_LOG"
+if FB_OUT="$(STUB_SIMFAIL=1 GNOKEY="$TMP/bin/gnokey-absent" "$DEPLOY" --ns tbtest --key k --remote 127.0.0.1:1 --chain-id dev \
+  --play-url "$PLAY" --poll 1 --wait 1 --build-dir "$TMP/build-fallback" 2>&1)"; then
+  echo "$FB_OUT" >&2; fail "fallback: deploy succeeded with a package that never appeared"
+fi
+grep -q 'simulation failed' <<<"$FB_OUT" || { echo "$FB_OUT" >&2; fail "fallback: no notice"; }
+grep -q -- '-gas-fee 160000ugnot -gas-wanted 160000000 ' "$STUB_LOG" || { cat "$STUB_LOG" >&2; fail "fallback: sim not sent at 160M"; }
+ok "a failed simulation sends with the fallback table"
+
+# --no-estimate skips the simulation.
+NE="$(GNOKEY="$TMP/bin/gnokey-forbidden" "$DEPLOY" --dry-run --no-estimate --ns "$NS" --play-url "$PLAY" --build-dir "$TMP/build-noest" 2>&1)" ||
+  { echo "$NE" >&2; fail "--no-estimate dry run failed"; }
+! grep -q -- '-simulate only' <<<"$NE" || fail "--no-estimate still prints simulations"
+ok "--no-estimate sends with the table, one password prompt per transaction"
 
 # --- 3. dry run: the printed commands ---------------------------------------------
-ADDS="$(grep 'maketx addpkg' <<<"$DRY" | sed -n 's/.*-pkgpath \([^ ]*\).*/\1/p' | tr '\n' ' ')"
+SENDS="$(grep 'maketx' <<<"$DRY" | grep -v -- '-simulate only')"
+SIMS="$(grep 'maketx' <<<"$DRY" | grep -- '-simulate only')"
+ADDS="$(grep 'maketx addpkg' <<<"$SENDS" | sed -n 's/.*-pkgpath \([^ ]*\).*/\1/p' | tr '\n' ' ')"
 WANT=""; for p in $PKG_ORDER; do WANT="$WANT""gno.land/$p "; done
 [ "$ADDS" = "$WANT" ] || { echo "$DRY" >&2; fail "addpkg order: got '$ADDS' want '$WANT'"; }
-PUBS="$(grep 'maketx call' <<<"$DRY" | grep -- '-func Publish' | sed -n 's/.*-pkgpath \([^ ]*\).*/\1/p' | tr '\n' ' ')"
+PUBS="$(grep 'maketx call' <<<"$SENDS" | grep -- '-func Publish' | sed -n 's/.*-pkgpath \([^ ]*\).*/\1/p' | tr '\n' ' ')"
 WANT=""; for r in $ROOM_ORDER; do WANT="$WANT""gno.land/r/$NS/torchbeat/rooms/$r "; done
 [ "$PUBS" = "$WANT" ] || { echo "$DRY" >&2; fail "Publish order: got '$PUBS' want '$WANT'"; }
 [ "$(grep -c 'qpkgmeta_json' <<<"$DRY")" -ge 10 ] || { echo "$DRY" >&2; fail "no status poll printed per package"; }
@@ -147,6 +176,28 @@ while IFS= read -r line; do
     *) grep -q ' deployer$' <<<"$line" || fail "not sent with --key: $line" ;;
   esac
 done < <(grep 'maketx' <<<"$DRY")
+# Each send is estimated first: the same command with -simulate only and twice the fallback gas, on the line before it.
+[ "$(wc -l <<<"$SIMS" | tr -d ' ')" = 16 ] || { echo "$DRY" >&2; fail "want 16 simulations, one per transaction"; }
+prev=""
+while IFS= read -r line; do
+  case "$line" in
+    *"-simulate only"*) prev="$line"; continue ;;
+    *maketx*)
+      [ -n "$prev" ] || fail "no simulation before: $line"
+      pp="$(sed -n 's/.*-pkgpath \([^ ]*\).*/\1/p' <<<"$prev")"; sp="$(sed -n 's/.*-pkgpath \([^ ]*\).*/\1/p' <<<"$line")"
+      [ "$pp" = "$sp" ] || fail "simulation for $pp precedes the send for $sp"
+      pw="$(sed -n 's/.*-gas-wanted \([0-9]*\).*/\1/p' <<<"$prev")"; sw="$(sed -n 's/.*-gas-wanted \([0-9]*\).*/\1/p' <<<"$line")"
+      [ "$pw" = "$((sw * 2))" ] || fail "simulation gas is not twice the fallback: $prev"
+      prev="" ;;
+  esac
+done < <(grep 'maketx' <<<"$DRY")
+# The fallback table: at least the floors measured with tests in the package (sim 160M, commit 15M, hub 220M, rooms 40M).
+fallback() { grep -- "-pkgpath $1 " <<<"$SENDS" | head -1 | sed -n 's/.*-gas-wanted \([0-9]*\).*/\1/p'; }
+[ "$(fallback "gno.land/p/$NS/torchbeat/sim")" = 160000000 ] || fail "sim fallback not 160M"
+[ "$(fallback "gno.land/p/$NS/torchbeat/commit")" = 15000000 ] || fail "commit fallback not 15M"
+[ "$(fallback "gno.land/r/$NS/torchbeat/v1")" = 220000000 ] || fail "hub fallback not 220M"
+[ "$(fallback "gno.land/r/$NS/torchbeat/rooms/cellar")" = 40000000 ] || fail "room fallback not 40M"
+[ "$(fallback "gno.land/r/$TNS/tavern")" = 45000000 ] || fail "tavern fallback not 45M"
 grep -qx "VITE_TB_HUB=gno.land/r/$NS/torchbeat/v1" <<<"$DRY" || { echo "$DRY" >&2; fail "web env VITE_TB_HUB not printed"; }
 grep -qx "VITE_TB_NETWORK=onyx" <<<"$DRY" || { echo "$DRY" >&2; fail "web env VITE_TB_NETWORK not printed"; }
 ok "dry run prints 10 addpkg, 6 Publish in order, fee = gas/1000, Onyx defaults, web env"
@@ -213,16 +264,27 @@ grep -qF "(/r/$NS/torchbeat/v1)" <<<"$T" || { echo "$T" >&2; fail "tavern page d
 ok "live: 10 packages live, 6 rooms on the map, Verify ok, admin is the deployer, pages link play URL and hub"
 
 # --- 5. a second run sends nothing ------------------------------------------------
-SENT="$(grep -c '^@@TX ' "$TXLOG")"
-[ "$SENT" = 16 ] || fail "first run sent $SENT transactions, want 16"
+SENT="$(grep '^@@TX ' "$TXLOG" | grep -vc -- '-simulate only')"
+SIMMED="$(grep '^@@TX ' "$TXLOG" | grep -c -- '-simulate only')"
+[ "$SENT" = 16 ] && [ "$SIMMED" = 16 ] || fail "first run sent $SENT transactions after $SIMMED simulations, want 16 and 16"
+# Every send's gas_wanted is its simulation's GAS USED x1.2, rounded up to 1000.
+SIZING="$(awk '
+  /^@@TX / { if ($0 ~ /-simulate only/) { insim = 1; next } insim = 0
+             match($0, /-gas-wanted [0-9]+/); w = substr($0, RSTART + 12, RLENGTH - 12)
+             want = int((used * 12 + 9999) / 10000) * 1000
+             if (w != want) print "bad: wanted " w ", simulated " used " -> " want; next }
+  insim && /^GAS USED:/ { used = $3 }
+' "$TXLOG")"
+[ -z "$SIZING" ] || { echo "$SIZING" >&2; fail "a send was not sized from its simulation"; }
 AGAIN="$(deploy_live "$TMP/build-again" 2>&1)" || { echo "$AGAIN" >&2; fail "second run failed"; }
-[ "$(grep -c '^@@TX ' "$TXLOG")" = 16 ] || { echo "$AGAIN" >&2; fail "second run sent transactions"; }
-ok "second run skips every live package and published room"
+[ "$(grep -c '^@@TX ' "$TXLOG")" = 32 ] || { echo "$AGAIN" >&2; fail "second run sent or simulated transactions"; }
+ok "16 sends, each sized at its simulated gas x1.2; a second run skips every live package and published room"
 
 echo
 echo "GAS USED AND STORAGE (gnodev, first run)"
 awk '
   function flush() { if (label != "") printf "%-80s %12s gas %8s bytes\n", label, gas, bytes }
+  /^@@TX / && /-simulate only/ { flush(); label = ""; next }
   /^@@TX / {
     flush(); gas = "-"; bytes = "-"
     match($0, /-pkgpath [^ ]+/); label = substr($0, RSTART + 9, RLENGTH - 9)

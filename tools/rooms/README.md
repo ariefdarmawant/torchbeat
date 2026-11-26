@@ -37,13 +37,13 @@ and bridge. `tools/e2e.sh` runs the whole sequence against a local gnodev node.
 
 | tx | gas used |
 |----|---------:|
-| publish cellar  | 17,459,861 |
-| publish leap    | 20,221,147 |
-| publish waltz   | 22,603,418 |
-| publish gallery | 22,882,328 |
-| publish gate    | 24,384,440 |
-| publish bridge  | 30,087,949 |
-| reveal cellar (22 beats) | 16,141,569 |
+| publish cellar  | 17,475,040 |
+| publish leap    | 20,236,326 |
+| publish waltz   | 22,618,597 |
+| publish gallery | 22,897,507 |
+| publish gate    | 24,399,619 |
+| publish bridge  | 30,103,128 |
+| reveal cellar (22 beats) | 16,300,613 |
 
 Publish gas grows with the number of rooms already on the map and with the
 room's size. Figures vary slightly between runs.
