@@ -5,3 +5,4 @@ dist/
 wasm/sim/
 web/public/sim.wasm
 web/public/wasm_exec.js
+tools/e2e-out/
