@@ -333,6 +333,7 @@ async function main() {
     await sleep(1200);
     const held = await page.evaluate(() => [window.tb.run.log.length, document.body.dataset.paused ?? '', window.tb.mode]);
     check(held[0] === typing0 && held[1] === 'typing' && held[2] === 'play', `a run mid-room holds its beats while the chat box has the keyboard (log ${typing0} -> ${held[0]}, paused ${held[1]}, mode ${held[2]})`);
+    await page.evaluate(() => (window.__leaked.length = 0)); // the R and Z above were the game's, on purpose
     const first = 'Lit the torches fast. Mind the slime!';
     const { took, sending } = await say(first);
     check(sending.blocked && !sending.disabled && sending.focused, `while sending the input is blocked but keeps the focus (${JSON.stringify(sending)})`);
