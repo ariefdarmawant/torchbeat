@@ -51,6 +51,14 @@ export class LightLayer {
     this.glowImg = this.g.createImageData(w, h);
   }
 
+  /** The quantized light level (0 unlit .. 1 full) at game px (x, y), as of the last render. */
+  level(x: number, y: number): number {
+    const xi = Math.floor(x);
+    const yi = Math.floor(y);
+    if (xi < 0 || yi < 0 || xi >= this.w || yi >= this.h) return 0;
+    return Math.min(1, Math.round(this.field[yi * this.w + xi]! * BANDS) / BANDS);
+  }
+
   /** Recomputes both layers. darkness scales the dark layer's opacity. */
   render(lights: readonly Light[], darkness = 1): void {
     const { w, h, field, tint } = this;

@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { aimLine, actsNext, placeTorches, spikeState, tileHash, wallSprite } from './scene';
-import { KIND, T, type Mon } from '../game/simbridge';
+import { aimLine, actsNext, darkLift, hashedTorches, placeTorches, spikeState, tileHash, torchLight, torchReach, uncoveredTiles, wallSprite, TORCH, TORCH_FILL } from './scene';
+import { BANDS } from './light';
+import { KIND, T, descentFloor, type Mon } from '../game/simbridge';
+import { ROOMS } from '../game/rooms';
+import { loadNodeSim } from '../test/nodesim';
 
 const grid = (rows: string[]) => ({
   w: rows[0]!.length,
@@ -19,9 +22,9 @@ describe('placeTorches', () => {
     '##############',
   ]);
 
-  it('is deterministic and only uses wall faces above floor', () => {
-    const a = placeTorches(room.w, room.h, room.tiles);
-    expect(placeTorches(room.w, room.h, room.tiles)).toEqual(a);
+  it('hashes torches deterministically onto wall faces above floor', () => {
+    const a = hashedTorches(room.w, room.h, room.tiles);
+    expect(hashedTorches(room.w, room.h, room.tiles)).toEqual(a);
     expect(a.length).toBeGreaterThanOrEqual(2);
     for (const { x, y } of a) {
       expect(String.fromCharCode(room.tiles[y * room.w + x]!)).toBe('#');
@@ -29,14 +32,69 @@ describe('placeTorches', () => {
     }
   });
 
-  it('keeps torches apart', () => {
-    const a = placeTorches(room.w, room.h, room.tiles);
+  it('keeps hashed torches apart', () => {
+    const a = hashedTorches(room.w, room.h, room.tiles);
     for (const p of a) for (const q of a) if (p !== q) expect(Math.abs(p.x - q.x) + Math.abs(p.y - q.y)).toBeGreaterThanOrEqual(4);
+  });
+
+  it('lights every tile a player can stand on or must read: more torches until each is within reach of one (P1)', () => {
+    // A wide hall: the hashed spots alone leave its middle and far side in the dark.
+    const hall = grid([
+      '####################',
+      '#..................#',
+      '#..................#',
+      '#..................#',
+      '#.......~~.........#',
+      '#..................#',
+      '#..................#',
+      '####################',
+    ]);
+    const a = placeTorches(hall.w, hall.h, hall.tiles);
+    expect(uncoveredTiles(hall.w, hall.h, hall.tiles, a)).toEqual([]);
+    expect(placeTorches(hall.w, hall.h, hall.tiles)).toEqual(a); // deterministic
+    // Every torch hangs on a wall that borders the room.
+    for (const { x, y } of a) {
+      expect(String.fromCharCode(hall.tiles[y * hall.w + x]!)).toBe('#');
+      const open = [[0, 1], [0, -1], [1, 0], [-1, 0]].some(([dx, dy]) => hall.tiles[(y + dy!) * hall.w + x + dx!] !== T.Wall);
+      expect(open).toBe(true);
+    }
+    expect(a.some((t) => t.fill)).toBe(true);
+    expect(torchLight(a[0]!)).toEqual({ x: a[0]!.x * 16 + 8, y: a[0]!.y * 16 + 5 });
+  });
+
+  it('counts a tile as lit where the light still reaches the first band at the low point of the flicker', () => {
+    for (const glow of [TORCH, TORCH_FILL]) {
+      const reach = torchReach({ x: 0, y: 0, fill: glow === TORCH_FILL });
+      const r = glow.r * 0.95;
+      const at = (d: number) => Math.round(glow.k * (1 - (d * d) / (r * r)) * BANDS);
+      expect(at(reach - 0.01)).toBeGreaterThanOrEqual(1);
+      expect(at(reach + 1)).toBe(0);
+    }
+  });
+
+  it('starts from the hashed torches, so a room they already light keeps its look', () => {
+    const base = hashedTorches(room.w, room.h, room.tiles);
+    const a = placeTorches(room.w, room.h, room.tiles);
+    expect(a.slice(0, base.length)).toEqual(base);
+    expect(a.slice(base.length).every((t) => t.fill)).toBe(true);
+    expect(uncoveredTiles(room.w, room.h, room.tiles, a)).toEqual([]);
+    // A room the hashed torches already light gets none.
+    const small = grid(['#####', '#...#', '#####']);
+    expect(placeTorches(small.w, small.h, small.tiles)).toEqual(hashedTorches(small.w, small.h, small.tiles));
   });
 
   it('places none when no wall faces floor', () => {
     const solid = grid(['#######', '#######']);
     expect(placeTorches(solid.w, solid.h, solid.tiles)).toEqual([]);
+  });
+});
+
+describe('darkLift', () => {
+  it('lifts a monster above the dark by how dark its tile is: none in full light, most in the dark', () => {
+    expect(darkLift(1)).toBe(0);
+    expect(darkLift(0)).toBeGreaterThanOrEqual(0.5);
+    expect(darkLift(0)).toBeLessThan(1); // still dimmer than in torchlight
+    expect(darkLift(0.5)).toBeLessThan(darkLift(1 / 6));
   });
 });
 
@@ -105,5 +163,30 @@ describe('aimLine', () => {
     const open = r.tiles.slice();
     open[3 * r.w + 1] = T.GateOpen;
     expect(aimLine(r.w, r.h, open, a)).toEqual([[1, 2], [1, 3]]);
+  });
+});
+
+describe('torch coverage over real rooms (P1)', () => {
+  const tilesOf = (g: string) => {
+    const rows = g.replace(/^\n/, '').split('\n');
+    return { w: rows[0]!.length, h: rows.length, tiles: new Uint8Array(rows.join('').split('').map((c) => c.charCodeAt(0))) };
+  };
+
+  it('leaves no tile of a launch room unlit', () => {
+    for (const r of ROOMS) {
+      const g = tilesOf(r.grid);
+      expect(uncoveredTiles(g.w, g.h, g.tiles, placeTorches(g.w, g.h, g.tiles)), r.slug).toEqual([]);
+    }
+  });
+
+  it('leaves no tile of 60 days of descent floors unlit', async () => {
+    const sim = await loadNodeSim();
+    const first = 20784;
+    for (let day = first; day < first + 60; day++) {
+      for (let n = 1; n <= sim.tbDescentFloors(); n++) {
+        const g = tilesOf(descentFloor(sim, day, n).grid);
+        expect(uncoveredTiles(g.w, g.h, g.tiles, placeTorches(g.w, g.h, g.tiles)), `day ${day} floor ${n}`).toEqual([]);
+      }
+    }
   });
 });

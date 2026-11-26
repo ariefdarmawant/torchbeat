@@ -1,14 +1,16 @@
 // Canvas 2D renderer. The sim moves in whole tiles once per beat; this draws
 // the 60 fps in-between: an ease-out tween that starts on the beat, squash and
 // stretch, dust, flashes and knockback, a banded light mask, and the threat
-// telegraphs on top of the dark so a threat always reads.
+// telegraphs on top of the dark so a threat always reads. Monsters outside the
+// light show through the dark, dimmer (darkLift), and the torches cover every
+// tile of a room (placeTorches).
 
 import type { Atlas } from './atlas';
 import { Effects } from './fx';
 import { LightLayer, type Light } from './light';
 import { drawHud, HUD_H, CAPTION_H, type HudInfo } from './hud';
 import { Surround } from './surround';
-import { aimLine, actsNext, FACING, placeTorches, spikeState, tileHash, wallSprite, type Torch } from './scene';
+import { aimLine, actsNext, darkLift, FACING, placeTorches, spikeState, tileHash, torchGlow, torchLight, wallSprite, TORCH_FLICKER, type Torch } from './scene';
 import { EV, KIND, T, type Mon, type Snapshot } from '../game/simbridge';
 import type { Room } from '../game/rooms';
 import type { BeatResult } from '../game/run';
@@ -258,7 +260,7 @@ export class Renderer {
     ctx.drawImage(this.base, 0, 0);
     this.drawTiles(now);
     this.drawShadows(dt);
-    const monsAbove = this.drawMonsters(now, dt, beat, snap);
+    const { above: monsAbove, lift } = this.drawMonsters(now, dt, beat, snap);
     const heroLight = this.drawHero(now, dt, beat, snap);
     this.fx.draw(ctx, this.atlas, now, false, snap);
 
@@ -269,7 +271,9 @@ export class Renderer {
     const gutter = this.cur.dead && this.fixedP === null ? 1 - 0.6 * clamp01((dt - 60) / 320) : 1;
     lights.push({ x: heroLight[0], y: heroLight[1], r: LIGHT_R * flick(0, 0.03) * gutter, k: gutter, glow: 0.14 });
     for (const [i, t] of this.torches.entries()) {
-      lights.push({ x: t.x * TILE + 8, y: t.y * TILE + 5, r: 46 * flick(i + 1, 0.05), k: 0.85, glow: 0.2 });
+      const { x, y } = torchLight(t);
+      const g = torchGlow(t);
+      lights.push({ x, y, r: g.r * flick(i + 1, TORCH_FLICKER), k: g.k, glow: 0.2 });
     }
     for (const p of this.projPositions(now)) {
       if (p.fire) lights.push({ x: p.x * TILE + 8, y: p.y * TILE + 8, r: 26, k: 0.7, tint: [255, 120, 40], glow: 0.18 });
@@ -297,6 +301,8 @@ export class Renderer {
     for (const [i, t] of this.torches.entries()) {
       this.atlas.draw(ctx, `torch${Math.floor(now / 110 + i * 1.7) % 3}`, t.x * TILE, t.y * TILE + 1);
     }
+    // Monsters in the dark show through it, dimmer than in torchlight: a threat always reads.
+    for (const l of lift) l((x, y) => darkLift(this.light.level(x, y)));
     this.drawTelegraphs(now, dt);
     for (const a of monsAbove) a();
     this.drawGhost(now, dt);
@@ -596,11 +602,18 @@ export class Renderer {
   /**
    * Draws monsters under the light mask. Monsters showing a telegraph (a slime
    * about to act, a gargoyle about to fire) are returned as callbacks to draw
-   * above the mask.
+   * above the mask; the rest as callbacks that draw them again above it at an
+   * alpha the light level of their spot sets (darkLift).
    */
-  private drawMonsters(now: number, dt: number, beat: number, snap: (v: number) => number): (() => void)[] {
+  private drawMonsters(
+    now: number,
+    dt: number,
+    beat: number,
+    snap: (v: number) => number,
+  ): { above: (() => void)[]; lift: ((alphaAt: (x: number, y: number) => number) => void)[] } {
     const { ctx, atlas, prev, cur } = this;
     const above: (() => void)[] = [];
+    const lift: ((alphaAt: (x: number, y: number) => number) => void)[] = [];
     const e = easeOut(this.progress(dt, MON_MS));
     cur.mons.forEach((m, i) => {
       const pm = prev.mons[i] ?? m;
@@ -663,20 +676,28 @@ export class Renderer {
         const q = Math.sin(now / 60) * 0.03;
         sx = 1 + q;
       }
-      const draw = () => {
-        atlas.draw(ctx, frame, snap(x), snap(y), { flipX: flip, sx, sy, alpha, white });
-        if (m.k === KIND.Brute && m.alive) this.drawShield(m, x, y);
+      const draw = (a = alpha) => {
+        atlas.draw(ctx, frame, snap(x), snap(y), { flipX: flip, sx, sy, alpha: a, white });
+        if (m.k === KIND.Brute && m.alive) this.drawShield(m, x, y, a);
       };
-      if (tele) above.push(draw);
-      else draw();
+      if (tele) {
+        above.push(draw);
+        return;
+      }
+      draw();
+      lift.push((alphaAt) => {
+        const a = alpha * alphaAt(x + 8, y + 8);
+        if (a > 0.01) draw(a);
+      });
     });
-    return above;
+    return { above, lift };
   }
 
   /** A bronze bar on the side a brute's shield faces (its blocking side). */
-  private drawShield(m: Mon, x: number, y: number): void {
+  private drawShield(m: Mon, x: number, y: number, alpha = 1): void {
     const { ctx } = this;
     ctx.fillStyle = '#b08d57';
+    ctx.globalAlpha = alpha;
     const rx = Math.round(x);
     const ry = Math.round(y);
     switch (m.facing & 3) {
@@ -692,6 +713,7 @@ export class Renderer {
       default:
         ctx.fillRect(rx, ry + 3, 1, 10);
     }
+    ctx.globalAlpha = 1;
   }
 
   // ----- telegraphs and projectiles -----
