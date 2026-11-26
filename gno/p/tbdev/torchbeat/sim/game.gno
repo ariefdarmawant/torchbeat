@@ -66,6 +66,13 @@ type Game struct {
 	Route         uint32
 	Ev            uint32
 	FailWhy       string
+
+	// Indices of crumble and gate tiles, recorded once by NewGame so the beat loop
+	// never scans the whole grid.
+	Crumbs  [MaxTiles]uint16
+	NCrumbs uint16
+	Gates   [MaxTiles]uint16
+	NGates  uint16
 }
 
 // NewGame starts a game on m with the given relic (0 none, 1 glass, 2 bulwark).
@@ -78,6 +85,16 @@ func NewGame(m *Map, relic uint8) Game {
 	for i := 0; i < int(m.NMons) && i < MaxMonsters; i++ {
 		s := m.Mons[i]
 		g.Mons[i] = Ent{Kind: s.Kind, X: s.X, Y: s.Y, HP: s.HP, Facing: s.Facing, Phase: s.Phase, Alive: true}
+	}
+	for i := 0; i < int(m.W)*int(m.H); i++ {
+		switch g.Tiles[i] {
+		case TCrumble:
+			g.Crumbs[g.NCrumbs] = uint16(i)
+			g.NCrumbs++
+		case TGate:
+			g.Gates[g.NGates] = uint16(i)
+			g.NGates++
+		}
 	}
 	g.MaxHP, g.DashMax = 3, defaultDash
 	switch relic {
@@ -262,9 +279,16 @@ func (g *Game) monstersPhase() {}
 // markIdx) and opens or closes gates from plate occupancy.
 func (g *Game) hazardsPhase(markIdx int) {
 	w := int(g.M.W)
-	total := w * int(g.M.H)
 	hx, hy := int(g.HX), int(g.HY)
 	heroIdx := hy*w + hx
+
+	for k := 0; k < int(g.NCrumbs); k++ {
+		i := int(g.Crumbs[k])
+		if g.Tiles[i] == TCrumbleMark && i != markIdx {
+			g.Tiles[i] = TPit
+			g.Ev |= EvCrumble
+		}
+	}
 
 	held := g.tileAt(hx, hy) == TPlate
 	for i := 0; i < MaxMonsters && !held; i++ {
@@ -275,13 +299,9 @@ func (g *Game) hazardsPhase(markIdx int) {
 	}
 
 	gateChanged := false
-	for i := 0; i < total; i++ {
+	for k := 0; k < int(g.NGates); k++ {
+		i := int(g.Gates[k])
 		switch g.Tiles[i] {
-		case TCrumbleMark:
-			if i != markIdx {
-				g.Tiles[i] = TPit
-				g.Ev |= EvCrumble
-			}
 		case TGate:
 			if held {
 				g.Tiles[i] = TGateOpen
