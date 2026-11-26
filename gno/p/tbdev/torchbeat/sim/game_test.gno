@@ -329,16 +329,18 @@ func TestSlayExit(t *testing.T) {
 	if g.Won {
 		t.Fatalf("won with slime alive")
 	}
-	g.Mons[0].Alive = false
+	g.kill(0)
 	g.Step(0)
 	if !g.Won {
 		t.Fatalf("exit did not open when slime dead")
 	}
 }
 
+// A gargoyle is the one monster that blocks both a step and a dash; other monsters
+// are bump-attacked or shoved (monsters_test.gno).
 func TestMonsterBlocksHero(t *testing.T) {
-	m := corridor("#@s..E#")
-	m.Mons[0] = Mon{KSlime, 2, 1, 1, 0, 0}
+	m := corridor("#@g..E#")
+	m.Mons[0] = Mon{KGargoyle, 2, 1, 0, 0, 1}
 	m.NMons = 1
 	g := NewGame(m, 0)
 	g.Step(2)

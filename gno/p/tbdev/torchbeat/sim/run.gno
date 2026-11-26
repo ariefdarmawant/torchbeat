@@ -30,14 +30,13 @@ func Run(m *Map, relic uint8, log string) Result {
 	reason := "unfinished"
 	for i := 0; i < len(log); i++ {
 		g.Step(log[i] - '0')
-		if g.Dead {
-			reason = "dead"
-			break
-		}
-		if g.Won {
-			if i == len(log)-1 {
+		if g.Dead || g.Won {
+			switch {
+			case g.Dead:
+				reason = "dead"
+			case i == len(log)-1:
 				reason = "ok"
-			} else {
+			default:
 				reason = "trailing"
 			}
 			break

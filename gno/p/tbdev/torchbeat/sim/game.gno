@@ -18,6 +18,12 @@ const (
 	EvDie
 )
 
+// Occ sentinels above any monster index + 1.
+const (
+	OccPit  uint8 = 0xFE // blocks monsters, not projectiles
+	OccWall uint8 = 0xFF // wall or closed gate: blocks both
+)
+
 // Runtime-only tile states, never produced by Parse.
 const (
 	TGateOpen     uint8 = 'o'
@@ -36,8 +42,9 @@ type Ent struct {
 	Facing uint8
 	Phase  uint8
 	Alive  bool
-	Wind   uint8
-	Aim    bool
+	Wind   uint8 // brute: windup beats left; archer: aim beats left
+	Aim    bool  // archer: aim line shown, shot pending
+	CD     uint8 // archer: beats before it may aim again
 }
 
 // Proj is an arrow, or a gargoyle fireball when Fire is set.
@@ -45,21 +52,45 @@ type Proj struct {
 	X, Y, DX, DY int8
 	Alive        bool
 	Fire         bool
+	Src          uint8 // shooter index + 1 (0 none): a projectile never hits its shooter
 }
 
 // Game is the full simulation state. It contains no pointers except M, which is
 // read-only after NewGame.
 type Game struct {
-	M             *Map
-	Tiles         [MaxTiles]uint8
-	HX, HY        int8
-	HP, MaxHP     int8
-	Inv           uint8
-	DashCD        uint8
-	DashMax       uint8
-	Beat          uint16
-	Mons          [MaxMonsters]Ent
+	M         *Map
+	Tiles     [MaxTiles]uint8
+	HX, HY    int8
+	HIdx      uint16 // hero tile index HY*W + HX
+	HP, MaxHP int8
+	Inv       uint8
+	DashCD    uint8
+	DashMax   uint8
+	Beat      uint16
+	Mons      [MaxMonsters]Ent
+	NMons     uint8
+	Foes      uint8 // living killable (non-gargoyle) monsters, for SLAY
+	// Monster schedule bitmasks (bit i = monster i). A beat visits only
+	// (Tick | Sched[beat%4] | idle archers that see the hero) & Live:
+	//   Tick: busy monsters that act every beat (aiming or cooling archers,
+	//     winding brutes);
+	//   Sched[r]: slimes, brutes and gargoyles whose acting beat has beat%4 == r.
+	Live  uint16
+	Tick  uint16
+	Sched [4]uint16
+	// Idle archers by position: IdleX[y] has bit x and IdleY[x] has bit y for an
+	// idle archer at (x, y). Blocked idle archers cost nothing per beat.
+	IdleX [MaxH]uint32
+	IdleY [MaxW]uint16
+	// Occ is what blocks each tile for monsters and projectiles: 0 free, 1-16 a
+	// living monster (index + 1), OccWall (wall, closed gate, or the border) or
+	// OccPit. It is padded with a 1-tile OccWall border (row stride PW = W+2,
+	// tile (x, y) at (y+1)*PW + x+1), so one read answers "in bounds, and can a
+	// monster step here or what does an arrow hit" with no bounds check.
+	Occ           [MaxOcc]uint8
+	PW            uint8
 	Projs         [MaxProjs]Proj
+	NProjs        uint8 // live projectiles
 	Damage, Kills uint8
 	Chest, Won    bool
 	Dead          bool
@@ -67,12 +98,20 @@ type Game struct {
 	Ev            uint32
 	FailWhy       string
 
-	// Indices of crumble and gate tiles, recorded once by NewGame so the beat loop
-	// never scans the whole grid.
-	Crumbs  [MaxTiles]uint16
-	NCrumbs uint16
-	Gates   [MaxTiles]uint16
-	NGates  uint16
+	// Gate tile indices, recorded once by NewGame; NOpen of them are open.
+	Gates  [MaxTiles]uint16
+	NGates uint16
+	NOpen  uint16
+	// Mark is the crumble tile the hero left last beat (it becomes a pit this
+	// beat), or -1.
+	Mark int16
+	// MonPlates counts living monsters standing on plates. Plates only open
+	// gates, so it is kept (and read) only when the map has gates.
+	MonPlates uint8
+	// Solid (wall or closed gate) bits per row (bit x) and per column (bit y),
+	// for O(1) line of sight.
+	RowSolid [MaxH]uint32
+	ColSolid [MaxW]uint16
 }
 
 // NewGame starts a game on m with the given relic (0 none, 1 glass, 2 bulwark).
@@ -81,21 +120,67 @@ func NewGame(m *Map, relic uint8) Game {
 	g.M = m
 	g.Tiles = m.Tiles
 	g.HX, g.HY = m.StartX, m.StartY
-	g.Tiles[int(m.StartY)*int(m.W)+int(m.StartX)] = TFloor
+	g.HIdx = uint16(int(m.StartY)*int(m.W) + int(m.StartX))
+	g.Tiles[g.HIdx] = TFloor
+	w, h := int(m.W), int(m.H)
+	pw := w + 2
+	g.PW = uint8(pw)
+	for x := 0; x < pw; x++ {
+		g.Occ[x] = OccWall
+		g.Occ[(h+1)*pw+x] = OccWall
+	}
+	for y := 0; y < h; y++ {
+		g.Occ[(y+1)*pw] = OccWall
+		g.Occ[(y+1)*pw+w+1] = OccWall
+		for x := 0; x < w; x++ {
+			i := y*w + x
+			switch g.Tiles[i] {
+			case TPit:
+				g.Occ[(y+1)*pw+x+1] = OccPit
+				continue
+			case TGate:
+				g.Gates[g.NGates] = uint16(i)
+				g.NGates++
+			case TWall:
+			default:
+				continue
+			}
+			g.Occ[(y+1)*pw+x+1] = OccWall
+			g.RowSolid[y] |= 1 << uint(x)
+			g.ColSolid[x] |= 1 << uint(y)
+		}
+	}
 	for i := 0; i < int(m.NMons) && i < MaxMonsters; i++ {
 		s := m.Mons[i]
 		g.Mons[i] = Ent{Kind: s.Kind, X: s.X, Y: s.Y, HP: s.HP, Facing: s.Facing, Phase: s.Phase, Alive: true}
-	}
-	for i := 0; i < int(m.W)*int(m.H); i++ {
-		switch g.Tiles[i] {
-		case TCrumble:
-			g.Crumbs[g.NCrumbs] = uint16(i)
-			g.NCrumbs++
-		case TGate:
-			g.Gates[g.NGates] = uint16(i)
-			g.NGates++
+		g.Occ[(int(s.Y)+1)*pw+int(s.X)+1] = uint8(i + 1)
+		if g.NGates != 0 && g.Tiles[int(s.Y)*w+int(s.X)] == TPlate {
+			g.MonPlates++
 		}
+		if s.Kind != KGargoyle {
+			g.Foes++
+		}
+		bit := uint16(1) << uint(i)
+		g.Live |= bit
+		if s.Kind == KArcher {
+			g.setIdle(int(s.X), int(s.Y), true)
+		}
+		for r := 0; r < 4; r++ {
+			switch s.Kind {
+			case KArcher:
+			case KGargoyle:
+				if (r+int(s.Phase))%4 == 0 {
+					g.Sched[r] |= bit
+				}
+			default:
+				if (r+int(s.Phase))%2 == 0 {
+					g.Sched[r] |= bit
+				}
+			}
+		}
+		g.NMons++
 	}
+	g.Mark = -1
 	g.MaxHP, g.DashMax = 3, defaultDash
 	switch relic {
 	case 1:
@@ -115,19 +200,16 @@ func (g *Game) tileAt(x, y int) uint8 {
 	return g.Tiles[y*int(g.M.W)+x]
 }
 
-func (g *Game) setTile(x, y int, t uint8) {
-	g.Tiles[y*int(g.M.W)+x] = t
-}
-
 // monsterAt returns the index of a living monster on (x, y), or -1.
 func (g *Game) monsterAt(x, y int) int {
-	for i := 0; i < MaxMonsters; i++ {
-		e := &g.Mons[i]
-		if e.Alive && int(e.X) == x && int(e.Y) == y {
-			return i
-		}
+	if x < 0 || y < 0 || x >= int(g.M.W) || y >= int(g.M.H) {
+		return -1
 	}
-	return -1
+	o := int(g.Occ[(y+1)*int(g.PW)+x+1])
+	if o == 0 || o > MaxMonsters || !g.Mons[o-1].Alive {
+		return -1
+	}
+	return o - 1
 }
 
 func solid(t uint8) bool {
@@ -149,15 +231,7 @@ func dirVec(d uint8) (int, int) {
 
 // exitOpen reports whether standing on the exit wins.
 func (g *Game) exitOpen() bool {
-	if g.M.Obj == ObjExit {
-		return true
-	}
-	for i := 0; i < MaxMonsters; i++ {
-		if g.Mons[i].Alive && g.Mons[i].Kind != KGargoyle {
-			return false
-		}
-	}
-	return true
+	return g.M.Obj == ObjExit || g.Foes == 0
 }
 
 // heroAct resolves the hero's action. It returns true if this beat's damage
@@ -165,13 +239,32 @@ func (g *Game) exitOpen() bool {
 func (g *Game) heroAct(a uint8) bool {
 	switch {
 	case a >= 1 && a <= 4:
-		dx, dy := dirVec(a)
-		nx, ny := int(g.HX)+dx, int(g.HY)+dy
-		if solid(g.tileAt(nx, ny)) || g.monsterAt(nx, ny) >= 0 {
+		// Flat on purpose: a step can happen every beat. Occ already says wall or
+		// closed gate (OccWall) and which monster stands there.
+		x, y := int(g.HX), int(g.HY)
+		nx, ny := x, y
+		switch a {
+		case 1:
+			ny--
+		case 2:
+			nx++
+		case 3:
+			ny++
+		default:
+			nx--
+		}
+		if o := g.Occ[(ny+1)*int(g.PW)+nx+1]; o == OccWall { // includes out of bounds
 			g.Ev |= EvBump
+			return false
+		} else if o != 0 && o != OccPit && g.Mons[o-1].Alive {
+			// Bump-attack: the hero stays put.
+			if !g.hitMon(int(o-1), x, y) {
+				g.Ev |= EvBump
+			}
 			return false
 		}
 		g.HX, g.HY = int8(nx), int8(ny)
+		g.HIdx = uint16(ny*int(g.M.W) + nx)
 		g.Ev |= EvMove
 	case a >= 5 && a <= 8:
 		if g.DashCD != 0 {
@@ -180,15 +273,19 @@ func (g *Game) heroAct(a uint8) bool {
 		}
 		dx, dy := dirVec(a)
 		x1, y1 := int(g.HX)+dx, int(g.HY)+dy
-		if solid(g.tileAt(x1, y1)) || g.monsterAt(x1, y1) >= 0 {
+		if solid(g.tileAt(x1, y1)) {
 			g.Ev |= EvBump
 			return false
+		}
+		if i := g.monsterAt(x1, y1); i >= 0 {
+			return g.shove(i, x1, y1, dx, dy)
 		}
 		x2, y2 := x1+dx, y1+dy
 		if solid(g.tileAt(x2, y2)) || g.monsterAt(x2, y2) >= 0 {
 			x2, y2 = x1, y1
 		}
 		g.HX, g.HY = int8(x2), int8(y2)
+		g.HIdx = uint16(y2*int(g.M.W) + x2)
 		g.DashCD = g.DashMax
 		g.Ev |= EvDash
 		return true
@@ -203,19 +300,22 @@ func (g *Game) Step(a uint8) {
 	if g.Won || g.Dead {
 		return
 	}
-	px, py := int(g.HX), int(g.HY)
-	dashInv := g.heroAct(a)
-	hx, hy := int(g.HX), int(g.HY)
-
-	// Tile effects under the hero.
-	markIdx := -1
-	if (hx != px || hy != py) && g.tileAt(px, py) == TCrumble {
-		g.setTile(px, py, TCrumbleMark)
-		markIdx = py*int(g.M.W) + px
+	pIdx := int(g.HIdx)
+	dashInv := false
+	if a != 0 {
+		dashInv = g.heroAct(a)
 	}
-	switch g.tileAt(hx, hy) {
+	hIdx := int(g.HIdx)
+
+	// Tile effects under the hero. The hero is always in bounds.
+	markIdx := -1
+	if hIdx != pIdx && g.Tiles[pIdx] == TCrumble {
+		g.Tiles[pIdx] = TCrumbleMark
+		markIdx = pIdx
+	}
+	switch g.Tiles[hIdx] {
 	case TChest:
-		g.setTile(hx, hy, TFloor)
+		g.Tiles[hIdx] = TFloor
 		g.Chest = true
 		g.Ev |= EvChest
 	case TExit:
@@ -227,31 +327,39 @@ func (g *Game) Step(a uint8) {
 		}
 	}
 
-	g.projectilesPhase()
-	g.monstersPhase()
-	g.hazardsPhase(markIdx)
+	struck := false
+	if g.NProjs != 0 {
+		struck = g.projectilesPhase()
+	}
+	if g.Live != 0 && g.monstersPhase() {
+		struck = true
+	}
+	if markIdx >= 0 || g.Mark >= 0 || g.NGates > 0 {
+		g.hazardsPhase(markIdx)
+	}
 
-	// Damage: at most one per beat.
-	hurt := false
-	if g.tileAt(hx, hy) == TSpikes && (int(g.Beat)+hx+hy)%4 >= 2 && g.Inv == 0 && !dashInv {
+	// Damage: at most one per beat, from spikes or a monster or projectile hit.
+	// Read the hero's tile again: hazards may have turned it into a pit.
+	ht := g.Tiles[hIdx]
+	if (struck || (ht == TSpikes && (int(g.Beat)+int(g.HX)+int(g.HY))%4 >= 2)) && g.Inv == 0 && !dashInv {
 		g.HP--
 		g.Damage++
-		g.Inv = invAfterHit
+		g.Inv = invAfterHit + 1 // the decrement below leaves invAfterHit
 		g.Ev |= EvHurt
-		hurt = true
 	}
 
 	// Death.
-	if g.HP <= 0 {
+	if g.HP <= 0 || ht == TPit {
 		g.Dead = true
-		g.Ev |= EvDie
-	}
-	if g.tileAt(hx, hy) == TPit {
-		g.Dead = true
-		g.Ev |= EvFall
+		if g.HP <= 0 {
+			g.Ev |= EvDie
+		}
+		if ht == TPit {
+			g.Ev |= EvFall
+		}
 	}
 
-	if g.Inv > 0 && !hurt {
+	if g.Inv > 0 {
 		g.Inv--
 	}
 	g.endBeat()
@@ -269,52 +377,58 @@ func (g *Game) endBeat() {
 	g.Route = h
 }
 
-// projectilesPhase advances projectiles. Filled in by the monster task.
-func (g *Game) projectilesPhase() {}
-
-// monstersPhase lets monsters act in spawn order. Filled in by the monster task.
-func (g *Game) monstersPhase() {}
-
-// hazardsPhase turns marked crumbles into pits (except the one marked this beat,
-// markIdx) and opens or closes gates from plate occupancy.
+// hazardsPhase turns last beat's crumble mark into a pit, dropping any monster
+// standing there, records this beat's mark (markIdx, or -1), and opens or closes
+// gates from plate occupancy.
 func (g *Game) hazardsPhase(markIdx int) {
 	w := int(g.M.W)
+	if g.Mark >= 0 {
+		i := int(g.Mark)
+		g.Tiles[i] = TPit
+		g.Ev |= EvCrumble
+		if o := g.monsterAt(i%w, i/w); o >= 0 {
+			g.kill(o) // leaves OccPit
+			g.Ev |= EvFall
+		} else {
+			g.Occ[(i/w+1)*int(g.PW)+i%w+1] = OccPit
+		}
+	}
+	g.Mark = int16(markIdx)
+
+	if g.NGates == 0 {
+		return
+	}
 	hx, hy := int(g.HX), int(g.HY)
+	held := g.MonPlates > 0 || g.Tiles[hy*w+hx] == TPlate
+	// Nothing can change while every gate already matches the plate state.
+	if (held && g.NOpen == g.NGates) || (!held && g.NOpen == 0) {
+		return
+	}
 	heroIdx := hy*w + hx
-
-	for k := 0; k < int(g.NCrumbs); k++ {
-		i := int(g.Crumbs[k])
-		if g.Tiles[i] == TCrumbleMark && i != markIdx {
-			g.Tiles[i] = TPit
-			g.Ev |= EvCrumble
-		}
-	}
-
-	held := g.tileAt(hx, hy) == TPlate
-	for i := 0; i < MaxMonsters && !held; i++ {
-		e := &g.Mons[i]
-		if e.Alive && g.tileAt(int(e.X), int(e.Y)) == TPlate {
-			held = true
-		}
-	}
-
-	gateChanged := false
+	pw := int(g.PW)
 	for k := 0; k < int(g.NGates); k++ {
 		i := int(g.Gates[k])
+		x, y := i%w, i/w
+		oi := (y+1)*pw + x + 1
 		switch g.Tiles[i] {
 		case TGate:
 			if held {
 				g.Tiles[i] = TGateOpen
-				gateChanged = true
+				g.Occ[oi] = 0
+				g.NOpen++
+				g.RowSolid[y] &^= 1 << uint(x)
+				g.ColSolid[x] &^= 1 << uint(y)
+				g.Ev |= EvGate
 			}
 		case TGateOpen:
-			if !held && i != heroIdx && g.monsterAt(i%w, i/w) < 0 {
+			if !held && i != heroIdx && g.Occ[oi] == 0 {
 				g.Tiles[i] = TGate
-				gateChanged = true
+				g.Occ[oi] = OccWall
+				g.NOpen--
+				g.RowSolid[y] |= 1 << uint(x)
+				g.ColSolid[x] |= 1 << uint(y)
+				g.Ev |= EvGate
 			}
 		}
-	}
-	if gateChanged {
-		g.Ev |= EvGate
 	}
 }

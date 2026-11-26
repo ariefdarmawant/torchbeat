@@ -17,6 +17,7 @@ const (
 const (
 	MinW, MinH, MaxW, MaxH = 7, 7, 20, 14
 	MaxTiles               = 280
+	MaxOcc                 = (MaxW + 2) * (MaxH + 2) // grid plus a 1-tile border
 	MaxMonsters            = 16
 	MaxProjs               = 8
 	MaxBeats               = 240
