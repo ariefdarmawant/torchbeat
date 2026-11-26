@@ -196,8 +196,10 @@ func (m *Map) checkHeader() string {
 }
 
 // Validate checks caps, exactly one start, at least one exit, at most one chest,
-// at most MaxGates gates and MaxPlates plates ("gates") and at least one monster
-// or hazard tile. It returns "" or a reason code.
+// at most MaxGates gates and MaxPlates plates ("gates"), at least one monster or
+// hazard tile, and that every monster can be placed: in bounds on its own floor
+// tile, of kind 1-4 with that kind's HP ("monsters"). It returns "" or a reason
+// code.
 func Validate(m *Map) string {
 	if reason := m.checkHeader(); reason != "" {
 		return reason
@@ -213,7 +215,30 @@ func Validate(m *Map) string {
 			cnt.add(t, cl)
 		}
 	}
+	if reason := m.checkMons(); reason != "" {
+		return reason
+	}
 	return cnt.check(m.NMons)
+}
+
+// checkMons rejects monsters NewGame cannot place. Parse only builds valid ones
+// (each on the floor tile its glyph became), so only Validate runs it.
+func (m *Map) checkMons() string {
+	w, h := int(m.W), int(m.H)
+	for i := 0; i < int(m.NMons); i++ {
+		s := m.Mons[i]
+		x, y := int(s.X), int(s.Y)
+		if s.Kind < KSlime || s.Kind > KGargoyle || s.HP != hpForKind(s.Kind) ||
+			x < 0 || y < 0 || x >= w || y >= h || m.Tiles[y*w+x] != TFloor {
+			return "monsters"
+		}
+		for j := 0; j < i; j++ {
+			if m.Mons[j].X == s.X && m.Mons[j].Y == s.Y {
+				return "monsters"
+			}
+		}
+	}
+	return ""
 }
 
 func fnvByte(h uint32, b uint8) uint32 {

@@ -86,6 +86,32 @@ func TestSlimeAttacksAdjacent(t *testing.T) {
 	}
 }
 
+// A slime only attacks a hero who was already next to it when the beat began:
+// stepping up to it on its acting beat is not punished that beat.
+func TestSlimeNoAmbushOnApproach(t *testing.T) {
+	m := corridor("#@.s..#")
+	addMon(m, KSlime, 3, 1, 1, 0) // acts on even beats
+	g := NewGame(m, 0)
+	g.Step(2) // beat 0: hero steps next to it on its acting beat
+	if g.HP != 3 || g.Ev&EvHurt != 0 || g.Mons[0].X != 3 || g.Mons[0].Facing != 3 {
+		t.Fatalf("beat 0: hp %d slime %v", g.HP, g.Mons[0])
+	}
+	g.Step(0) // beat 1: off beat
+	g.Step(0) // beat 2: the hero stayed: attacked
+	if g.HP != 2 || g.Ev&EvHurt == 0 {
+		t.Fatalf("beat 2: hp %d", g.HP)
+	}
+
+	// Stepping away during the off beat escapes it.
+	g = NewGame(m, 0)
+	g.Step(2)
+	g.Step(4)
+	g.Step(0)
+	if g.HP != 3 {
+		t.Fatalf("escaped hero hit: hp %d", g.HP)
+	}
+}
+
 func TestInvulnerabilityAfterHit(t *testing.T) {
 	m := corridor("#@s...#")
 	addMon(m, KSlime, 2, 1, 1, 0)
@@ -483,6 +509,37 @@ func TestShoveIntoPit(t *testing.T) {
 	want := EvShove | EvDash | EvKill | EvFall
 	if g.Ev&want != want || g.DashCD != g.DashMax-1 {
 		t.Fatalf("ev %b cd %d", g.Ev, g.DashCD)
+	}
+}
+
+// Regression: a shove into a pit must not leave a phantom gate bit (OccPit & 7 =
+// 6), which kept gate 6 open for good.
+func TestShoveIntoPitLeavesGatesAlone(t *testing.T) {
+	m := mk(
+		"##########",
+		"#._@s~...#",
+		"#||||||||#",
+		"##########",
+		"##########",
+		"##########",
+		"##########",
+	)
+	addMon(m, KSlime, 4, 1, 0, 1)
+	g := NewGame(m, 0)
+	g.Step(6) // shove the slime into the pit
+	if g.Mons[0].Alive || g.GateOcc != 0 || g.Mons[0].Under != 0 {
+		t.Fatalf("slime %v gateOcc %b", g.Mons[0], g.GateOcc)
+	}
+	g.Step(4)
+	g.Step(4) // onto the plate: all gates open
+	if g.Tile(27) != TGateOpen {
+		t.Fatalf("gate 6 did not open")
+	}
+	g.Step(4) // off the plate: all gates close
+	for x := 1; x <= 8; x++ {
+		if g.Tile(20+x) != TGate {
+			t.Fatalf("gate at x=%d stayed open: stuck %b", x, g.Stuck)
+		}
 	}
 }
 

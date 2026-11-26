@@ -113,14 +113,17 @@ func (g *Game) moveMon(i, x, y int) {
 }
 
 // leaveEnter moves monster i's Occ entry from index from to index to, whose
-// code was under (0, or an open gate's OccGate+k), keeping Under and GateOcc.
+// code was under, keeping Under and GateOcc. Only a gate code is remembered: a
+// shove can also land a monster on a pit (OccPit), where kill restores OccPit.
 func (g *Game) leaveEnter(i int, e *Ent, from, to int, under uint8) {
 	g.Occ[from] = e.Under
 	if e.Under != 0 {
 		g.GateOcc &^= 1 << (e.Under & 7)
 	}
-	if under != 0 {
+	if under&0xF8 == OccGate {
 		g.GateOcc |= 1 << (under & 7)
+	} else {
+		under = 0
 	}
 	e.Under = under
 	g.Occ[to] = uint8(i + 1)
@@ -239,8 +242,9 @@ func (g *Game) projectilesPhase() bool {
 // monstersPhase lets the monsters scheduled this beat act in spawn order:
 // slimes and brutes when (beat+phase)%2 == 0, gargoyles when (beat+phase)%4 == 0,
 // busy archers and winding brutes every beat, idle archers when they see the
-// hero. It reports whether the hero was hit.
-func (g *Game) monstersPhase() bool {
+// hero. moved says the hero changed tile this beat. It reports whether the hero
+// was hit.
+func (g *Game) monstersPhase(moved bool) bool {
 	hit := false
 	hx, hy := int(g.HX), int(g.HY)
 	pw := int(g.PW)
@@ -290,7 +294,11 @@ func (g *Game) monstersPhase() bool {
 				if e.Kind == KBrute {
 					e.Wind = windBrute
 					g.Tick |= 1 << uint(i)
-				} else {
+				} else if !moved {
+					// A slime attacks only a hero who was already next to it
+					// when the beat began (a hero who moved this beat cannot
+					// have been: one step or dash never keeps him adjacent).
+					// One who just stepped up is only faced.
 					hit = true
 				}
 				continue

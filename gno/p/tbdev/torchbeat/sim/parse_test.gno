@@ -137,6 +137,45 @@ func TestParseGateAndPlateCaps(t *testing.T) {
 	}
 }
 
+// Validate rejects monsters NewGame cannot place: off the grid, off a floor tile
+// (wall, start), on another monster, or with a bad kind or HP.
+func TestValidateMonsters(t *testing.T) {
+	base, why := Parse(room7, "4", "EXIT")
+	if why != "" || Validate(&base) != "" {
+		t.Fatalf("base: %q %q", why, Validate(&base))
+	}
+	cases := []struct {
+		name string
+		mon  Mon
+	}{
+		{"off grid", Mon{Kind: KArcher, X: 30, Y: 20, HP: 1}},
+		{"negative", Mon{Kind: KSlime, X: -1, Y: 3, HP: 1}},
+		{"on wall", Mon{Kind: KSlime, X: 0, Y: 3, HP: 1}},
+		{"on start", Mon{Kind: KSlime, X: 1, Y: 1, HP: 1}},
+		{"on exit", Mon{Kind: KSlime, X: 5, Y: 5, HP: 1}},
+		{"shared tile", Mon{Kind: KSlime, X: 3, Y: 3, HP: 1}},
+		{"kind 0", Mon{Kind: 0, X: 2, Y: 2, HP: 0}},
+		{"kind 5", Mon{Kind: 5, X: 2, Y: 2, HP: 1}},
+		{"slime hp 2", Mon{Kind: KSlime, X: 2, Y: 2, HP: 2}},
+		{"brute hp 1", Mon{Kind: KBrute, X: 2, Y: 2, HP: 1}},
+		{"gargoyle hp 1", Mon{Kind: KGargoyle, X: 2, Y: 2, HP: 1}},
+	}
+	for _, c := range cases {
+		m := base
+		m.Mons[1] = c.mon
+		m.NMons = 2
+		if got := Validate(&m); got != "monsters" {
+			t.Fatalf("%s: got %q", c.name, got)
+		}
+	}
+	m := base
+	m.Mons[1] = Mon{Kind: KBrute, X: 2, Y: 2, HP: 2}
+	m.NMons = 2
+	if got := Validate(&m); got != "" {
+		t.Fatalf("valid second monster rejected: %q", got)
+	}
+}
+
 func TestParseHazardIsNotDull(t *testing.T) {
 	g := "#######\n#@....#\n#..~..#\n#.....#\n#.....#\n#....E#\n#######"
 	if _, why := Parse(g, "", "EXIT"); why != "" {

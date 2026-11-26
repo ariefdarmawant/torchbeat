@@ -338,13 +338,14 @@ func (g *Game) Step(a uint8) {
 		return
 	}
 	hIdx := int(g.HIdx)
-	dashInv, markIdx := false, -1
+	dashInv, markIdx, moved := false, -1, false
 	if a != 0 {
 		pIdx := hIdx
 		dashInv = g.heroAct(a)
 		hIdx = int(g.HIdx)
+		moved = hIdx != pIdx
 		// Leaving a crumble marks it.
-		if hIdx != pIdx && g.Tiles[pIdx] == TCrumble {
+		if moved && g.Tiles[pIdx] == TCrumble {
 			g.Tiles[pIdx] = TCrumbleMark
 			markIdx = pIdx
 		}
@@ -369,7 +370,7 @@ func (g *Game) Step(a uint8) {
 	if g.NProjs != 0 {
 		struck = g.projectilesPhase()
 	}
-	if g.Live != 0 && g.monstersPhase() {
+	if g.Live != 0 && g.monstersPhase(moved) {
 		struck = true
 	}
 	if markIdx >= 0 || g.Mark >= 0 || g.NGates > 0 {
