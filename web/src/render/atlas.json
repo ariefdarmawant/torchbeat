@@ -1,0 +1,572 @@
+{
+  "size": 16,
+  "frames": {
+    "hero_ember_idle0": {
+      "x": 1,
+      "y": 1,
+      "w": 16,
+      "h": 16
+    },
+    "hero_ember_idle1": {
+      "x": 19,
+      "y": 1,
+      "w": 16,
+      "h": 16
+    },
+    "hero_ember_step0": {
+      "x": 37,
+      "y": 1,
+      "w": 16,
+      "h": 16
+    },
+    "hero_ember_step1": {
+      "x": 55,
+      "y": 1,
+      "w": 16,
+      "h": 16
+    },
+    "hero_ember_dash": {
+      "x": 73,
+      "y": 1,
+      "w": 16,
+      "h": 16
+    },
+    "hero_ember_hurt": {
+      "x": 91,
+      "y": 1,
+      "w": 16,
+      "h": 16
+    },
+    "hero_ash_idle0": {
+      "x": 109,
+      "y": 1,
+      "w": 16,
+      "h": 16
+    },
+    "hero_ash_idle1": {
+      "x": 127,
+      "y": 1,
+      "w": 16,
+      "h": 16
+    },
+    "hero_ash_step0": {
+      "x": 145,
+      "y": 1,
+      "w": 16,
+      "h": 16
+    },
+    "hero_ash_step1": {
+      "x": 163,
+      "y": 1,
+      "w": 16,
+      "h": 16
+    },
+    "hero_ash_dash": {
+      "x": 181,
+      "y": 1,
+      "w": 16,
+      "h": 16
+    },
+    "hero_ash_hurt": {
+      "x": 199,
+      "y": 1,
+      "w": 16,
+      "h": 16
+    },
+    "hero_moss_idle0": {
+      "x": 217,
+      "y": 1,
+      "w": 16,
+      "h": 16
+    },
+    "hero_moss_idle1": {
+      "x": 235,
+      "y": 1,
+      "w": 16,
+      "h": 16
+    },
+    "hero_moss_step0": {
+      "x": 253,
+      "y": 1,
+      "w": 16,
+      "h": 16
+    },
+    "hero_moss_step1": {
+      "x": 271,
+      "y": 1,
+      "w": 16,
+      "h": 16
+    },
+    "hero_moss_dash": {
+      "x": 1,
+      "y": 19,
+      "w": 16,
+      "h": 16
+    },
+    "hero_moss_hurt": {
+      "x": 19,
+      "y": 19,
+      "w": 16,
+      "h": 16
+    },
+    "hero_gold_idle0": {
+      "x": 37,
+      "y": 19,
+      "w": 16,
+      "h": 16
+    },
+    "hero_gold_idle1": {
+      "x": 55,
+      "y": 19,
+      "w": 16,
+      "h": 16
+    },
+    "hero_gold_step0": {
+      "x": 73,
+      "y": 19,
+      "w": 16,
+      "h": 16
+    },
+    "hero_gold_step1": {
+      "x": 91,
+      "y": 19,
+      "w": 16,
+      "h": 16
+    },
+    "hero_gold_dash": {
+      "x": 109,
+      "y": 19,
+      "w": 16,
+      "h": 16
+    },
+    "hero_gold_hurt": {
+      "x": 127,
+      "y": 19,
+      "w": 16,
+      "h": 16
+    },
+    "slime_idle0": {
+      "x": 145,
+      "y": 19,
+      "w": 16,
+      "h": 16
+    },
+    "slime_idle1": {
+      "x": 163,
+      "y": 19,
+      "w": 16,
+      "h": 16
+    },
+    "slime_squash": {
+      "x": 181,
+      "y": 19,
+      "w": 16,
+      "h": 16
+    },
+    "slime_hit": {
+      "x": 199,
+      "y": 19,
+      "w": 16,
+      "h": 16
+    },
+    "archer_idle": {
+      "x": 217,
+      "y": 19,
+      "w": 16,
+      "h": 16
+    },
+    "archer_aim_h": {
+      "x": 235,
+      "y": 19,
+      "w": 16,
+      "h": 16
+    },
+    "archer_aim_v": {
+      "x": 253,
+      "y": 19,
+      "w": 16,
+      "h": 16
+    },
+    "archer_fire": {
+      "x": 271,
+      "y": 19,
+      "w": 16,
+      "h": 16
+    },
+    "archer_hit": {
+      "x": 1,
+      "y": 37,
+      "w": 16,
+      "h": 16
+    },
+    "brute_idle": {
+      "x": 19,
+      "y": 37,
+      "w": 16,
+      "h": 16
+    },
+    "brute_windup": {
+      "x": 37,
+      "y": 37,
+      "w": 16,
+      "h": 16
+    },
+    "brute_strike": {
+      "x": 55,
+      "y": 37,
+      "w": 16,
+      "h": 16
+    },
+    "brute_hit": {
+      "x": 73,
+      "y": 37,
+      "w": 16,
+      "h": 16
+    },
+    "gargoyle_idle": {
+      "x": 91,
+      "y": 37,
+      "w": 16,
+      "h": 16
+    },
+    "gargoyle_glow": {
+      "x": 109,
+      "y": 37,
+      "w": 16,
+      "h": 16
+    },
+    "floor0": {
+      "x": 127,
+      "y": 37,
+      "w": 16,
+      "h": 16
+    },
+    "floor1": {
+      "x": 145,
+      "y": 37,
+      "w": 16,
+      "h": 16
+    },
+    "floor2": {
+      "x": 163,
+      "y": 37,
+      "w": 16,
+      "h": 16
+    },
+    "floor3": {
+      "x": 181,
+      "y": 37,
+      "w": 16,
+      "h": 16
+    },
+    "wall0": {
+      "x": 199,
+      "y": 37,
+      "w": 16,
+      "h": 16
+    },
+    "wall1": {
+      "x": 217,
+      "y": 37,
+      "w": 16,
+      "h": 16
+    },
+    "wall2": {
+      "x": 235,
+      "y": 37,
+      "w": 16,
+      "h": 16
+    },
+    "wall_top": {
+      "x": 253,
+      "y": 37,
+      "w": 16,
+      "h": 16
+    },
+    "pit": {
+      "x": 271,
+      "y": 37,
+      "w": 16,
+      "h": 16
+    },
+    "pit_edge": {
+      "x": 1,
+      "y": 55,
+      "w": 16,
+      "h": 16
+    },
+    "spikes_down": {
+      "x": 19,
+      "y": 55,
+      "w": 16,
+      "h": 16
+    },
+    "spikes_rattle": {
+      "x": 37,
+      "y": 55,
+      "w": 16,
+      "h": 16
+    },
+    "spikes_up": {
+      "x": 55,
+      "y": 55,
+      "w": 16,
+      "h": 16
+    },
+    "crumble0": {
+      "x": 73,
+      "y": 55,
+      "w": 16,
+      "h": 16
+    },
+    "crumble1": {
+      "x": 91,
+      "y": 55,
+      "w": 16,
+      "h": 16
+    },
+    "plate_up": {
+      "x": 109,
+      "y": 55,
+      "w": 16,
+      "h": 16
+    },
+    "plate_down": {
+      "x": 127,
+      "y": 55,
+      "w": 16,
+      "h": 16
+    },
+    "gate_closed": {
+      "x": 145,
+      "y": 55,
+      "w": 16,
+      "h": 16
+    },
+    "gate_open": {
+      "x": 163,
+      "y": 55,
+      "w": 16,
+      "h": 16
+    },
+    "chest_closed": {
+      "x": 181,
+      "y": 55,
+      "w": 16,
+      "h": 16
+    },
+    "chest_open": {
+      "x": 199,
+      "y": 55,
+      "w": 16,
+      "h": 16
+    },
+    "exit_closed": {
+      "x": 217,
+      "y": 55,
+      "w": 16,
+      "h": 16
+    },
+    "exit_open": {
+      "x": 235,
+      "y": 55,
+      "w": 16,
+      "h": 16
+    },
+    "start": {
+      "x": 253,
+      "y": 55,
+      "w": 16,
+      "h": 16
+    },
+    "torch0": {
+      "x": 271,
+      "y": 55,
+      "w": 16,
+      "h": 16
+    },
+    "torch1": {
+      "x": 1,
+      "y": 73,
+      "w": 16,
+      "h": 16
+    },
+    "torch2": {
+      "x": 19,
+      "y": 73,
+      "w": 16,
+      "h": 16
+    },
+    "arrow_h": {
+      "x": 37,
+      "y": 73,
+      "w": 16,
+      "h": 16
+    },
+    "arrow_v": {
+      "x": 55,
+      "y": 73,
+      "w": 16,
+      "h": 16
+    },
+    "fireball0": {
+      "x": 73,
+      "y": 73,
+      "w": 16,
+      "h": 16
+    },
+    "fireball1": {
+      "x": 91,
+      "y": 73,
+      "w": 16,
+      "h": 16
+    },
+    "dust0": {
+      "x": 109,
+      "y": 73,
+      "w": 16,
+      "h": 16
+    },
+    "dust1": {
+      "x": 127,
+      "y": 73,
+      "w": 16,
+      "h": 16
+    },
+    "dust2": {
+      "x": 145,
+      "y": 73,
+      "w": 16,
+      "h": 16
+    },
+    "spark0": {
+      "x": 163,
+      "y": 73,
+      "w": 16,
+      "h": 16
+    },
+    "spark1": {
+      "x": 181,
+      "y": 73,
+      "w": 16,
+      "h": 16
+    },
+    "spark2": {
+      "x": 199,
+      "y": 73,
+      "w": 16,
+      "h": 16
+    },
+    "aim_dot": {
+      "x": 217,
+      "y": 73,
+      "w": 16,
+      "h": 16
+    },
+    "target_glow": {
+      "x": 235,
+      "y": 73,
+      "w": 16,
+      "h": 16
+    },
+    "heart_full": {
+      "x": 253,
+      "y": 73,
+      "w": 16,
+      "h": 16
+    },
+    "heart_empty": {
+      "x": 271,
+      "y": 73,
+      "w": 16,
+      "h": 16
+    },
+    "dash_pip": {
+      "x": 1,
+      "y": 91,
+      "w": 16,
+      "h": 16
+    },
+    "star": {
+      "x": 19,
+      "y": 91,
+      "w": 16,
+      "h": 16
+    },
+    "star_empty": {
+      "x": 37,
+      "y": 91,
+      "w": 16,
+      "h": 16
+    },
+    "relic_featherboots": {
+      "x": 55,
+      "y": 91,
+      "w": 16,
+      "h": 16
+    },
+    "relic_ironheart": {
+      "x": 73,
+      "y": 91,
+      "w": 16,
+      "h": 16
+    }
+  },
+  "anims": {
+    "hero_ember_idle": [
+      "hero_ember_idle0",
+      "hero_ember_idle1"
+    ],
+    "hero_ember_step": [
+      "hero_ember_step0",
+      "hero_ember_step1"
+    ],
+    "hero_ash_idle": [
+      "hero_ash_idle0",
+      "hero_ash_idle1"
+    ],
+    "hero_ash_step": [
+      "hero_ash_step0",
+      "hero_ash_step1"
+    ],
+    "hero_moss_idle": [
+      "hero_moss_idle0",
+      "hero_moss_idle1"
+    ],
+    "hero_moss_step": [
+      "hero_moss_step0",
+      "hero_moss_step1"
+    ],
+    "hero_gold_idle": [
+      "hero_gold_idle0",
+      "hero_gold_idle1"
+    ],
+    "hero_gold_step": [
+      "hero_gold_step0",
+      "hero_gold_step1"
+    ],
+    "slime_idle": [
+      "slime_idle0",
+      "slime_idle1"
+    ],
+    "torch": [
+      "torch0",
+      "torch1",
+      "torch2"
+    ],
+    "fireball": [
+      "fireball0",
+      "fireball1"
+    ],
+    "dust": [
+      "dust0",
+      "dust1",
+      "dust2"
+    ],
+    "spark": [
+      "spark0",
+      "spark1",
+      "spark2"
+    ]
+  }
+}
