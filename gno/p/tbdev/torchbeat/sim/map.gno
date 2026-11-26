@@ -21,6 +21,8 @@ const (
 	MaxMonsters            = 16
 	MaxProjs               = 8
 	MaxBeats               = 240
+	MaxGates               = 8 // gate toggles loop over every gate
+	MaxPlates              = 4
 )
 
 const (
@@ -55,18 +57,23 @@ type Map struct {
 	HasChest       bool
 }
 
+// Glyph classes for Parse and Validate, one table read per byte: cTile marks a
+// tile glyph, cHazard a hazard tile, and the low bits hold a monster glyph's kind.
+const (
+	cTile   uint8 = 0x80
+	cHazard uint8 = 0x40
+	cKind   uint8 = 0x07
+)
+
+var glyphClass = [256]uint8{
+	TFloor: cTile, TWall: cTile, TChest: cTile, TStart: cTile, TExit: cTile,
+	TPit: cTile | cHazard, TSpikes: cTile | cHazard, TCrumble: cTile | cHazard,
+	TPlate: cTile | cHazard, TGate: cTile | cHazard,
+	's': KSlime, 'a': KArcher, 'b': KBrute, 'g': KGargoyle,
+}
+
 func kindForGlyph(c byte) uint8 {
-	switch c {
-	case 's':
-		return KSlime
-	case 'a':
-		return KArcher
-	case 'b':
-		return KBrute
-	case 'g':
-		return KGargoyle
-	}
-	return 0
+	return glyphClass[c] & cKind
 }
 
 func hpForKind(k uint8) int8 {
@@ -80,17 +87,9 @@ func hpForKind(k uint8) int8 {
 }
 
 func isTileGlyph(c byte) bool {
-	switch c {
-	case TFloor, TWall, TPit, TSpikes, TCrumble, TPlate, TGate, TChest, TStart, TExit:
-		return true
-	}
-	return false
+	return glyphClass[c]&cTile != 0
 }
 
 func isHazard(c uint8) bool {
-	switch c {
-	case TPit, TSpikes, TCrumble, TPlate, TGate:
-		return true
-	}
-	return false
+	return glyphClass[c]&cHazard != 0
 }

@@ -189,20 +189,20 @@ func TestPlateOpensGate(t *testing.T) {
 	m := mk("#######", "#@_|.E#", "#######", "#######", "#######", "#######", "#######")
 	g := NewGame(m, 0)
 	g.Step(2) // onto plate
-	if g.Tiles[10] == TGate || g.Ev&EvGate == 0 {
-		t.Fatalf("gate %c ev %b", g.Tiles[10], g.Ev)
+	if g.Tile(10) == TGate || g.Ev&EvGate == 0 {
+		t.Fatalf("gate %c ev %b", g.Tile(10), g.Ev)
 	}
 	g.Step(2) // through the gate
 	if g.HX != 3 {
 		t.Fatalf("hx %d", g.HX)
 	}
 	// plate released but hero stands in the gate: stays open
-	if g.Tiles[10] == TGate {
+	if g.Tile(10) == TGate {
 		t.Fatalf("gate closed on hero")
 	}
 	g.Step(2)
-	if g.Tiles[10] != TGate {
-		t.Fatalf("gate did not close: %c", g.Tiles[10])
+	if g.Tile(10) != TGate {
+		t.Fatalf("gate did not close: %c", g.Tile(10))
 	}
 	// closed gate bumps
 	g.Step(4)

@@ -119,12 +119,21 @@ func TestParseRejects(t *testing.T) {
 		{"bad objective", room7, "0", "WIN", "objective"},
 		{"two chests", "#######\n#@C.CE#\n#..s..#\n#.....#\n#.....#\n#.....#\n#######", "0", "EXIT", "chest"},
 		{"dull", "#######\n#@....#\n#.....#\n#.....#\n#.....#\n#....E#\n#######", "", "EXIT", "dull"},
+		{"9 gates", "#######\n#@...E#\n#|||||#\n#||||.#\n#..s..#\n#.....#\n#######", "0", "EXIT", "gates"},
+		{"5 plates", "#######\n#@...E#\n#_____#\n#..s..#\n#.....#\n#.....#\n#######", "0", "EXIT", "gates"},
 	}
 	for _, c := range cases {
 		_, why := Parse(c.grid, c.props, c.obj)
 		if why != c.want {
 			t.Fatalf("%s: got %q want %q", c.name, why, c.want)
 		}
+	}
+}
+
+func TestParseGateAndPlateCaps(t *testing.T) {
+	g := "#######\n#@...E#\n#||||_#\n#||||_#\n#_._s.#\n#.....#\n#######"
+	if _, why := Parse(g, "0", "EXIT"); why != "" {
+		t.Fatalf("8 gates and 4 plates rejected: %q", why)
 	}
 }
 

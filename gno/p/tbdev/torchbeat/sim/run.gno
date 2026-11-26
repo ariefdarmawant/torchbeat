@@ -21,20 +21,21 @@ func Run(m *Map, relic uint8, log string) Result {
 	if len(log) > MaxBeats {
 		return Result{Reason: "long"}
 	}
-	for i := 0; i < len(log); i++ {
-		if log[i] < '0' || log[i] > '8' {
+	n := len(log)
+	for i := 0; i < n; i++ {
+		if c := log[i]; c < '0' || c > '8' {
 			return Result{Reason: "char"}
 		}
 	}
 	g := NewGame(m, relic)
 	reason := "unfinished"
-	for i := 0; i < len(log); i++ {
+	for i := 0; i < n; i++ {
 		g.Step(log[i] - '0')
 		if g.Dead || g.Won {
 			switch {
 			case g.Dead:
 				reason = "dead"
-			case i == len(log)-1:
+			case i == n-1:
 				reason = "ok"
 			default:
 				reason = "trailing"

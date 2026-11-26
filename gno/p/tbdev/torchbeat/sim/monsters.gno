@@ -8,7 +8,7 @@ package sim
 // answers "who or what blocks this tile" in one read and is kept current on every
 // move, death, collapse and gate toggle. Monsters that do not act this beat are
 // skipped by the Tick/Sched bitmasks, and blocked idle archers cost nothing:
-// seenArchers finds the ones with sight from RowSolid/ColSolid once per beat.
+// seenArchers finds the ones with sight from solidRow/solidCol once per beat.
 // TestWorstCaseBudget pins the worst case.
 
 const (
@@ -60,16 +60,13 @@ func (g *Game) kill(i int) {
 	}
 	x, y := int(e.X), int(e.Y)
 	oi := (y+1)*int(g.PW) + x + 1
-	switch g.Tiles[y*int(g.M.W)+x] {
-	case TPit:
+	if g.Tiles[y*int(g.M.W)+x] == TPit {
 		g.Occ[oi] = OccPit
-	case TPlate:
-		g.Occ[oi] = 0
-		if g.NGates != 0 {
-			g.MonPlates--
+	} else {
+		g.Occ[oi] = e.Under
+		if e.Under != 0 {
+			g.GateOcc &^= 1 << (e.Under & 7)
 		}
-	default:
-		g.Occ[oi] = 0
 	}
 	if e.Kind != KGargoyle {
 		g.Foes--
@@ -106,23 +103,27 @@ func (g *Game) hitMon(i, fx, fy int) bool {
 	return true
 }
 
-// moveMon moves monster i to the free tile (x, y).
+// moveMon moves monster i to the open tile (x, y): free, or an open gate.
 func (g *Game) moveMon(i, x, y int) {
 	e := &g.Mons[i]
-	ox, oy := int(e.X), int(e.Y)
 	pw := int(g.PW)
-	g.Occ[(oy+1)*pw+ox+1] = 0
-	g.Occ[(y+1)*pw+x+1] = uint8(i + 1)
-	if g.NGates != 0 { // plates only matter for gates
-		w := int(g.M.W)
-		if g.Tiles[oy*w+ox] == TPlate {
-			g.MonPlates--
-		}
-		if g.Tiles[y*w+x] == TPlate {
-			g.MonPlates++
-		}
-	}
+	to := (y+1)*pw + x + 1
+	g.leaveEnter(i, e, (int(e.Y)+1)*pw+int(e.X)+1, to, g.Occ[to])
 	e.X, e.Y = int8(x), int8(y)
+}
+
+// leaveEnter moves monster i's Occ entry from index from to index to, whose
+// code was under (0, or an open gate's OccGate+k), keeping Under and GateOcc.
+func (g *Game) leaveEnter(i int, e *Ent, from, to int, under uint8) {
+	g.Occ[from] = e.Under
+	if e.Under != 0 {
+		g.GateOcc &^= 1 << (e.Under & 7)
+	}
+	if under != 0 {
+		g.GateOcc |= 1 << (under & 7)
+	}
+	e.Under = under
+	g.Occ[to] = uint8(i + 1)
 }
 
 // setIdle marks or clears an idle archer at (x, y) in IdleX/IdleY.
@@ -162,7 +163,7 @@ func (g *Game) seenArchers(hx, hy int) uint16 {
 	var seen uint16
 	pw := int(g.PW)
 	if r := g.IdleX[hy]; r != 0 {
-		r &= visible(g.RowSolid[hy], uint(hx))
+		r &= visible(g.solidRow(hy), uint(hx))
 		for x := 0; r != 0; x++ {
 			if r&1 != 0 {
 				seen |= 1 << uint(g.Occ[(hy+1)*pw+x+1]-1)
@@ -171,7 +172,7 @@ func (g *Game) seenArchers(hx, hy int) uint16 {
 		}
 	}
 	if c := uint32(g.IdleY[hx]); c != 0 {
-		c &= visible(uint32(g.ColSolid[hx]), uint(hy))
+		c &= visible(g.solidCol(hx), uint(hy))
 		for y := 0; c != 0; y++ {
 			if c&1 != 0 {
 				seen |= 1 << uint(g.Occ[(y+1)*pw+hx+1]-1)
@@ -196,7 +197,8 @@ func (g *Game) spawnProj(i int, fire bool) bool {
 	return true
 }
 
-// projectilesPhase moves every live projectile one tile. Live projectiles stay
+// projectilesPhase moves every live projectile one tile. A projectile hits the
+// hero when he stands on its next tile or on its current tile. Live projectiles stay
 // packed in Projs[:NProjs]: a dead one is replaced by the last (not yet moved)
 // one. It reports whether the hero was hit.
 //
@@ -211,15 +213,19 @@ func (g *Game) projectilesPhase() bool {
 	hx, hy := g.HX, g.HY
 	for k := 0; k < n; {
 		p := &g.Projs[k]
-		nx, ny := p.X+p.DX, p.Y+p.DY
-		if nx == hx && ny == hy {
+		px, py := p.X, p.Y
+		nx, ny := px+p.DX, py+p.DY
+		// The hero is hit on the projectile's next tile, or on its current one if
+		// he stepped into it (no passing through).
+		if (nx == hx && ny == hy) || (px == hx && py == hy) {
 			hit = true
-		} else if o := g.Occ[(int(ny)+1)*pw+int(nx)+1]; o == 0 || o == OccPit || o == p.Src || (o != OccWall && !g.Mons[o-1].Alive) {
+		} else if o := g.Occ[(int(ny)+1)*pw+int(nx)+1]; o == 0 || o == OccPit || o == p.Src ||
+			(o <= MaxMonsters && !g.Mons[o-1].Alive) || (o&0xF8 == OccGate && g.gateOpen(o)) {
 			p.X, p.Y = nx, ny
 			k++
 			continue
-		} else if o != OccWall { // OccWall: wall, closed gate or out of bounds
-			g.hitMon(int(o-1), int(p.X), int(p.Y))
+		} else if o <= MaxMonsters { // else a wall, closed gate or out of bounds
+			g.hitMon(int(o-1), int(px), int(py))
 		}
 		// The projectile is spent: move the last live one into its slot.
 		n--
@@ -237,7 +243,11 @@ func (g *Game) projectilesPhase() bool {
 func (g *Game) monstersPhase() bool {
 	hit := false
 	hx, hy := int(g.HX), int(g.HY)
-	w, pw := int(g.M.W), int(g.PW)
+	pw := int(g.PW)
+	// No monster stands on a gate, so a walker leaving its tile leaves 0. Safe
+	// to hoist: only a monster that steps onto a gate this phase changes it, and
+	// it has already acted.
+	offGates := g.GateOcc == 0
 	m := g.Tick | g.Sched[g.Beat&3]
 	if g.IdleX[hy] != 0 || g.IdleY[hx] != 0 {
 		m |= g.seenArchers(hx, hy)
@@ -290,31 +300,45 @@ func (g *Game) monstersPhase() bool {
 			// or monster); the hero is not adjacent, so never the target. The
 			// primary axis always has a nonzero distance. The move is inlined
 			// (see moveMon): walkers can move on every acting beat.
+			// An open gate (OccGate+k) is open too. Walls and pits (>= OccPit)
+			// and monsters (< OccGate) settle in one or two compares.
 			oi := (y+1)*pw + x + 1
-			nx, ny, f := x+hs, y, hf // horizontal unless chosen otherwise
+			to, o, f := 0, uint8(0), uint8(0)
 			if adx >= ady {
-				if g.Occ[oi+hs] != 0 {
-					if dy == 0 || g.Occ[oi+vs*pw] != 0 {
+				to, f = oi+hs, hf
+				if o = g.Occ[to]; o != 0 && (o >= OccPit || o < OccGate || !g.gateOpen(o)) {
+					if dy == 0 {
 						continue
 					}
-					nx, ny, f = x, y+vs, vf
+					to, f = oi+vs*pw, vf
+					if o = g.Occ[to]; o != 0 && (o >= OccPit || o < OccGate || !g.gateOpen(o)) {
+						continue
+					}
 				}
-			} else if g.Occ[oi+vs*pw] == 0 {
-				nx, ny, f = x, y+vs, vf
-			} else if dx == 0 || g.Occ[oi+hs] != 0 {
-				continue
+			} else {
+				to, f = oi+vs*pw, vf
+				if o = g.Occ[to]; o != 0 && (o >= OccPit || o < OccGate || !g.gateOpen(o)) {
+					if dx == 0 {
+						continue
+					}
+					to, f = oi+hs, hf
+					if o = g.Occ[to]; o != 0 && (o >= OccPit || o < OccGate || !g.gateOpen(o)) {
+						continue
+					}
+				}
 			}
-			g.Occ[oi] = 0
-			g.Occ[(ny+1)*pw+nx+1] = uint8(i + 1)
-			if g.NGates != 0 { // plates only matter for gates
-				if g.Tiles[y*w+x] == TPlate {
-					g.MonPlates--
-				}
-				if g.Tiles[ny*w+nx] == TPlate {
-					g.MonPlates++
-				}
+			if o == 0 && offGates {
+				g.Occ[oi] = 0
+				g.Occ[to] = uint8(i + 1)
+			} else {
+				g.leaveEnter(i, e, oi, to, o)
 			}
-			e.X, e.Y, e.Facing = int8(nx), int8(ny), f
+			if f == hf {
+				e.X = int8(x + hs)
+			} else {
+				e.Y = int8(y + vs)
+			}
+			e.Facing = f
 		case KArcher:
 			if e.CD != 0 {
 				e.CD--
@@ -375,8 +399,7 @@ func (g *Game) shove(i, x1, y1, dx, dy int) bool {
 		return false
 	}
 	tx, ty := x1+dx, y1+dy
-	t := g.tileAt(tx, ty)
-	if solid(t) || g.monsterAt(tx, ty) >= 0 {
+	if g.closedAt(tx, ty) || g.monsterAt(tx, ty) >= 0 {
 		g.Ev |= EvBump
 		return false
 	}
@@ -384,6 +407,7 @@ func (g *Game) shove(i, x1, y1, dx, dy int) bool {
 		g.setIdle(x1, y1, false)
 		g.setIdle(tx, ty, true)
 	}
+	t := g.Tiles[ty*int(g.M.W)+tx]
 	g.moveMon(i, tx, ty)
 	g.HX, g.HY = int8(x1), int8(y1)
 	g.HIdx = uint16(y1*int(g.M.W) + x1)

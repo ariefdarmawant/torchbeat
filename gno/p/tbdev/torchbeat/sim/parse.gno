@@ -13,7 +13,24 @@ func hexVal(c byte) int {
 }
 
 // normalize converts CRLF to LF, drops one leading newline and one trailing newline.
+// Without a CR it only slices (no copy).
 func normalize(s string) string {
+	cr := false
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\r' {
+			cr = true
+			break
+		}
+	}
+	if !cr {
+		if len(s) > 0 && s[0] == '\n' {
+			s = s[1:]
+		}
+		if len(s) > 0 && s[len(s)-1] == '\n' {
+			s = s[:len(s)-1]
+		}
+		return s
+	}
 	b := make([]byte, 0, len(s))
 	for i := 0; i < len(s); i++ {
 		if s[i] == '\r' && i+1 < len(s) && s[i+1] == '\n' {
@@ -41,23 +58,19 @@ func Parse(grid, props, objective string) (Map, string) {
 	for w < len(g) && g[w] != '\n' {
 		w++
 	}
-	h := 1
-	for i := 0; i < len(g); i++ {
+	// Count rows; their widths must all match (one pass).
+	h, rowStart := 1, 0
+	for i := w; i < len(g); i++ {
 		if g[i] == '\n' {
+			if i-rowStart != w {
+				return Map{}, "ragged"
+			}
 			h++
+			rowStart = i + 1
 		}
 	}
-	// Row widths must all match.
-	rowStart := 0
-	for y := 0; y < h; y++ {
-		end := rowStart
-		for end < len(g) && g[end] != '\n' {
-			end++
-		}
-		if end-rowStart != w {
-			return Map{}, "ragged"
-		}
-		rowStart = end + 1
+	if len(g)-rowStart != w {
+		return Map{}, "ragged"
 	}
 	if w < MinW || w > MaxW || h < MinH || h > MaxH {
 		return Map{}, "size"
@@ -74,10 +87,12 @@ func Parse(grid, props, objective string) (Map, string) {
 	m.H = uint8(h)
 
 	nmons := 0
+	var cnt tileCounts
 	for y := 0; y < h; y++ {
 		for x := 0; x < w; x++ {
 			c := g[y*(w+1)+x]
-			if k := kindForGlyph(c); k != 0 {
+			cl := glyphClass[c]
+			if k := cl & cKind; k != 0 {
 				if nmons < MaxMonsters {
 					m.Mons[nmons] = Mon{Kind: k, X: int8(x), Y: int8(y), HP: hpForKind(k)}
 				}
@@ -85,13 +100,17 @@ func Parse(grid, props, objective string) (Map, string) {
 				m.Tiles[y*w+x] = TFloor
 				continue
 			}
-			if !isTileGlyph(c) {
+			if cl&cTile == 0 {
 				return Map{}, "glyph"
 			}
 			m.Tiles[y*w+x] = c
+			if c == TFloor || c == TWall {
+				continue
+			}
 			if c == TStart {
 				m.StartX, m.StartY = int8(x), int8(y)
 			}
+			cnt.add(c, cl)
 		}
 	}
 	if nmons > MaxMonsters {
@@ -110,68 +129,91 @@ func Parse(grid, props, objective string) (Map, string) {
 	}
 	m.NMons = uint8(nmons)
 
-	if reason := Validate(&m); reason != "" {
+	// The same checks as Validate, on the counts gathered above (no second pass).
+	if reason := m.checkHeader(); reason != "" {
 		return Map{}, reason
 	}
-	m.HasChest = countTile(&m, TChest) == 1
+	if reason := cnt.check(m.NMons); reason != "" {
+		return Map{}, reason
+	}
+	m.HasChest = cnt.chests == 1
 	return m, ""
 }
 
-func countTile(m *Map, t uint8) int {
-	n := 0
-	total := int(m.W) * int(m.H)
-	for i := 0; i < total; i++ {
-		if m.Tiles[i] == t {
-			n++
-		}
-	}
-	return n
+// tileCounts tallies the special tiles Validate checks.
+type tileCounts struct {
+	starts, exits, chests, hazards, gates, plates int
 }
 
-// Validate checks caps, exactly one start, at least one exit, at most one chest and
-// at least one monster or hazard tile. It returns "" or a reason code.
-func Validate(m *Map) string {
-	w, h := int(m.W), int(m.H)
-	if w < MinW || w > MaxW || h < MinH || h > MaxH {
-		return "size"
+// add counts tile c of glyph class cl; floor and wall need not be added.
+func (n *tileCounts) add(c, cl uint8) {
+	switch c {
+	case TStart:
+		n.starts++
+	case TExit:
+		n.exits++
+	case TChest:
+		n.chests++
+	case TGate:
+		n.gates++
+	case TPlate:
+		n.plates++
 	}
-	if m.NMons > MaxMonsters {
-		return "monsters"
+	if cl&cHazard != 0 {
+		n.hazards++
 	}
-	if m.Obj != ObjExit && m.Obj != ObjSlay {
-		return "objective"
-	}
-	starts, exits, chests, hazards := 0, 0, 0, 0
-	for i := 0; i < w*h; i++ {
-		t := m.Tiles[i]
-		if !isTileGlyph(t) {
-			return "glyph"
-		}
-		switch t {
-		case TStart:
-			starts++
-		case TExit:
-			exits++
-		case TChest:
-			chests++
-		}
-		if isHazard(t) {
-			hazards++
-		}
-	}
-	if starts != 1 {
+}
+
+// check applies the per-tile rules in Validate's order.
+func (n *tileCounts) check(nmons uint8) string {
+	switch {
+	case n.starts != 1:
 		return "start"
-	}
-	if exits < 1 {
+	case n.exits < 1:
 		return "exit"
-	}
-	if chests > 1 {
+	case n.chests > 1:
 		return "chest"
-	}
-	if m.NMons == 0 && hazards == 0 {
+	case n.gates > MaxGates || n.plates > MaxPlates:
+		return "gates"
+	case nmons == 0 && n.hazards == 0:
 		return "dull"
 	}
 	return ""
+}
+
+// checkHeader checks size, monster count and objective.
+func (m *Map) checkHeader() string {
+	w, h := int(m.W), int(m.H)
+	switch {
+	case w < MinW || w > MaxW || h < MinH || h > MaxH:
+		return "size"
+	case m.NMons > MaxMonsters:
+		return "monsters"
+	case m.Obj != ObjExit && m.Obj != ObjSlay:
+		return "objective"
+	}
+	return ""
+}
+
+// Validate checks caps, exactly one start, at least one exit, at most one chest,
+// at most MaxGates gates and MaxPlates plates ("gates") and at least one monster
+// or hazard tile. It returns "" or a reason code.
+func Validate(m *Map) string {
+	if reason := m.checkHeader(); reason != "" {
+		return reason
+	}
+	var cnt tileCounts
+	for i := 0; i < int(m.W)*int(m.H); i++ {
+		t := m.Tiles[i]
+		cl := glyphClass[t]
+		if cl&cTile == 0 {
+			return "glyph"
+		}
+		if t != TFloor && t != TWall {
+			cnt.add(t, cl)
+		}
+	}
+	return cnt.check(m.NMons)
 }
 
 func fnvByte(h uint32, b uint8) uint32 {

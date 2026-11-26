@@ -260,27 +260,60 @@ func TestProjectilePassesHazards(t *testing.T) {
 	}
 }
 
+func TestHeroCannotPassThroughArrow(t *testing.T) {
+	// The arrow flies west into the hero's old tile while he steps east into the
+	// arrow's tile: he stands on it at the projectile phase and is hit.
+	g := NewGame(corridor("#@....#"), 0)
+	g.Projs[0] = Proj{X: 2, Y: 1, DX: -1, Alive: true}
+	g.NProjs = 1
+	g.Step(2)
+	if g.HX != 2 || g.HP != 2 || g.Ev&EvHurt == 0 || g.NProjs != 0 || g.Projs[0].Alive {
+		t.Fatalf("hx %d hp %d projs %d %v", g.HX, g.HP, g.NProjs, g.Projs[0])
+	}
+	// Stepping onto an arrow flying the same way also hits.
+	g = NewGame(corridor("#@....#"), 0)
+	g.Projs[0] = Proj{X: 2, Y: 1, DX: 1, Alive: true}
+	g.NProjs = 1
+	g.Step(2)
+	if g.HP != 2 || g.NProjs != 0 {
+		t.Fatalf("same way: hp %d projs %d", g.HP, g.NProjs)
+	}
+	// An arrow beside the hero that moves away does not.
+	g = NewGame(corridor("#@....#"), 0)
+	g.Projs[0] = Proj{X: 3, Y: 1, DX: 1, Alive: true}
+	g.NProjs = 1
+	g.Step(2)
+	if g.HP != 3 || g.NProjs != 1 || g.Projs[0].X != 4 {
+		t.Fatalf("away: hp %d %v", g.HP, g.Projs[0])
+	}
+}
+
 func TestShooterNotHitByOwnArrow(t *testing.T) {
-	// The archer has just fired east; the hero shoves it east before the arrow's
-	// first move, so the arrow's first tile is the shooter's new tile.
-	m := corridor("#@a...#")
-	addMon(m, KArcher, 2, 1, 1, 0)
+	// A shooter on its arrow's next tile is skipped. In play this needs a shove,
+	// which puts the hero on the arrow (he is hit first), so set the state up
+	// directly: archer 0 at (3,1), its arrow at (2,1) flying east, hero away.
+	m := open7("#.....#")
+	m.Tiles[4*7+3] = TStart
+	m.StartX, m.StartY = 3, 4
+	addMon(m, KArcher, 3, 1, 1, 0)
 	g := NewGame(m, 0)
-	g.Mons[0].CD = 2 // cooling down after the shot: busy, on the every-beat schedule
-	g.Tick |= 1
-	g.setIdle(2, 1, false)
 	g.Projs[0] = Proj{X: 2, Y: 1, DX: 1, Alive: true, Src: 1}
 	g.NProjs = 1
-	g.Step(6)
-	if g.Ev&EvShove == 0 || g.Mons[0].X != 3 || !g.Mons[0].Alive {
-		t.Fatalf("archer %v ev %b", g.Mons[0], g.Ev)
-	}
-	if p := g.Projs[0]; !p.Alive || p.X != 3 {
-		t.Fatalf("arrow %v", p)
+	g.Step(0)
+	if p := g.Projs[0]; !p.Alive || p.X != 3 || !g.Mons[0].Alive || g.Mons[0].HP != 1 {
+		t.Fatalf("arrow %v archer %v", p, g.Mons[0])
 	}
 	g.Step(0)
 	if p := g.Projs[0]; !p.Alive || p.X != 4 || !g.Mons[0].Alive {
 		t.Fatalf("arrow %v archer %v", p, g.Mons[0])
+	}
+	// Another monster on the arrow's path is hit.
+	g = NewGame(m, 0)
+	g.Projs[0] = Proj{X: 2, Y: 1, DX: 1, Alive: true, Src: 2}
+	g.NProjs = 1
+	g.Step(0)
+	if g.Mons[0].Alive || g.NProjs != 0 {
+		t.Fatalf("non-shooter not hit: %v", g.Mons[0])
 	}
 }
 
@@ -513,8 +546,55 @@ func TestMonsterHoldsPlate(t *testing.T) {
 	addMon(m, KSlime, 5, 1, 0, 1)
 	g := NewGame(m, 0)
 	g.Step(0)
-	if g.Tiles[10] != TGateOpen {
-		t.Fatalf("gate %c", g.Tiles[10])
+	if g.Tile(10) != TGateOpen {
+		t.Fatalf("gate %c", g.Tile(10))
+	}
+}
+
+func TestGatesWithMonstersAndArrows(t *testing.T) {
+	// Plate (2,1), gate (3,1) = tile 10. A closed gate stops an arrow.
+	g := NewGame(corridor("#@_|..#"), 0)
+	g.Projs[0] = Proj{X: 4, Y: 1, DX: -1, Alive: true}
+	g.NProjs = 1
+	g.Step(0)
+	if g.NProjs != 0 || g.HP != 3 {
+		t.Fatalf("closed gate: projs %d hp %d", g.NProjs, g.HP)
+	}
+	// Held plate: the open gate lets it through to the hero.
+	g = NewGame(corridor("#@_|..#"), 0)
+	g.Step(2) // onto the plate; the gate opens
+	g.Projs[0] = Proj{X: 4, Y: 1, DX: -1, Alive: true}
+	g.NProjs = 1
+	g.Step(0)
+	if p := g.Projs[0]; g.NProjs != 1 || p.X != 3 {
+		t.Fatalf("open gate: %v", p)
+	}
+	g.Step(0)
+	if g.HP != 2 || g.NProjs != 0 {
+		t.Fatalf("arrow past gate: hp %d", g.HP)
+	}
+
+	// A slime in the open gate keeps it open after the plate is released, and
+	// the gate is restored when it walks on.
+	m := corridor("#@_|s.#")
+	addMon(m, KSlime, 4, 1, 3, 0)
+	g = NewGame(m, 0)
+	g.Step(2) // beat 0: hero on plate; slime blocked by the still-closed gate
+	if g.Mons[0].X != 4 || g.Tile(10) != TGateOpen {
+		t.Fatalf("beat 0: slime %v gate %c", g.Mons[0], g.Tile(10))
+	}
+	g.Step(0)
+	g.Step(0) // beat 2: slime steps into the gate
+	if g.Mons[0].X != 3 || g.GateOcc != 1 {
+		t.Fatalf("beat 2: slime %v gateOcc %b", g.Mons[0], g.GateOcc)
+	}
+	g.Step(4) // beat 3: hero off the plate; the occupied gate stays open
+	if g.Tile(10) != TGateOpen || g.GatesUp || g.Stuck != 1 {
+		t.Fatalf("beat 3: gate %c up %v stuck %b", g.Tile(10), g.GatesUp, g.Stuck)
+	}
+	g.Step(0) // beat 4: slime onto the plate, holding the gates open itself
+	if g.Mons[0].X != 2 || g.GateOcc != 0 || g.Occ[(1+1)*9+3+1] != OccGate || g.Tile(10) != TGateOpen {
+		t.Fatalf("beat 4: slime %v gateOcc %b occ %x gate %c", g.Mons[0], g.GateOcc, g.Occ[(1+1)*9+3+1], g.Tile(10))
 	}
 }
 
@@ -600,5 +680,48 @@ func TestBudgetMapSaturates(t *testing.T) {
 	// act on 120 beats each: 1680 chances to move.
 	if live < 7*MaxBeats-200 || moves < 1200 || g.Kills != 0 || g.Damage != 0 {
 		t.Fatalf("live %d moves %d kills %d damage %d", live, moves, g.Kills, g.Damage)
+	}
+}
+
+// gatesGrid is the worst map with the gate and plate caps in play: 4 plates in the
+// hero's corridor, so every step of his sweep (gatesLog) goes on or off a plate
+// and toggles all 8 gates (between the last walker lane and a gargoyle lane, so
+// opening them frees nobody toward the hero).
+const gatesGrid = `####################
+#@_._._._..........#
+####################
+#.s.b.s.b..........#
+####################
+#...s.b.s.b........#
+####################
+#.........s.b.s....#
+####################
+#........b.s.b.....#
+##||||||||##########
+#g.................E
+#.................g#
+####################`
+
+const gatesLog = "222222224444444422222222444444442222222244444444222222224444444422222222444444442222222244444444222222224444444422222222444444442222222244444444222222224444444422222222444444442222222244444444222222224444444422222222444444442222222244444444"
+
+func TestWorstCaseGates(t *testing.T) {
+	m, why := Parse(gatesGrid, worstProps, "EXIT")
+	if why != "" || m.NMons != MaxMonsters {
+		t.Fatalf("parse %q mons %d", why, m.NMons)
+	}
+	r := Run(&m, 0, gatesLog)
+	if r.Reason != "unfinished" || r.Beats != MaxBeats || r.Damage != 0 || r.Kills != 0 {
+		t.Fatalf("%v", r)
+	}
+}
+
+func TestGatesMapTogglesEveryBeat(t *testing.T) {
+	m, _ := Parse(gatesGrid, worstProps, "EXIT")
+	g := NewGame(&m, 0)
+	for b := 0; b < MaxBeats; b++ {
+		g.Step(gatesLog[b] - '0')
+		if g.Ev&EvGate == 0 {
+			t.Fatalf("beat %d: gates did not toggle", b)
+		}
 	}
 }
