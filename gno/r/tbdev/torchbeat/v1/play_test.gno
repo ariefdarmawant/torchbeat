@@ -716,3 +716,25 @@ func simRoute(t *testing.T, roomID, log string, relic int) uint32 {
 	urequire.True(t, res.Cleared, "simRoute: "+res.Reason)
 	return res.RouteHash
 }
+
+// RoomCounts reads a room's clears and unique clearers live; unknown rooms
+// read (0, 0).
+func TestRoomCounts(cur realm, t *testing.T) {
+	world1(t)
+	c, u := RoomCounts("gno.land/r/alice/nowhere")
+	uassert.Equal(t, 0, c)
+	uassert.Equal(t, 0, u)
+	c, u = RoomCounts(launchA)
+	uassert.Equal(t, 0, c)
+	uassert.Equal(t, 0, u)
+
+	clearRun(cross(cur), alice, launchA, walk(1), 0)
+	clearRun(cross(cur), alice, launchA, walk(1), 0)
+	clearRun(cross(cur), bob, launchA, walk(1), 0)
+	c, u = RoomCounts(launchA)
+	uassert.Equal(t, 3, c)
+	uassert.Equal(t, 2, u)
+	c, u = RoomCounts(cellar)
+	uassert.Equal(t, 0, c)
+	uassert.Equal(t, 0, u)
+}

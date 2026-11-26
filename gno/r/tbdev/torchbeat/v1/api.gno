@@ -147,3 +147,13 @@ func Renown(addr address) int {
 	}
 	return 0
 }
+
+// RoomCounts returns roomID's clears and unique clearers, or (0, 0) for an
+// unknown room.
+func RoomCounts(roomID string) (clears, uniques int) {
+	if v := rooms.Get(roomID); v != nil {
+		r := v.(*Room)
+		return r.Clears, r.Uniques
+	}
+	return 0, 0
+}
