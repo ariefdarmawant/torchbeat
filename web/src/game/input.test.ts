@@ -136,6 +136,51 @@ describe('InputBuffer', () => {
     });
   });
 
+  describe('wait key', () => {
+    it('a tap is a real wait action, applied once', () => {
+      const b = new InputBuffer();
+      b.down('wait', 10);
+      b.up('wait');
+      expect(b.take(160, E)).toEqual({ action: 0, source: 'press' });
+      expect(b.take(320, E)).toEqual({ action: 0, source: 'none' });
+    });
+
+    it('held, it repeats a wait every beat', () => {
+      const b = new InputBuffer();
+      b.down('wait', 10);
+      expect(b.take(160, E)).toEqual({ action: 0, source: 'press' });
+      expect(b.take(320, E)).toEqual({ action: 0, source: 'held' });
+      expect(b.take(480, E)).toEqual({ action: 0, source: 'held' });
+    });
+
+    it('a direction pressed while wait is held wins, and releasing it falls back to waiting', () => {
+      const b = new InputBuffer();
+      b.down('wait', 10);
+      b.take(160, E);
+      expect(b.down(N, 260)).toBeNull(); // past late grace: buffered for the next beat
+      expect(b.take(320, E)).toEqual({ action: N, source: 'press' });
+      expect(b.take(480, N)).toEqual({ action: N, source: 'held' });
+      b.up(N);
+      expect(b.take(640, N)).toEqual({ action: 0, source: 'held' });
+    });
+
+    it('a dash while wait is held goes the facing way', () => {
+      const b = new InputBuffer();
+      b.down('wait', 10);
+      b.down('dash', 20);
+      expect(b.take(160, S).action).toBe(7);
+      expect(b.take(320, S)).toEqual({ action: 0, source: 'held' });
+    });
+
+    it('late grace also replaces an explicit wait', () => {
+      const b = new InputBuffer();
+      b.down('wait', 10);
+      b.up('wait');
+      b.take(160, E);
+      expect(b.down(E, 190)).toEqual({ action: E, source: 'press' });
+    });
+  });
+
   it('clearPresses drops buffered taps but keeps held keys; releaseAll drops held keys', () => {
     const b = new InputBuffer();
     b.down(E, 10);

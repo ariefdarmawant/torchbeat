@@ -6,7 +6,7 @@
 import '@fontsource/pixelify-sans/latin-400.css';
 import './style.css';
 import { Clock, perfTime } from './game/clock';
-import { InputBuffer, E, GRACE_MS, type Dir, type Taken } from './game/input';
+import { InputBuffer, E, GRACE_MS, type Dir, type Hold, type Taken } from './game/input';
 import { ROOMS } from './game/rooms';
 import { Run, bumpAudible, type BeatResult } from './game/run';
 import { EV, T, loadSim, type SimApi, type Snapshot } from './game/simbridge';
@@ -25,7 +25,9 @@ const DEFAULT_BEAT_MS = 60000 / 94 / 4;
 
 type Mode = 'title' | 'play' | 'dying' | 'rewind' | 'clear';
 
-const KEYS: Record<string, Dir | 'dash'> = {
+const KEYS: Record<string, Hold | 'dash'> = {
+  KeyZ: 'wait',
+  Period: 'wait',
   ArrowUp: 1,
   KeyW: 1,
   ArrowRight: 2,
@@ -125,7 +127,7 @@ class App {
 
   private onKeyUp(e: KeyboardEvent): void {
     const key = KEYS[e.code];
-    if (typeof key === 'number') this.input.up(key);
+    if (key !== undefined && key !== 'dash') this.input.up(key);
   }
 
   // ----- flow -----

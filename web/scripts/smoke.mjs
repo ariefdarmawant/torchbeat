@@ -150,7 +150,12 @@ function drive(page, log) {
     const send = (code, type) => window.dispatchEvent(new KeyboardEvent(type, { code }));
     const tap = (c) => {
       const a = Number(c);
-      if (a === 0) return;
+      if (a === 0) {
+        // The wait key: a real '0' in the log (and it starts a run like any key).
+        send('KeyZ', 'keydown');
+        send('KeyZ', 'keyup');
+        return;
+      }
       const k = KEY[((a - 1) & 3) + 1];
       send(k, 'keydown');
       send(k, 'keyup');
@@ -202,8 +207,8 @@ async function qa(page, url) {
     leap: ['262222611115', 's.beat >= 7'],
     waltz: ['1444444444112222222011144444444', 's.beat >= 4'],
     gallery: ['11500000100000', 's.mons.some((m) => m.aim)'],
-    // The run starts on the first action, so the proof's two opening waits become bumps into the south wall.
-    gate: ['3354404502225', 's.mons.some((m) => m.k === 3 && m.wind > 0)'],
+    // The exact proof, opening waits included: Z starts the run with a logged wait.
+    gate: ['0054404502225', 's.mons.some((m) => m.k === 3 && m.wind > 0)'],
     bridge: ['22622226333448440483332622226', 's.projs.some((p) => p.fire) && s.beat >= 10'],
   };
   for (const [slug, [proof, when]] of Object.entries(rooms)) {
@@ -214,7 +219,7 @@ async function qa(page, url) {
     await driving;
     await page.waitForSelector('body[data-state="clear"]', { timeout: 5000 }).catch(() => {});
     const got = await page.evaluate(() => [document.body.dataset.state, document.querySelector('#clear').dataset.log]);
-    check(got[0] === 'clear' && got[1] === proof, `qa: ${slug} cleared with its proof (state=${got[0]}, log=${got[1]})`);
+    check(got[0] === 'clear' && got[1] === proof, `qa: ${slug} cleared, recorded log equals the proof char for char (state=${got[0]}, log=${got[1]})`);
   }
   await sleep(1300);
   await page.screenshot({ path: OUT + 'qa-clear-bridge.png' });

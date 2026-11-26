@@ -3,6 +3,8 @@
 // - the latest press is buffered for the next beat, so a tap is never lost;
 // - a held direction repeats every beat; the newest held direction wins and
 //   releasing it falls back to the one held before;
+// - the wait key (Z or .) is a real action 0: it starts a run, logs '0', and
+//   held it repeats like a direction (a direction pressed over it wins);
 // - dash (Shift/Space) is a press only and never repeats;
 // - late grace: a press up to GRACE_MS after a beat that waited replaces that
 //   wait (the caller undoes the beat and re-steps).
@@ -14,6 +16,9 @@ export const E: Dir = 2;
 export const S: Dir = 3;
 export const W: Dir = 4;
 
+/** Keys that can be held: the four directions and wait. */
+export type Hold = Dir | 'wait';
+
 export type Source = 'press' | 'held' | 'none';
 export interface Taken {
   action: number;
@@ -23,9 +28,9 @@ export interface Taken {
 export const GRACE_MS = 50;
 
 export class InputBuffer {
-  /** Held directions, oldest first. */
-  private held: Dir[] = [];
-  private pressDir: Dir | 0 = 0;
+  /** Held directions and wait, oldest first. */
+  private held: Hold[] = [];
+  private pressKey: Hold | null = null;
   private dashPending = false;
   private lastTakeT = -Infinity;
   private lastWasWait = false;
@@ -37,13 +42,13 @@ export class InputBuffer {
    * A key went down at time t. Returns the action to re-play on the last beat
    * when late grace applies, else null (the press is buffered for the next beat).
    */
-  down(key: Dir | 'dash', t: number): Taken | null {
+  down(key: Hold | 'dash', t: number): Taken | null {
     if (key === 'dash') {
       this.dashPending = true;
     } else {
       if (this.held.includes(key)) return null; // auto-repeat or a missed keyup
       this.held.push(key);
-      this.pressDir = key;
+      this.pressKey = key;
     }
     if (this.lastWasWait && t >= this.lastTakeT && t - this.lastTakeT <= this.graceMs) {
       const taken = this.consume(this.lastFacing);
@@ -53,8 +58,8 @@ export class InputBuffer {
     return null;
   }
 
-  up(dir: Dir): void {
-    const i = this.held.indexOf(dir);
+  up(key: Hold): void {
+    const i = this.held.indexOf(key);
     if (i >= 0) this.held.splice(i, 1);
   }
 
@@ -63,18 +68,13 @@ export class InputBuffer {
     this.lastTakeT = t;
     this.lastFacing = facing;
     const taken = this.consume(facing);
-    this.lastWasWait = taken.source === 'none';
+    this.lastWasWait = taken.action === 0;
     return taken;
-  }
-
-  /** Newest held direction, or 0. */
-  get heldDir(): Dir | 0 {
-    return this.held[this.held.length - 1] ?? 0;
   }
 
   /** Drops buffered presses (on restart); held keys keep working. */
   clearPresses(): void {
-    this.pressDir = 0;
+    this.pressKey = null;
     this.dashPending = false;
     this.lastWasWait = false;
   }
@@ -86,17 +86,20 @@ export class InputBuffer {
   }
 
   private consume(facing: Dir): Taken {
-    const dir = this.pressDir || this.heldDir;
+    const key = this.pressKey ?? this.held[this.held.length - 1] ?? null;
     if (this.dashPending) {
       this.dashPending = false;
-      this.pressDir = 0;
-      return { action: (dir || facing) + 4, source: 'press' };
+      this.pressKey = null;
+      // Dash toward the pressed or newest held direction (never "wait"), else the facing.
+      const dir = typeof key === 'number' ? key : ([...this.held].reverse().find((k): k is Dir => k !== 'wait') ?? facing);
+      return { action: dir + 4, source: 'press' };
     }
-    if (this.pressDir) {
-      this.pressDir = 0;
-      return { action: dir, source: 'press' };
+    const action = (k: Hold) => (k === 'wait' ? 0 : k);
+    if (this.pressKey !== null) {
+      this.pressKey = null;
+      return { action: action(key!), source: 'press' };
     }
-    if (dir) return { action: dir, source: 'held' };
+    if (key !== null) return { action: action(key), source: 'held' };
     return { action: 0, source: 'none' };
   }
 }

@@ -98,7 +98,8 @@ export class Run {
       return null;
     }
     if (this.state === 'armed') {
-      if (taken.action === 0) {
+      // Only a key starts the run; the wait key counts (it logs '0').
+      if (taken.source === 'none') {
         this.lastKind = 'armed';
         return null;
       }
@@ -110,13 +111,13 @@ export class Run {
 
   /** Late grace: a key just after a beat that waited (or passed while armed) re-plays that beat. */
   late(taken: Taken): BeatResult | null {
-    if (taken.action === 0) return null;
     if (this.lastKind === 'armed' && this.state === 'armed') {
       this.state = 'playing';
       this.lastKind = 'other';
       return this.apply(taken, true);
     }
-    if (this.lastKind !== 'wait' || !this.game.undo()) return null;
+    // Replacing a wait with a wait changes nothing.
+    if (taken.action === 0 || this.lastKind !== 'wait' || !this.game.undo()) return null;
     this.lastKind = 'other';
     this.history.pop();
     this.state = 'playing';

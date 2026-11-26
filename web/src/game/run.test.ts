@@ -62,6 +62,35 @@ describe('Run', () => {
     run.free();
   });
 
+  it('an explicit wait starts the run and logs 0', async () => {
+    const run = new Run(await loadNodeSim(), cellar, 0);
+    expect(run.beat(none)).toBeNull();
+    const r = run.beat(press(0))!;
+    expect(r.snap.beat).toBe(1);
+    expect(run.state).toBe('playing');
+    run.beat(held(0));
+    expect(run.log.text).toBe('00');
+    run.free();
+  });
+
+  it('an explicit wait arriving late on an armed beat starts the run on that beat', async () => {
+    const run = new Run(await loadNodeSim(), cellar, 0);
+    run.beat(none);
+    expect(run.late(press(0))?.late).toBe(true);
+    expect(run.log.text).toBe('0');
+    run.free();
+  });
+
+  it('plays the Brutes Gate proof with its opening waits character for character', async () => {
+    const gate = ROOMS.find((r) => r.slug === 'gate')!;
+    expect(gate.proof.startsWith('00')).toBe(true);
+    const run = new Run(await loadNodeSim(), gate, 0);
+    for (const c of gate.proof) run.beat(press(Number(c)));
+    expect(run.state).toBe('won');
+    expect(run.log.text).toBe(gate.proof);
+    run.free();
+  });
+
   it('plays the Cellar proof to a win and the log ends on the winning beat', async () => {
     const run = new Run(await loadNodeSim(), cellar, 0);
     let last: BeatResult | null = null;
