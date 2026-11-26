@@ -112,7 +112,7 @@ func check(author address, roomID, name, objective, grid, props string, cellX, c
 	}
 	return &RoomStatic{
 		Map:       m,
-		Grid:      grid,
+		Grid:      normGrid(grid),
 		Props:     props,
 		Objective: objective,
 		Par:       r.Beats,
@@ -120,6 +120,15 @@ func check(author address, roomID, name, objective, grid, props string, cellX, c
 		Chest:     chestRelic,
 		Canon:     h,
 	}, ""
+}
+
+// normGrid normalizes a grid as sim.Parse does: CRLF becomes LF, then one
+// leading and one trailing newline are dropped. Parse rejects any other CR, so
+// a stored grid never holds one.
+func normGrid(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.TrimPrefix(s, "\n")
+	return strings.TrimSuffix(s, "\n")
 }
 
 // namespace returns <ns> from "gno.land/r/<ns>/<rest>", or "" for any other

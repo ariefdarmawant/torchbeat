@@ -24,13 +24,17 @@ const (
 	cellar  = "gno.land/r/alice/cellar"
 )
 
-// reset empties the world and makes admin the hub owner. The test harness runs
+// reset empties the world and all play state and makes admin the hub owner. The test harness runs
 // init with an empty deployer address, so tests set the owner themselves.
 func reset() {
 	rooms = avl.NewTree()
 	world = avl.NewTree()
 	canons = avl.NewTree()
 	owner = ownable.NewWithAddress(admin)
+	commits = avl.NewTree()
+	players = avl.NewTree()
+	progress = avl.NewTree()
+	boards = avl.NewTree()
 }
 
 // room returns a 15x7 EXIT room: hero at (sx, 1), exit at (13, 1), a spike at
