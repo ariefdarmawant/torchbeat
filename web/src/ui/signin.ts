@@ -2,6 +2,7 @@
 // the wallet and says which step the panel shows.
 
 import { shortAddr } from '../chain/hub';
+import type { SignOutResult } from '../chain/session';
 
 export type SigninStep = 'install' | 'connect' | 'network' | 'checking' | 'fund' | 'session' | 'done';
 
@@ -19,6 +20,20 @@ export interface WalletFacts {
 
 export const SESSION_LINE = 'One signature creates a 7-day play key that can only send runs to Torchbeat and spend at most 50 test GNOT.';
 export const FALLBACK_LINE = 'Each save asks Adena.';
+export const SIGNOUT_LINE =
+  'Sign out asks Adena to revoke the play key. If you decline, it is forgotten here but stays valid on chain until it expires, up to 7 days.';
+
+/** The notice after sign-out, by what happened to the play key. */
+export function signOutNotice(r: SignOutResult): { text: string; tone: 'info' | 'bad' } {
+  if (r === 'revoked') return { text: 'Signed out. The play key is revoked on chain.', tone: 'info' };
+  if (r === 'forgotten') {
+    return {
+      text: 'Signed out. The play key is forgotten in this browser, but it was not revoked: it stays valid on chain until it expires, up to 7 days.',
+      tone: 'bad',
+    };
+  }
+  return { text: 'Signed out.', tone: 'info' };
+}
 export const ADENA_URL = 'https://adena.app';
 export const FAUCET_URL = 'https://faucet.gno.land';
 
@@ -132,6 +147,7 @@ export function renderSignin(root: HTMLElement, v: SigninView): void {
       else if (c.loading) step.append(h('p', { className: 'quiet', textContent: 'Loading your record...' }));
       else if (c.count > 0) step.append(act('claim', `Claim your ${c.count} ${c.count === 1 ? 'clear' : 'clears'}`, true, busy));
       if (c.skipped.length) step.append(h('h3', { className: 'skipped-head', textContent: 'Skipped' }), h('ul', { className: 'skipped' }, ...c.skipped.map((s) => h('li', { textContent: s }))));
+      if (v.mode === 'session') step.append(h('p', { className: 'quiet', textContent: SIGNOUT_LINE }));
       step.append(h('div', { className: 'row end' }, act('signout', 'Sign out', false, busy)));
       break;
     }

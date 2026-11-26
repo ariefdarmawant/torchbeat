@@ -3,8 +3,9 @@ import { MsgCall, PUB_KEY_SECP256K1_TYPE_URL } from '@gnolang/gno-js-client';
 import { PubKeySecp256k1, ResponseDeliverTx, Tx, Wallet, type Provider } from '@gnolang/tm2-js-client';
 import { WalletError, type AdenaApi } from './adena';
 import { chainConfig, requireHub } from './config';
-import { Rpc, base64ToBytes, bytesToBase64 } from './rpc';
+import { NetError, Rpc, base64ToBytes, bytesToBase64 } from './rpc';
 import {
+  AdminSessionError,
   KeyHubSigner,
   SESSION_SPEND_LIMIT,
   SESSION_TTL_S,
@@ -20,6 +21,8 @@ import {
 
 const cfg = chainConfig({ network: 'onyx', hub: 'gno.land/r/tbdev/torchbeat/v1' });
 const MASTER = 'g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5';
+/** The hub admin the fake node reports unless a test says otherwise. */
+const ADMIN = 'g1u7y667z64x2h7vc6fmpcprgey4ck233jaww9zq';
 const nowS = () => Math.floor(Date.now() / 1000);
 
 function memStorage() {
@@ -43,7 +46,7 @@ interface Session {
 }
 
 /** A node stub: answers session lookups from `sessions`, simulates at `gasUsed`, records broadcasts. */
-function fakeNode(opts: { sessions?: Session[]; gasUsed?: bigint; txHeight?: number } = {}) {
+function fakeNode(opts: { sessions?: Session[]; gasUsed?: bigint; txHeight?: number; admin?: string } = {}) {
   const broadcasts: string[] = [];
   const calls: string[] = [];
   const ok = (id: number, result: unknown) => new Response(JSON.stringify({ jsonrpc: '2.0', id, result }));
@@ -78,6 +81,7 @@ function fakeNode(opts: { sessions?: Session[]; gasUsed?: bigint; txHeight?: num
         return abci(b.id, null, null, '', bytesToBase64(ResponseDeliverTx.encode(res).finish()));
       }
       if (path === 'auth/gasprice') return abci(b.id, JSON.stringify({ gas: '1000', price: '1ugnot' }));
+      if (path === 'vm/qeval' && atob(b.params.data) === `${cfg.hubPath}.Admin()`) return abci(b.id, `("${opts.admin ?? ADMIN}" string)`);
       throw new Error(`unexpected query ${path}`);
     }
     if (b.method === 'broadcast_tx_sync') {
@@ -261,6 +265,30 @@ describe('createSessionWithAdena', () => {
     expect(store.get(MASTER)).toMatchObject({ status: 'active', address: created });
   });
 
+  it('refuses to make a play key for the hub admin, before any key is made or Adena is asked', async () => {
+    const { adena, requests } = fakeAdena({ code: 0, status: 'success', type: 'TRANSACTION_SUCCESS', message: '', data: { hash: 'ab'.repeat(32) } });
+    const mem = memStorage();
+    const store = new SessionStore(mem, cfg.chainId);
+    const err = await createSessionWithAdena(adena, fakeNode({ admin: MASTER }).rpc, cfg, MASTER, store).catch((e) => e);
+    expect(err).toBeInstanceOf(AdminSessionError);
+    expect(err.message).toMatch(/hub admin/);
+    expect(err.message).toMatch(/Approve each save/);
+    expect(requests).toHaveLength(0);
+    expect(mem.size()).toBe(0);
+  });
+
+  it('refuses when it cannot read the hub admin (fails closed)', async () => {
+    const { adena, requests } = fakeAdena({ code: 0, status: 'success', type: 'TRANSACTION_SUCCESS', message: '', data: { hash: 'ab'.repeat(32) } });
+    const { rpc } = fakeNode();
+    rpc.qevalString = async () => {
+      throw new NetError('abci_query: timeout');
+    };
+    const store = new SessionStore(memStorage(), cfg.chainId);
+    await expect(createSessionWithAdena(adena, rpc, cfg, MASTER, store)).rejects.toBeInstanceOf(NetError);
+    expect(requests).toHaveLength(0);
+    expect(store.get(MASTER)).toBeNull();
+  });
+
   it.each([
     [4000, 'TRANSACTION_REJECTED', 'cancelled'],
     [2000, 'WALLET_LOCKED', 'locked'],
@@ -277,13 +305,56 @@ describe('createSessionWithAdena', () => {
 });
 
 describe('signOut', () => {
-  it('forgets the session key and stops the queue signing with it', async () => {
+  const OK = { code: 0, status: 'success', type: 'TRANSACTION_SUCCESS', message: '', data: { hash: 'ab'.repeat(32) } };
+  function adenaReplying(reply: Record<string, unknown>) {
+    const requests: Parameters<AdenaApi['DoContract']>[0][] = [];
+    const adena = { DoContract: async (p: Parameters<AdenaApi['DoContract']>[0]) => (requests.push(p), reply) } as unknown as AdenaApi;
+    return { adena, requests };
+  }
+  async function stored() {
     const store = new SessionStore(memStorage(), cfg.chainId);
-    store.put({ master: MASTER, address: 'g1s', privateKey: 'ab', expiresAt: nowS() + 99, status: 'pending' });
+    const key = await newSessionKey();
+    const hex = Array.from(key.privateKey, (x) => x.toString(16).padStart(2, '0')).join('');
+    store.put({ master: MASTER, address: key.address, privateKey: hex, expiresAt: nowS() + 99, status: 'active' });
+    return { store, key };
+  }
+  const opts = { pollMs: 1, timeoutMs: 1000 };
+
+  it('stops the queue, revokes the play key on chain through one Adena approval, and forgets it', async () => {
+    const { store, key } = await stored();
+    const { adena, requests } = adenaReplying(OK);
     const signers: unknown[] = [];
-    signOut(store, MASTER, { setSigner: (s) => void signers.push(s) });
-    expect(store.get(MASTER)).toBeNull();
+    const out = await signOut(adena, fakeNode().rpc, store, MASTER, { setSigner: (s) => void signers.push(s) }, opts);
+    expect(out).toBe('revoked');
     expect(signers).toEqual([null]);
+    expect(store.get(MASTER)).toBeNull();
+    expect(requests).toHaveLength(1);
+    const [msg] = requests[0]!.messages;
+    expect(msg!.type).toBe('/auth.m_revoke_session');
+    const v = msg!.value as { creator: string; session_key: { type_url: string; value: string } };
+    expect(v.creator).toBe(MASTER);
+    expect(v.session_key.type_url).toBe('/tm.PubKeySecp256k1');
+    expect(PubKeySecp256k1.decode(base64ToBytes(v.session_key.value)).key).toEqual(key.publicKey);
+  });
+
+  it('forgets the key even when the revoke is declined, and says it may stay valid', async () => {
+    const { store } = await stored();
+    const { adena } = adenaReplying({ code: 4000, status: 'failure', type: 'TRANSACTION_REJECTED', message: 'rejected', data: {} });
+    expect(await signOut(adena, fakeNode().rpc, store, MASTER, null, opts)).toBe('forgotten');
+    expect(store.get(MASTER)).toBeNull();
+  });
+
+  it('forgets the key without Adena', async () => {
+    const { store } = await stored();
+    expect(await signOut(null, fakeNode().rpc, store, MASTER, null, opts)).toBe('forgotten');
+    expect(store.get(MASTER)).toBeNull();
+  });
+
+  it('asks nothing when no play key is stored', async () => {
+    const store = new SessionStore(memStorage(), cfg.chainId);
+    const { adena, requests } = adenaReplying(OK);
+    expect(await signOut(adena, fakeNode().rpc, store, MASTER, null, opts)).toBe('none');
+    expect(requests).toHaveLength(0);
   });
 });
 

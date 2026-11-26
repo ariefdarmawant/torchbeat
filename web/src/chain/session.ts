@@ -9,6 +9,9 @@
 // signed over the normal sign doc with the SESSION account's own number and
 // sequence, with signature.session_addr naming the session (outside the signed
 // bytes). The realm sees the player as the caller.
+//
+// The allow path covers every hub function, the admin's SetHidden and
+// TransferAdmin included, so no session is ever made for the hub admin.
 
 import './polyfills';
 import { MsgCall, MsgCreateSession, decodeTxMessages, secp256k1PubKeyToAny } from '@gnolang/gno-js-client';
@@ -269,7 +272,8 @@ export function createSessionMessage(master: string, publicKey: Uint8Array, t: S
 /**
  * The session's private key lives in localStorage, keyed by network and
  * player. It is a scoped key: it can only call the hub, only spend up to the
- * session's limit, and dies after 7 days (or on revoke). Never log it.
+ * session's limit, and dies after 7 days or when sign-out revokes it. Never
+ * log it.
  */
 export interface StoredSession {
   master: string;
@@ -325,8 +329,29 @@ async function awaitSession(rpc: Rpc, master: string, address: string, timeoutMs
   }
 }
 
+/** Shown when the hub admin asks for a play key. */
+export const ADMIN_SESSION_MESSAGE =
+  'This account is the Torchbeat hub admin. A play key kept in this browser could hide rooms or hand on the admin role, ' +
+  'so Torchbeat does not make one for it. Approve each save instead, play as a guest, or use another account. ' +
+  'Admin actions stay on gnokey.';
+
+/** The hub admin asked for a play key. */
+export class AdminSessionError extends Error {
+  override name = 'AdminSessionError';
+  constructor() {
+    super(ADMIN_SESSION_MESSAGE);
+  }
+}
+
+/** The hub admin's address (the hub's Admin()). */
+export function hubAdmin(rpc: Pick<Rpc, 'qevalString'>, cfg: ChainConfig): Promise<string> {
+  return rpc.qevalString(requireHub(cfg), 'Admin()');
+}
+
 /**
  * Creates a session through one Adena approval and stores its key.
+ * Refused for the hub admin (AdminSessionError), and when the admin cannot be
+ * read, before any key is made.
  * The key is stored (pending) before the request, so an approval that lands
  * after a reload is not lost.
  */
@@ -338,6 +363,7 @@ export async function createSessionWithAdena(
   store: SessionStore,
   opts: { pollMs?: number; timeoutMs?: number } = {},
 ): Promise<KeyHubSigner> {
+  if ((await hubAdmin(rpc, cfg)) === master) throw new AdminSessionError();
   const key = await newSessionKey();
   const terms = sessionTerms(cfg);
   const rec: StoredSession = { master, address: key.address, privateKey: hexOf(key.privateKey), expiresAt: terms.expiresAt, status: 'pending' };
@@ -390,11 +416,46 @@ export async function sessionSigner(rpc: Rpc, cfg: ChainConfig, master: string, 
   return new KeyHubSigner({ rpc, cfg, master, privateKey: bytesOfHex(rec.privateKey), session: true });
 }
 
+/** MsgRevokeSession as Adena's DoContract takes it (session_key as in createSessionMessage). */
+export function revokeSessionMessage(master: string, publicKey: Uint8Array) {
+  const key = secp256k1PubKeyToAny(publicKey);
+  return {
+    type: '/auth.m_revoke_session',
+    value: { creator: master, session_key: { type_url: key.type_url, value: bytesToBase64(key.value) } },
+  };
+}
+
 /**
- * Sign-out: forgets the player's session key (active or pending) and stops the
- * queue signing with it. The session itself lapses on chain at its expiry.
+ * What sign-out did with the play key: revoked on chain; only forgotten here
+ * (still valid on chain until it expires, up to 7 days); or there was none.
  */
-export function signOut(store: SessionStore, master: string, queue?: { setSigner(s: null): void } | null): void {
-  store.remove(master);
+export type SignOutResult = 'revoked' | 'forgotten' | 'none';
+
+/**
+ * Sign-out: stops the queue signing with the play key, asks Adena to revoke it
+ * on chain (/auth.m_revoke_session, signed by the player: one approval), and
+ * forgets it in this browser whatever Adena answers.
+ */
+export async function signOut(
+  adena: AdenaApi | null,
+  rpc: Rpc,
+  store: SessionStore,
+  master: string,
+  queue?: { setSigner(s: null): void } | null,
+  opts: { pollMs?: number; timeoutMs?: number } = {},
+): Promise<SignOutResult> {
   queue?.setSigner(null);
+  const rec = store.get(master);
+  if (!rec) return 'none';
+  try {
+    if (!adena) return 'forgotten';
+    const w = await Wallet.fromPrivateKey(bytesOfHex(rec.privateKey));
+    const hash = await adenaContract(adena, [revokeSessionMessage(master, await w.getSigner().getPublicKey())], 'torchbeat sign-out');
+    const out = await rpc.waitTx(hash, { timeoutMs: opts.timeoutMs ?? 60_000, pollMs: opts.pollMs ?? 1000 });
+    return out.error ? 'forgotten' : 'revoked';
+  } catch {
+    return 'forgotten'; // declined, wallet trouble or a failed tx: the key may still be live on chain
+  } finally {
+    store.remove(master);
+  }
 }

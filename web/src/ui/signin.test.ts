@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SESSION_LINE, signinStep } from './signin';
+import { SESSION_LINE, SIGNOUT_LINE, signOutNotice, signinStep } from './signin';
 import { SESSION_SPEND_LIMIT, SESSION_TTL_S } from '../chain/session';
 
 describe('sign-in steps', () => {
@@ -21,5 +21,17 @@ describe('sign-in steps', () => {
     // The line must stay true to the terms session.ts actually signs.
     expect(SESSION_TTL_S).toBe(7 * 24 * 60 * 60);
     expect(SESSION_SPEND_LIMIT).toBe('50000000ugnot');
+  });
+
+  it('says what sign-out does to the play key, and that a key not revoked lives until it expires', () => {
+    expect(SIGNOUT_LINE).toBe(
+      'Sign out asks Adena to revoke the play key. If you decline, it is forgotten here but stays valid on chain until it expires, up to 7 days.',
+    );
+    expect(signOutNotice('revoked')).toEqual({ text: 'Signed out. The play key is revoked on chain.', tone: 'info' });
+    expect(signOutNotice('forgotten')).toEqual({
+      text: 'Signed out. The play key is forgotten in this browser, but it was not revoked: it stays valid on chain until it expires, up to 7 days.',
+      tone: 'bad',
+    });
+    expect(signOutNotice('none')).toEqual({ text: 'Signed out.', tone: 'info' });
   });
 });

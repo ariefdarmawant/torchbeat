@@ -37,7 +37,7 @@ import type { Atlas } from '../render/atlas';
 import type { Forge } from '../forge/editor';
 import { WorldScreen, type PickCell, type RoomDetails, type WorldModel } from './world';
 import { Notices, Tray, reasonText } from './toasts';
-import { renderSignin, signinStep, type SigninAction, type SigninView } from './signin';
+import { renderSignin, signOutNotice, signinStep, type SigninAction, type SigninView } from './signin';
 import { dareUrl, parseDare, type Dare } from './dare';
 import { SaveDesk, type SaveOutcome } from './saves';
 
@@ -909,6 +909,7 @@ export class Shell {
       session: 'Approve the play key in Adena...',
       recheck: 'Checking the balance...',
       dev: 'Signing in with the dev key...',
+      signout: this.account?.mode === 'session' ? 'Approve the play key revoke in Adena...' : 'Signing out...',
     };
     this.si = { ...this.si, busy: busy[act] ?? null, error: null };
     this.renderSigninPanel();
@@ -936,14 +937,16 @@ export class Shell {
         case 'claim':
           this.claimAll();
           break;
-        case 'signout':
-          this.account?.signOut();
+        case 'signout': {
+          const out = this.account ? await this.account.signOut() : 'none';
           this.useAccount(null);
           this.si.walletChain = null;
           this.si.balance = null;
           this.tray.render([], null);
-          this.notices.show('Signed out. The play key is forgotten in this browser.', 'info');
+          const n = signOutNotice(out);
+          this.notices.show(n.text, n.tone, n.tone === 'bad' ? 9000 : 4200);
           break;
+        }
       }
       this.needsSignin = false;
     } catch (e) {

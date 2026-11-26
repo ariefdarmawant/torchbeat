@@ -6,7 +6,7 @@ import { AdenaHubSigner, adenaConnect, ensureNetwork, getAdena, type AdenaApi } 
 import type { ChainConfig } from './config';
 import { QUEUE_EVENTS, SubmitQueue, hubChain, queueKey, type Clear, type HubSigner, type QueueItem, type SignMode } from './queue';
 import { Rpc } from './rpc';
-import { SessionStore, createSessionWithAdena, sessionSigner, signOut as forgetSession } from './session';
+import { SessionStore, createSessionWithAdena, sessionSigner, signOut as endSession, type SignOutResult } from './session';
 
 export { QUEUE_EVENTS };
 export type { QueueItem, SignMode };
@@ -161,15 +161,19 @@ export class Account {
     return this.queue?.mode ? this.queue.run().catch((e: unknown) => console.warn('torchbeat: queue stopped', e)) : Promise.resolve();
   }
 
-  /** Forgets the play key and this browser's memory of the account. Queued saves stay for the next sign-in. */
-  signOut(): void {
-    forgetSession(this.sessions, this.master, this.queue);
+  /**
+   * Forgets this browser's memory of the account, then revokes the play key on
+   * chain (one Adena approval) and forgets it. Queued saves stay for the next
+   * sign-in.
+   */
+  async signOut(): Promise<SignOutResult> {
     this.signer = null;
     try {
       this.d.storage.removeItem(rememberKey(this.d.cfg));
     } catch {
       // nothing remembered
     }
+    return endSession(this.adena(), this.d.rpc, this.sessions, this.master, this.queue);
   }
 }
 
