@@ -1,6 +1,9 @@
 // The six launch rooms, embedded so the game starts instantly and works
 // offline. Copied from gno/r/tbdev/torchbeat/rooms/*/room.gno (rooms.test.ts
-// checks they still match). Task 14 swaps in live data from the chain.
+// checks they still match). Task 14 swaps in live data from the chain. Their
+// IDs sit under the configured hub's namespace (chainConfig().roomPrefix).
+
+import { chainConfig } from '../chain/config';
 
 export type Objective = 'EXIT' | 'SLAY';
 
@@ -24,14 +27,13 @@ export interface Room {
   y: number;
 }
 
-type RoomSource = Omit<Room, 'par' | 'objective'> & { objective: Objective };
+type RoomSource = Omit<Room, 'id' | 'par' | 'objective'> & { objective: Objective };
 
 const SOURCES: RoomSource[] = [
   {
     slug: 'cellar',
     x: 1,
     y: 0,
-    id: 'gno.land/r/tbdev/torchbeat/rooms/cellar',
     name: 'Cellar Door',
     objective: 'EXIT',
     grid: [
@@ -51,7 +53,6 @@ const SOURCES: RoomSource[] = [
     slug: 'leap',
     x: 1,
     y: 1,
-    id: 'gno.land/r/tbdev/torchbeat/rooms/leap',
     name: 'The Leap',
     objective: 'EXIT',
     grid: [
@@ -74,7 +75,6 @@ const SOURCES: RoomSource[] = [
     slug: 'waltz',
     x: 0,
     y: 1,
-    id: 'gno.land/r/tbdev/torchbeat/rooms/waltz',
     name: 'Spike Waltz',
     objective: 'EXIT',
     grid: [
@@ -96,7 +96,6 @@ const SOURCES: RoomSource[] = [
     slug: 'gallery',
     x: -1,
     y: 1,
-    id: 'gno.land/r/tbdev/torchbeat/rooms/gallery',
     name: 'Archers Gallery',
     objective: 'SLAY',
     grid: [
@@ -116,7 +115,6 @@ const SOURCES: RoomSource[] = [
     slug: 'gate',
     x: -1,
     y: 0,
-    id: 'gno.land/r/tbdev/torchbeat/rooms/gate',
     name: 'Brutes Gate',
     objective: 'EXIT',
     grid: [
@@ -137,7 +135,6 @@ const SOURCES: RoomSource[] = [
     slug: 'bridge',
     x: 0,
     y: -1,
-    id: 'gno.land/r/tbdev/torchbeat/rooms/bridge',
     name: 'The Crumbling Bridge',
     objective: 'EXIT',
     grid: [
@@ -158,7 +155,12 @@ const SOURCES: RoomSource[] = [
   },
 ];
 
-export const ROOMS: readonly Room[] = SOURCES.map((r) => ({ ...r, par: r.proof.length }));
+/** The launch rooms with their IDs under roomPrefix (gno.land/r/<ns>/torchbeat/rooms/). */
+export function launchRooms(roomPrefix: string): Room[] {
+  return SOURCES.map((r) => ({ ...r, id: roomPrefix + r.slug, par: r.proof.length }));
+}
+
+export const ROOMS: readonly Room[] = launchRooms(chainConfig().roomPrefix);
 
 export function roomSize(room: Room): { w: number; h: number } {
   const rows = room.grid.split('\n');

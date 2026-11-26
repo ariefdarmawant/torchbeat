@@ -1,0 +1,207 @@
+#!/usr/bin/env bash
+# Checks tools/deploy.sh.
+#
+#   tools/deploy.test.sh           dry runs only: argument checks, the rewritten
+#                                  build tree (namespaces, play URL, gnomod
+#                                  modules, no test files, gno lint) and the
+#                                  printed commands. Sends nothing.
+#   tools/deploy.test.sh --gnodev  also deploys for real to a throwaway gnodev
+#                                  node under the deployer's address namespace,
+#                                  with the tavern in a second key's namespace,
+#                                  checks the result, then runs again to check
+#                                  that a second run sends nothing.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=tools/lib/devnode.sh
+. "$ROOT/tools/lib/devnode.sh"
+
+LIVE=0
+[ "${1:-}" = --gnodev ] && LIVE=1
+
+DEPLOY="$ROOT/tools/deploy.sh"
+NS=$DEVTEST_ADDR
+TNS=g1u7y667z64x2h7vc6fmpcprgey4ck233jaww9zq
+PLAY=https://play.example.test/torchbeat
+ROOM_ORDER="cellar leap waltz gallery gate bridge"
+pkg_order() { # the deploy order, as paths under gno.land/
+  PKG_ORDER="p/$NS/torchbeat/sim p/$NS/torchbeat/commit r/$NS/torchbeat/v1"
+  for r in $ROOM_ORDER; do PKG_ORDER="$PKG_ORDER r/$NS/torchbeat/rooms/$r"; done
+  PKG_ORDER="$PKG_ORDER r/$TNS/tavern"
+}
+pkg_order
+
+command -v gno >/dev/null || fail "gno not found (GNOROOT=$GNOROOT)"
+[ -x "$DEPLOY" ] || fail "tools/deploy.sh missing or not executable"
+
+tree_sum() { (cd "$ROOT/gno" && find . -type f | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256); }
+
+# A gnokey that must never run: dry runs may not touch the chain or the keybase.
+mkdir -p "$TMP/bin"
+TRAP_MARK="$TMP/gnokey-ran"
+cat >"$TMP/bin/gnokey-forbidden" <<EOF
+#!/usr/bin/env bash
+echo "\$*" >>"$TRAP_MARK"
+exit 1
+EOF
+chmod +x "$TMP/bin/gnokey-forbidden"
+
+# --- 1. argument checks ----------------------------------------------------------
+expect_refused() { # expect_refused LABEL REGEX ARG...
+  local label="$1" re="$2" out; shift 2
+  if out="$(GNOKEY="$TMP/bin/gnokey-forbidden" "$DEPLOY" "$@" 2>&1)"; then echo "$out" >&2; fail "$label: accepted"; fi
+  grep -Eqi -- "$re" <<<"$out" || { echo "$out" >&2; fail "$label: refused, but not with /$re/"; }
+}
+expect_refused "no --ns" 'ns' --dry-run --play-url "$PLAY"
+expect_refused "bad --ns" 'ns' --dry-run --ns 'Bad-NS' --play-url "$PLAY"
+expect_refused "bad --tavern-ns" 'tavern-ns' --dry-run --ns "$NS" --tavern-ns 'a/b' --play-url "$PLAY"
+expect_refused "no --play-url" 'play-url' --dry-run --ns "$NS"
+expect_refused "script play url" 'play-url' --dry-run --ns "$NS" --play-url 'javascript:alert(1)'
+expect_refused "quote in play url" 'play-url' --dry-run --ns "$NS" --play-url 'https://a.test/")+evil'
+expect_refused "unknown flag" 'unknown' --dry-run --ns "$NS" --play-url "$PLAY" --frobnicate
+expect_refused "existing build dir" 'build-dir' --dry-run --ns "$NS" --play-url "$PLAY" --build-dir "$TMP"
+[ ! -e "$TRAP_MARK" ] || fail "gnokey ran during argument checks: $(cat "$TRAP_MARK")"
+ok "bad arguments refused before anything runs"
+
+# --- 2. dry run: the build tree ----------------------------------------------------
+BEFORE="$(tree_sum)"
+BUILD="$TMP/build"
+DRY="$(GNOKEY="$TMP/bin/gnokey-forbidden" "$DEPLOY" --dry-run --ns "$NS" --tavern-ns "$TNS" --tavern-key tav \
+  --key deployer --play-url "$PLAY/" --build-dir "$BUILD" 2>&1)" || { echo "$DRY" >&2; fail "dry run failed"; }
+[ ! -e "$TRAP_MARK" ] || fail "dry run ran gnokey: $(cat "$TRAP_MARK")"
+[ "$(tree_sum)" = "$BEFORE" ] || fail "dry run changed the source tree gno/"
+ok "dry run sent nothing and left gno/ untouched"
+
+LEFT="$(grep -rn 'tbdev\|tbother' "$BUILD" || true)"
+[ -z "$LEFT" ] || { echo "$LEFT" >&2; fail "placeholder namespaces left in the build"; }
+TESTS="$(find "$BUILD" -name '*_test.gno' -o -name '*_filetest.gno' -o -type d -name filetests)"
+[ -z "$TESTS" ] || { echo "$TESTS" >&2; fail "test files in the build"; }
+for p in $PKG_ORDER; do
+  [ -f "$BUILD/$p/gnomod.toml" ] || fail "missing package dir $p"
+  grep -qx "module = \"gno.land/$p\"" "$BUILD/$p/gnomod.toml" || { cat "$BUILD/$p/gnomod.toml" >&2; fail "$p: gnomod module line"; }
+done
+[ "$(find "$BUILD" -name gnomod.toml | wc -l | tr -d ' ')" = 10 ] || fail "want exactly 10 packages in the build"
+grep -q "playURL = \"$PLAY\"" "$BUILD/r/$NS/torchbeat/v1/render.gno" || fail "play URL not set (trailing slash trimmed) in render.gno"
+grep -q "hubPage  = \"/r/$NS/torchbeat/v1\"" "$BUILD/r/$TNS/tavern/tavern.gno" || fail "tavern does not point at the deployed hub"
+[ -f "$BUILD/p/$NS/torchbeat/commit/README.md" ] || fail "commit README left out"
+LINT="$(cd "$BUILD" && gno lint ./... 2>&1)" || { echo "$LINT" >&2; fail "gno lint on the build"; }
+ok "build: 10 packages under $NS and $TNS, no placeholders, no tests, gno lint clean"
+
+# Swapped placeholder names must not chain into each other, and stray files stay behind.
+SWAP="$TMP/build-swap"
+touch "$ROOT/gno/p/tbdev/torchbeat/sim/.DS_Store"
+SW_OUT="$(GNOKEY="$TMP/bin/gnokey-forbidden" "$DEPLOY" --dry-run --ns tbother --tavern-ns tbdev --play-url "$PLAY" --build-dir "$SWAP" 2>&1)" ||
+  { rm -f "$ROOT/gno/p/tbdev/torchbeat/sim/.DS_Store"; echo "$SW_OUT" >&2; fail "dry run with swapped namespaces failed"; }
+rm -f "$ROOT/gno/p/tbdev/torchbeat/sim/.DS_Store"
+grep -qx 'module = "gno.land/r/tbother/torchbeat/v1"' "$SWAP/r/tbother/torchbeat/v1/gnomod.toml" || fail "swap: hub module"
+grep -q '"gno.land/p/tbother/torchbeat/sim"' "$SWAP/r/tbother/torchbeat/v1/hub.gno" || fail "swap: hub imports sim from tbother"
+grep -q 'torchbeat "gno.land/r/tbother/torchbeat/v1"' "$SWAP/r/tbdev/tavern/tavern.gno" || fail "swap: tavern imports the tbother hub"
+[ ! -e "$SWAP/p/tbother/torchbeat/sim/.DS_Store" ] || fail "stray file copied into the build"
+ok "swapped namespaces map one to one; only .gno, gnomod.toml and README.md are copied"
+
+# --- 3. dry run: the printed commands ---------------------------------------------
+ADDS="$(grep 'maketx addpkg' <<<"$DRY" | sed -n 's/.*-pkgpath \([^ ]*\).*/\1/p' | tr '\n' ' ')"
+WANT=""; for p in $PKG_ORDER; do WANT="$WANT""gno.land/$p "; done
+[ "$ADDS" = "$WANT" ] || { echo "$DRY" >&2; fail "addpkg order: got '$ADDS' want '$WANT'"; }
+PUBS="$(grep 'maketx call' <<<"$DRY" | grep -- '-func Publish' | sed -n 's/.*-pkgpath \([^ ]*\).*/\1/p' | tr '\n' ' ')"
+WANT=""; for r in $ROOM_ORDER; do WANT="$WANT""gno.land/r/$NS/torchbeat/rooms/$r "; done
+[ "$PUBS" = "$WANT" ] || { echo "$DRY" >&2; fail "Publish order: got '$PUBS' want '$WANT'"; }
+[ "$(grep -c 'qpkgmeta_json' <<<"$DRY")" -ge 10 ] || { echo "$DRY" >&2; fail "no status poll printed per package"; }
+while IFS= read -r line; do
+  fee="$(sed -n 's/.*-gas-fee \([0-9]*\)ugnot.*/\1/p' <<<"$line")"
+  wanted="$(sed -n 's/.*-gas-wanted \([0-9]*\).*/\1/p' <<<"$line")"
+  [ -n "$fee" ] && [ -n "$wanted" ] && [ "$((fee * 1000))" = "$wanted" ] || fail "fee is not gas/1000: $line"
+  grep -q -- '-chainid onyx-1 ' <<<"$line" || fail "default chain id not onyx-1: $line"
+  grep -q -- '-remote https://rpc.onyx.testnets.gno.land:443 ' <<<"$line" || fail "default remote not Onyx: $line"
+  case "$line" in
+    *"-pkgpath gno.land/r/$TNS/tavern "*) grep -q ' tav$' <<<"$line" || fail "tavern not sent with --tavern-key: $line" ;;
+    *) grep -q ' deployer$' <<<"$line" || fail "not sent with --key: $line" ;;
+  esac
+done < <(grep 'maketx' <<<"$DRY")
+grep -qx "VITE_TB_HUB=gno.land/r/$NS/torchbeat/v1" <<<"$DRY" || { echo "$DRY" >&2; fail "web env VITE_TB_HUB not printed"; }
+grep -qx "VITE_TB_NETWORK=onyx" <<<"$DRY" || { echo "$DRY" >&2; fail "web env VITE_TB_NETWORK not printed"; }
+ok "dry run prints 10 addpkg, 6 Publish in order, fee = gas/1000, Onyx defaults, web env"
+
+if [ "$LIVE" = 0 ]; then
+  echo; echo "DEPLOY DRY-RUN CHECKS PASSED (run with --gnodev for the live deploy)"
+  exit 0
+fi
+
+# --- 4. live: deploy to a throwaway gnodev ----------------------------------------
+command -v gnodev >/dev/null || fail "gnodev not found"
+command -v gnokey >/dev/null || fail "gnokey not found"
+RPC_PORT="${E2E_RPC_PORT:-36658}"
+RPC="127.0.0.1:$RPC_PORT"
+devnode_free_port "$RPC_PORT"
+devnode_keys
+TNS="$P2_ADDR"
+pkg_order
+mkdir -p "$TMP/empty"
+# Preload the examples the packages import, as a real chain has them: gnodev's
+# on-demand loading reloads the node mid-deploy, which breaks account sequences.
+DEPS=gno.land/p/nt/avl/v0,gno.land/p/nt/markdown/sanitize/v0,gno.land/p/nt/ownable/v0,gno.land/r/sys/names,gno.land/r/sys/users
+devnode_start "$TMP/empty" "$RPC" -paths "$DEPS"
+ok "gnodev up on $RPC with only the imported examples loaded"
+
+# The throwaway password reaches gnokey through this wrapper, never through deploy.sh.
+TXLOG="$TMP/tx.log"
+cat >"$TMP/bin/gnokey-test" <<EOF
+#!/usr/bin/env bash
+if [ "\${1:-}" = maketx ]; then
+  sub="\$2"; shift 2
+  echo "@@TX maketx \$sub \$*" >>"$TXLOG"
+  printf '%s\n' "$PW" | gnokey maketx "\$sub" -insecure-password-stdin "\$@" 2>&1 | tee -a "$TXLOG"
+  exit "\${PIPESTATUS[1]}"
+fi
+exec gnokey "\$@"
+EOF
+chmod +x "$TMP/bin/gnokey-test"
+
+deploy_live() {
+  GNOKEY="$TMP/bin/gnokey-test" "$DEPLOY" --ns "$NS" --tavern-ns "$TNS" --key devtest --tavern-key p2 \
+    --home "$KH" --remote "$RPC" --chain-id dev --play-url "$PLAY" --poll 1 --wait 60 --build-dir "$1"
+}
+LIVE_OUT="$(deploy_live "$TMP/build-live" 2>&1)" || { echo "$LIVE_OUT" >&2; fail "live deploy failed"; }
+echo "$LIVE_OUT" >"$TMP/live.out"
+
+q() { gnokey query "vm/$1" -remote "$RPC" -data "$2" 2>&1; }
+HUB="gno.land/r/$NS/torchbeat/v1"
+for p in $PKG_ORDER; do
+  grep -q '"status":"live"' <<<"$(q qpkgmeta_json "gno.land/$p")" || fail "gno.land/$p not live"
+done
+W="$(q qeval "$HUB.World()")"
+[ "$(grep -o '\\"id\\"' <<<"$W" | wc -l | tr -d ' ')" = 6 ] || { echo "$W" >&2; fail "World() should list 6 rooms"; }
+CELLAR="gno.land/r/$NS/torchbeat/rooms/cellar"
+PROOF="$(sed -n 's/^proof: *//p' "$ROOT/tools/rooms/cellar.txt")"
+V="$(q qeval "$HUB.Verify(\"$CELLAR\", \"$PROOF\", 0, \"\")")"
+grep -qF '\"ok\":true' <<<"$V" || { echo "$V" >&2; fail "Verify of the cellar proof on the deployed hub"; }
+O="$(q qeval "$HUB.owner.Owner().String()")"
+grep -qF "$NS" <<<"$O" || { echo "$O" >&2; fail "hub admin is not the deployer"; }
+H="$(q qrender "$HUB:")"
+grep -qF "]($PLAY)" <<<"$H" || fail "hub home does not link the play URL"
+T="$(q qrender "gno.land/r/$TNS/tavern:")"
+grep -qF "(/r/$NS/torchbeat/v1)" <<<"$T" || { echo "$T" >&2; fail "tavern page does not link the deployed hub"; }
+ok "live: 10 packages live, 6 rooms on the map, Verify ok, admin is the deployer, pages link play URL and hub"
+
+# --- 5. a second run sends nothing ------------------------------------------------
+SENT="$(grep -c '^@@TX ' "$TXLOG")"
+[ "$SENT" = 16 ] || fail "first run sent $SENT transactions, want 16"
+AGAIN="$(deploy_live "$TMP/build-again" 2>&1)" || { echo "$AGAIN" >&2; fail "second run failed"; }
+[ "$(grep -c '^@@TX ' "$TXLOG")" = 16 ] || { echo "$AGAIN" >&2; fail "second run sent transactions"; }
+ok "second run skips every live package and published room"
+
+echo
+echo "GAS USED AND STORAGE (gnodev, first run)"
+awk '
+  function flush() { if (label != "") printf "%-80s %12s gas %8s bytes\n", label, gas, bytes }
+  /^@@TX / {
+    flush(); gas = "-"; bytes = "-"
+    match($0, /-pkgpath [^ ]+/); label = substr($0, RSTART + 9, RLENGTH - 9)
+    label = label ($3 == "addpkg" ? " addpkg" : " Publish")
+  }
+  /^GAS USED:/ { gas = $3 }
+  /^STORAGE DELTA:/ { bytes = $3 }
+  END { flush() }
+' "$TXLOG"
+echo
+echo "DEPLOY CHECKS PASSED (dry run and gnodev)"

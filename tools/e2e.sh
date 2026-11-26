@@ -2,21 +2,17 @@
 # End-to-end check on a throwaway gnodev node: publishes the six launch rooms,
 # plays and clears Cellar Door with commit-reveal as a second player, and
 # exercises claims, the tavern, hiding, rendering and Verify.
-# Needs gnodev and gnokey (GNOROOT and PATH are defaulted below). It never
+# Needs gnodev, gnokey and jq (tools/lib/devnode.sh defaults GNOROOT and PATH). It never
 # touches ~/.gnokey: every key lives in a temp home deleted on exit.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-export GNOROOT="${GNOROOT:-$HOME/.gno/src}"
-export PATH="$PATH:$HOME/.gno/bin"
+# shellcheck source=tools/lib/devnode.sh
+. "$ROOT/tools/lib/devnode.sh"
 
 RPC_PORT="${E2E_RPC_PORT:-36657}"
 RPC="127.0.0.1:$RPC_PORT"
 CHAIN=dev
-PW=e2e-throwaway
-# gnodev's public default deployer mnemonic (docs/resources/gnodev.md: never use it for real funds).
-DEVTEST_MNEMONIC="source bonus chronic canvas draft south burst lottery vacant surface solve popular case indicate oppose farm nothing bullet exhibit title speed wink action roast"
-DEVTEST_ADDR=g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5
 
 HUB=gno.land/r/tbdev/torchbeat/v1
 ROOMS=gno.land/r/tbdev/torchbeat/rooms
@@ -26,54 +22,18 @@ SALT=00112233445566778899aabbccddeeff
 GAS_WANTED=300000000
 GAS_FEE=3000000ugnot
 
-TMP="$(mktemp -d)"
-GNODEV_PID=""
-cleanup() {
-  trap - EXIT INT TERM HUP
-  if [ -n "$GNODEV_PID" ] && kill -0 "$GNODEV_PID" 2>/dev/null; then
-    kill "$GNODEV_PID" 2>/dev/null || true
-    for _ in $(seq 1 20); do kill -0 "$GNODEV_PID" 2>/dev/null || break; sleep 0.25; done
-    kill -0 "$GNODEV_PID" 2>/dev/null && kill -9 "$GNODEV_PID" 2>/dev/null || true
-  fi
-  [ -n "$GNODEV_PID" ] && { wait "$GNODEV_PID" 2>/dev/null || true; }
-  rm -rf "$TMP"
-}
-trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
-trap 'exit 129' HUP
-
-fail() { echo "FAIL: $*" >&2; exit 1; }
-ok() { echo "ok   $*"; }
-
 command -v gnodev >/dev/null || fail "gnodev not found (GNOROOT=$GNOROOT)"
 command -v gnokey >/dev/null || fail "gnokey not found"
 command -v jq >/dev/null || fail "jq not found"
 if command -v shasum >/dev/null; then SHA256=(shasum -a 256); elif command -v sha256sum >/dev/null; then SHA256=(sha256sum); else fail "need shasum or sha256sum"; fi
-if (echo > "/dev/tcp/127.0.0.1/$RPC_PORT") 2>/dev/null; then fail "port $RPC_PORT already in use (set E2E_RPC_PORT)"; fi
+devnode_free_port "$RPC_PORT"
 
 # --- keys: devtest (deployer, hub owner) and p2 (a second player) ------------
-KH="$TMP/keys"; mkdir -p "$KH"
-printf '%s\n%s\n%s\n' "$DEVTEST_MNEMONIC" "$PW" "$PW" |
-  gnokey add -home "$KH" -insecure-password-stdin -recover devtest >/dev/null 2>&1 || fail "import devtest"
-printf '%s\n%s\n' "$PW" "$PW" | gnokey add -home "$KH" -insecure-password-stdin -nobackup p2 >/dev/null 2>&1 || fail "create p2"
-P2_ADDR="$(gnokey list -home "$KH" | grep ' p2 ' | grep -o 'g1[a-z0-9]*' | head -1)"
-[ -n "$P2_ADDR" ] || fail "p2 address"
-[ "$(gnokey list -home "$KH" | grep ' devtest ' | grep -o 'g1[a-z0-9]*' | head -1)" = "$DEVTEST_ADDR" ] || fail "devtest address mismatch"
+devnode_keys
 
 # --- node ---------------------------------------------------------------------
 # The gno/ workspace root is detected from -C; the keybase premines both keys.
-gnodev local -C "$ROOT/gno" -home "$KH" -no-web -no-watch \
-  -empty-blocks -empty-blocks-interval 1 \
-  -node-rpc-listener "$RPC" -add-account "$P2_ADDR=10000000000ugnot" \
-  >"$TMP/gnodev.log" 2>&1 &
-GNODEV_PID=$!
-for _ in $(seq 1 120); do
-  kill -0 "$GNODEV_PID" 2>/dev/null || { cat "$TMP/gnodev.log" >&2; fail "gnodev exited early"; }
-  grep -q "node is ready" "$TMP/gnodev.log" && break
-  sleep 0.5
-done
-grep -q "node is ready" "$TMP/gnodev.log" || { cat "$TMP/gnodev.log" >&2; fail "gnodev not ready"; }
+devnode_start "$ROOT/gno" "$RPC"
 ok "gnodev up on $RPC"
 
 # --- helpers ------------------------------------------------------------------
