@@ -240,6 +240,34 @@ describe('DescentSubmitter', () => {
     expect(fake.calls).toEqual([]);
   });
 
+  it('waits for the chain\'s day when the device clock is ahead past midnight, then sends (M3)', async () => {
+    const fake = new FakeDescent();
+    fake.day = DAY - 1; // the chain's last block is still yesterday
+    let reads = 0;
+    const today = fake.today.bind(fake);
+    fake.today = async () => {
+      if (++reads === 3) fake.day = DAY; // the chain's day starts
+      return today();
+    };
+    const events = new EventTarget();
+    const seen: SubmitState[] = [];
+    events.addEventListener(DESCENT_EVENT, (e) => seen.push((e as CustomEvent<SubmitState>).detail));
+    const { s } = submitter(fake, { events });
+    expect(await s.submitAttempt(run(2))).toMatchObject({ status: 'caught-up', onChain: 2 });
+    expect(seen.map((x) => x.status)).toContain('waiting-day');
+    expect(seen.find((x) => x.status === 'waiting-day')?.reason).toBeUndefined(); // still waiting, not given up
+  });
+
+  it('stops waiting after a bound, keeps the run, and tries again on resume (M3)', async () => {
+    const fake = new FakeDescent();
+    fake.day = DAY - 1;
+    const { s } = submitter(fake);
+    expect(await s.submitAttempt(run(2))).toMatchObject({ status: 'waiting-day', reason: 'the chain day has not started' });
+    expect(fake.calls).toEqual([]);
+    fake.day = DAY;
+    expect(await s.resume()).toMatchObject({ status: 'caught-up', onChain: 2 });
+  });
+
   it('at midnight reveals the commit made before it, then stops: later floors stay local', async () => {
     const fake = new FakeDescent();
     // The day turns once floor 2 is committed.

@@ -29,6 +29,10 @@ describe('descentNote', () => {
     expect(descentNote(st('not-better', { reason: NOT_SENT.replaced }), on).text).toBe('Not sent: a better run from another tab replaced it.');
     expect(descentNote(st('old-day'), on).text).toBe(OLD_DAY_LINE);
     expect(OLD_DAY_LINE).toBe("Yesterday's run, kept on this device.");
+    expect(descentNote(st('waiting-day'), on).text).toBe("Waiting for gno.land's day to start. Your clock is ahead of it.");
+    expect(descentNote(st('waiting-day', { reason: 'the chain day has not started' }), on).text).toBe(
+      "gno.land's day has not started yet. It tries again after your next floor or a reload.",
+    );
     expect(descentNote(st('busy'), on).text).toBe('Another tab is sending your descent to gno.land.');
     expect(descentNote(st('paused', { reason: 'network: fetch failed' }), on).text).toBe('Sending paused. It tries again after your next floor or a reload.');
     expect(descentNote(st('stopped', { reason: 'mismatch' }), on).text).toBe('gno.land did not accept this run (mismatch).');
@@ -36,7 +40,7 @@ describe('descentNote', () => {
   });
 
   it('never uses an em dash', () => {
-    const all = (['submitting', 'caught-up', 'done', 'not-better', 'busy', 'old-day', 'needs-session', 'paused', 'stopped', 'idle'] as const).map(
+    const all = (['submitting', 'caught-up', 'done', 'not-better', 'busy', 'old-day', 'waiting-day', 'needs-session', 'paused', 'stopped', 'idle'] as const).map(
       (s) => descentNote(st(s, { reason: 'x' }), { signedIn: true, renew: false }).text,
     );
     for (const t of all) expect(t).not.toMatch(/\u2014/);

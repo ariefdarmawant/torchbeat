@@ -23,7 +23,9 @@
 //
 // Errors: network trouble retries after 1, 2, 4, 8 s and pauses on the fifth;
 // a session error (expired, revoked, out of spend, a path it lacks) pauses as
-// 'needs-session' for the renew flow; "old day" stops as 'old-day'; a refusal
+// 'needs-session' for the renew flow; "old day" stops as 'old-day'; a run of a
+// day the chain has not reached yet (the device clock ahead past midnight)
+// waits for it, then pauses as 'waiting-day' (see AHEAD_POLLS); a refusal
 // that would repeat ("mismatch", "run:*") stops for good. Every refusal the
 // realm can make shows up in the signer's simulation first, so it costs no
 // fee. A run pauses after MAX_IDLE_STEPS steps without a floor landing.
@@ -55,6 +57,12 @@ const MAX_ATTEMPTS = 5;
 const MAX_IDLE_STEPS = 12;
 /** Starts in one run: the first, and two more if another device keeps replacing the chain attempt. */
 const MAX_STARTS = 3;
+/** While the chain's day is still before the run's, it is read again this often... */
+const AHEAD_POLL_MS = 15_000;
+/** ...this many times (10 minutes) before the run pauses as 'waiting-day' until the next resume. */
+const AHEAD_POLLS = 40;
+/** The reason of a 'waiting-day' run that stopped waiting. */
+export const AHEAD_GAVE_UP = 'the chain day has not started';
 /** A tx not seen this many blocks after it was sent is taken as dropped. */
 const DROPPED_AFTER = 20;
 const LOG_RE = /^[0-8]+$/;
@@ -80,11 +88,24 @@ export interface LocalAttempt {
  * done: all ten are. not-better: the chain already holds as good a result (or
  * a better local attempt is being sent), nothing sent. busy: another tab is
  * sending. old-day: the chain's day moved on, kept on this device.
+ * waiting-day: the run's day has not started on chain yet (the device clock is
+ * ahead); sent once it has.
  * needs-session: the play key cannot sign (sign once more, then resume).
  * paused: network trouble or funds (resume later). stopped: the chain refused
  * it for good. idle: nothing to send.
  */
-export type SubmitStatus = 'submitting' | 'caught-up' | 'done' | 'not-better' | 'busy' | 'old-day' | 'needs-session' | 'paused' | 'stopped' | 'idle';
+export type SubmitStatus =
+  | 'submitting'
+  | 'caught-up'
+  | 'done'
+  | 'not-better'
+  | 'busy'
+  | 'old-day'
+  | 'waiting-day'
+  | 'needs-session'
+  | 'paused'
+  | 'stopped'
+  | 'idle';
 
 export interface SubmitState {
   status: SubmitStatus;
@@ -503,7 +524,7 @@ export class DescentSubmitter {
     await this.gate(job, false);
     if (!mayStart()) return new Finish('stopped', 'the chain attempt keeps being replaced');
     // A Start always plays the chain's today: check the day again right before each one.
-    if ((await chain.today()) !== job.day) return new Finish('old-day');
+    await this.onRunDay(job);
     const before = a && a.day === job.day ? a.attempt : 0;
     // Another tab may have handed over a better run since this step began: no Start for a job that is gone.
     if (!this.update(job, (j) => ((j.start = { before }), delete j.n, (j.onChain = 0)))) return null;
@@ -554,10 +575,30 @@ export class DescentSubmitter {
   private async gate(job: Job, reveal: boolean): Promise<void> {
     const id = `${job.day}:${job.id}`;
     if (this.gated === id) return;
-    if (!reveal && (await this.d.chain.today()) !== job.day) throw new Finish('old-day');
+    if (!reveal) await this.onRunDay(job);
     const best = await this.d.chain.dayBest(this.d.owner, job.day);
     if (best && !beats(summary(job.clears), best)) throw new Finish('not-better', NOT_SENT.chainBest);
     if (!reveal) this.gated = id;
+  }
+
+  /**
+   * Returns once the chain's day is the run's. A later chain day ends the run
+   * (old-day). An earlier one means the device clock is ahead past midnight:
+   * the run waits for the chain's day (bounded, AHEAD_POLLS), then pauses as
+   * 'waiting-day' for the next resume.
+   */
+  private async onRunDay(job: Job): Promise<void> {
+    for (let i = 0; ; i++) {
+      const today = await this.d.chain.today();
+      if (today > job.day) throw new Finish('old-day');
+      if (today === job.day) {
+        if (i > 0 && this.update(job, (j) => ((j.status = 'submitting'), delete j.reason))) this.emit(job);
+        return;
+      }
+      if (i >= AHEAD_POLLS) throw new Finish('waiting-day', AHEAD_GAVE_UP);
+      if (i === 0 && this.update(job, (j) => ((j.status = 'waiting-day'), delete j.reason))) this.emit(job);
+      await this.sleep(AHEAD_POLL_MS);
+    }
   }
 
   /** Signs and sends a descent call, recording it before broadcast, and waits for it to land. */

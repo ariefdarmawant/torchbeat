@@ -40,6 +40,12 @@ export function descentNote(s: SubmitState | null, o: { signedIn: boolean; renew
       return { text: 'Another tab is sending your descent to gno.land.' };
     case 'old-day':
       return { text: OLD_DAY_LINE };
+    case 'waiting-day':
+      return {
+        text: s.reason
+          ? "gno.land's day has not started yet. It tries again after your next floor or a reload."
+          : "Waiting for gno.land's day to start. Your clock is ahead of it.",
+      };
     case 'paused':
       return { text: 'Sending paused. It tries again after your next floor or a reload.' };
     case 'stopped':
