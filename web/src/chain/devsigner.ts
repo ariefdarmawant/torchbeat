@@ -27,5 +27,5 @@ export async function devCall(rpc: Rpc, cfg: ChainConfig, mnemonic: string, pkgP
   const { privateKey } = await generateKeyPair(mnemonic, 0);
   const caller = await (await Wallet.fromPrivateKey(privateKey)).getAddress();
   const msg = { caller, send: '', max_deposit: '', pkg_path: pkgPath, func, args };
-  return sendSigned(rpc, cfg, privateKey, [{ type_url: '/vm.m_call', value: MsgCall.encode(msg).finish() }], { gas_wanted: 300_000_000n, gas_fee: '3000000ugnot' });
+  return sendSigned(rpc, cfg, privateKey, [{ type_url: '/vm.m_call', value: MsgCall.encode(msg).finish() }], { gas_wanted: 250_000_000n, gas_fee: '250000ugnot' });
 }

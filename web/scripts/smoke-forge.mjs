@@ -42,6 +42,7 @@ const HUB = 'gno.land/r/tbdev/torchbeat/v1';
 const PW = 'smoke-throwaway';
 const NAME = 'Smoke Hall';
 const LORE = 'A long hall. Something stone watches the floor.';
+const SEALED_10 = 'Ten walkers in, the gargoyle has learned your step.';
 const PROOF = '2222222222222';
 // What the scripted painting must produce.
 const GRID = ['################', '#....^^.C......#', '#..............#', '#@............E#', '#..............#', '#.............g#', '################'];
@@ -150,7 +151,7 @@ const draftOf = (page) =>
     const rows = [];
     for (let y = 0; y < d.map.h; y++) rows.push(d.map.cells.slice(y * d.map.w, (y + 1) * d.map.w));
     const props = [...d.map.cells].map((c, i) => ('sabg'.includes(c) ? d.map.meta[i] : '')).join('');
-    return { rows, props, name: d.name, lore: d.lore, chest: d.chest, proof: d.proof, objective: d.objective };
+    return { rows, props, name: d.name, lore: d.lore, sealed: d.sealed, chest: d.chest, proof: d.proof, objective: d.objective };
   });
 
 const glyphAt = async (page, x, y) => (await draftOf(page)).rows[y][x];
@@ -275,6 +276,8 @@ async function main() {
     await page.keyboard.type(NAME);
     await page.click('#forge-lore');
     await page.keyboard.type(LORE);
+    await page.click('#forge-sealed-0');
+    await page.keyboard.type(SEALED_10);
     for (let i = 0; i < 4; i++) await page.click('#forge [data-act="size"][data-axis="w"][data-delta="1"]');
     await page.click('#forge [data-act="size"][data-axis="h"][data-delta="-1"]');
     await sleep(200);
@@ -312,7 +315,7 @@ async function main() {
     const built = await draftOf(page);
     check(JSON.stringify(built.rows) === JSON.stringify(GRID), `the painted room matches:\n     ${built.rows.join('\n     ')}`);
     check(built.props === 'e' && monTitle === 'Gargoyle at 14, 5', `the gargoyle faces west with phase 2 (props "${built.props}", panel "${monTitle}")`);
-    check(built.name === NAME && built.lore === LORE && built.chest === 1, 'name, lore and chest relic stored');
+    check(built.name === NAME && built.lore === LORE && built.chest === 1 && JSON.stringify(built.sealed) === JSON.stringify([SEALED_10, '', '']), 'name, lore, the lore that opens at 10 clears and the chest relic stored');
     await sleep(200);
     await page.screenshot({ path: OUT + 'forge-editor.png' });
 
@@ -377,7 +380,7 @@ async function main() {
     const addpkg = oneLine(addpkgShown);
     const publishCmd = oneLine(publishShown);
     check(
-      addpkg === `gnokey maketx addpkg -pkgpath gno.land/r/${author}/smoke_hall -pkgdir . -gas-fee 500000ugnot -gas-wanted 50000000 -chainid dev -remote http://${rpc} author`,
+      addpkg === `gnokey maketx addpkg -pkgpath gno.land/r/${author}/smoke_hall -pkgdir . -gas-fee 60000ugnot -gas-wanted 60000000 -chainid dev -remote http://${rpc} author`,
       `addpkg command: ${addpkg}`,
     );
     check(publishCmd.includes(`-func Publish -args ${cx} -args ${cy} `), `publish command: ${publishCmd}`);
@@ -389,7 +392,7 @@ async function main() {
     const dep = spawnSync('sh', ['-c', local(addpkgShown)], { cwd: downloads, env: ENV, encoding: 'utf8', input: `${PW}\n` });
     const depOut = `${dep.stdout}${dep.stderr}`;
     const gasAdd = /GAS USED:\s+(\d+)/.exec(depOut)?.[1];
-    check(dep.status === 0 && /^OK!/m.test(depOut), `addpkg as shown deployed the package (gas used ${gasAdd}, wanted 50000000)`);
+    check(dep.status === 0 && /^OK!/m.test(depOut), `addpkg as shown deployed the package (gas used ${gasAdd}, wanted 60000000)`);
     const tLive = Date.now();
     await page.waitForSelector('#forge .pkg-status[data-status="live"]', { timeout: 20_000 });
     check(true, `the status panel saw the package live after ${((Date.now() - tLive) / 1000).toFixed(1)} s`);
@@ -412,7 +415,10 @@ async function main() {
     const data = run('gnokey', ['query', 'vm/qeval', '-remote', rpc, '-data', `${HUB}.RoomData("${roomID}")`]);
     check(data.includes(`\\"par\\":${PROOF.length}`) && data.includes(`\\"author\\":\\"${author}\\"`) && data.includes('\\"chest\\":1'), `RoomData: par ${PROOF.length}, author, chest relic 1`);
     const render = run('gnokey', ['query', 'vm/qrender', '-remote', rpc, '-data', `${roomID}:`]);
-    check(render.includes(`# ${NAME}`) && render.includes(`*${LORE}*`) && render.includes('**0** clears'), "the room realm's Render shows the lore and live counts");
+    check(
+      render.includes(`# ${NAME}`) && render.includes(`*${LORE}*`) && render.includes('**0** clears') && render.includes('opens at 10 clears') && !render.includes(SEALED_10),
+      "the room realm's Render shows the lore and live counts, and keeps the 10-clear line sealed",
+    );
     const pub2 = spawnSync('sh', ['-c', local(publishShown)], { cwd: downloads, env: ENV, encoding: 'utf8', input: `${PW}\n` });
     const pub2Out = `${pub2.stdout}${pub2.stderr}`;
     check(pub2.status !== 0 && /\bdup\b/.test(pub2Out), `the gnokey Publish command as shown parses its cell args (${cx}, ${cy}) and reaches the hub, which answers dup`);

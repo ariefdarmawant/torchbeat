@@ -15,5 +15,6 @@ export const KNOWN: ExportInput = {
   chest: 1,
   proof: '2226221184444522226',
   lore: "The slime was here first.\nIt has opinions about doors. Don't argue.",
+  sealed: ['Ten pairs of boots have crossed this floor.', 'The chest refills itself. Nobody asks how.', 'A hundred clears, and the slime finally moves out.'],
   hubPath: HUB,
 };

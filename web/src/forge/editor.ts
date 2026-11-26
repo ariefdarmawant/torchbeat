@@ -24,6 +24,8 @@ import {
   propsOf,
   recordProof,
   resize,
+  SEALED_AT,
+  sanitizeLine,
   sanitizeLore,
   sanitizeName,
   serialize,
@@ -440,6 +442,15 @@ export class Forge {
     this.el.lore = lore;
     this.el.loreCount = loreCount;
 
+    // Lore that opens as the room's clears grow (design section 8): three optional lines.
+    const sealed = SEALED_AT.map((at, i) => {
+      const input = h('input', { type: 'text', id: `forge-sealed-${i}`, maxLength: LIMITS.sealed, placeholder: 'Optional', autocomplete: 'off', spellcheck: false });
+      input.dataset.field = 'sealed';
+      input.dataset.index = String(i);
+      this.el[`sealed-${i}`] = input;
+      return [h('label', { htmlFor: input.id }, `Opens at ${at} clears`), input];
+    }).flat();
+
     return h(
       'section',
       { cls: 'fsec' },
@@ -455,6 +466,8 @@ export class Forge {
       relicNote,
       h('label', { htmlFor: 'forge-lore' }, 'Lore ', loreCount),
       lore,
+      h('p', { cls: 'quiet' }, 'More lore can open as players clear the room. Each line shows on its page once the clears reach it.'),
+      ...sealed,
     );
   }
 
@@ -546,6 +559,10 @@ export class Forge {
     const lore = this.el.lore as HTMLTextAreaElement;
     if (document.activeElement !== lore) lore.value = d.lore;
     this.el.loreCount!.textContent = `${d.lore.length} / ${LIMITS.lore}`;
+    SEALED_AT.forEach((_, i) => {
+      const input = this.el[`sealed-${i}`] as HTMLInputElement;
+      if (document.activeElement !== input) input.value = d.sealed[i]!;
+    });
     (this.el.undo as HTMLButtonElement).disabled = !this.history.canUndo;
     (this.el.redo as HTMLButtonElement).disabled = !this.history.canRedo;
 
@@ -717,6 +734,15 @@ export class Forge {
         t.setSelectionRange(pos, pos);
       }
       if (v !== this.draft.lore) this.setDraft({ lore: v });
+    } else if (f === 'sealed') {
+      const i = Number(t.dataset.index);
+      const v = sanitizeLine(t.value);
+      if (v !== t.value) t.value = v;
+      if (v !== this.draft.sealed[i]) {
+        const sealed = [...this.draft.sealed] as Draft['sealed'];
+        sealed[i] = v;
+        this.setDraft({ sealed });
+      }
     } else if (f === 'chest') {
       this.setDraft({ chest: t.value === '2' ? 2 : 1 });
     } else if (f === 'author') {
@@ -1130,6 +1156,7 @@ export class Forge {
       chest: this.chestRelic(),
       proof: d.proof!.log,
       lore: d.lore,
+      sealed: d.sealed,
       hubPath: this.d.cfg.hubPath,
     });
     this.view = 'export';

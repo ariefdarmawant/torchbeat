@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { exportRoom, gnokeyCommands, gnomodToml, goQuote, isAddress, roomRealmUrl, slugFor } from './export';
+import { GAS, exportRoom, gnokeyCommands, gnomodToml, goQuote, isAddress, roomRealmUrl, slugFor } from './export';
 
 import { AUTHOR, HUB, KNOWN } from '../test/forge-room';
 
@@ -82,6 +82,17 @@ describe('exportRoom', () => {
     expect(exportRoom({ ...KNOWN, lore: '\n\nOne.\n\n' }).roomGno).toContain('var lore = []string{\n\t"One.",\n}\n');
   });
 
+  it('writes the lore that unlocks at 10, 50 and 100 clears, skipping empty lines', () => {
+    const head = 'var sealed = []struct {\n\tat   int\n\tline string\n}{';
+    expect(exportRoom(KNOWN).roomGno).toContain(
+      `${head}\n\t{10, "Ten pairs of boots have crossed this floor."},\n\t{50, "The chest refills itself. Nobody asks how."},\n\t{100, "A hundred clears, and the slime finally moves out."},\n}\n`,
+    );
+    expect(exportRoom({ ...KNOWN, sealed: ['', ' Halfway. ', ''] }).roomGno).toContain(`${head}\n\t{50, "Halfway."},\n}\n`);
+    expect(exportRoom({ ...KNOWN, sealed: ['', '', ''] }).roomGno).toContain(`${head}}\n`);
+    expect(exportRoom({ ...KNOWN, sealed: undefined }).roomGno).toContain(`${head}}\n`);
+    expect(exportRoom({ ...KNOWN, sealed: ['"`*x*`"\nnext', '', ''] }).roomGno).toContain('\t{10, "x next"},\n');
+  });
+
   it('cleans what it is given rather than trusting it', () => {
     const src = exportRoom({ ...KNOWN, lore: 'Break `out` "here" \\ now *x* [y](z)' }).roomGno;
     expect(src).toContain('\t"Break out here  now x y(z)",\n');
@@ -124,10 +135,10 @@ describe('gnokeyCommands', () => {
   it('adds the package, then calls Publish with the cell', () => {
     const c = gnokeyCommands({ ...base, x: 2, y: -3 });
     expect(c.addpkg).toBe(
-      `gnokey maketx addpkg -pkgpath gno.land/r/${AUTHOR}/slime_cellar -pkgdir . -gas-fee 500000ugnot -gas-wanted 50000000 -chainid onyx-1 -remote https://rpc.onyx.testnets.gno.land:443 mykey`,
+      `gnokey maketx addpkg -pkgpath gno.land/r/${AUTHOR}/slime_cellar -pkgdir . -gas-fee 60000ugnot -gas-wanted 60000000 -chainid onyx-1 -remote https://rpc.onyx.testnets.gno.land:443 mykey`,
     );
     expect(c.publish).toBe(
-      `gnokey maketx call -pkgpath gno.land/r/${AUTHOR}/slime_cellar -func Publish -args 2 -args -3 -gas-fee 3000000ugnot -gas-wanted 300000000 -chainid onyx-1 -remote https://rpc.onyx.testnets.gno.land:443 mykey`,
+      `gnokey maketx call -pkgpath gno.land/r/${AUTHOR}/slime_cellar -func Publish -args 2 -args -3 -gas-fee 250000ugnot -gas-wanted 250000000 -chainid onyx-1 -remote https://rpc.onyx.testnets.gno.land:443 mykey`,
     );
   });
 
@@ -140,14 +151,18 @@ describe('gnokeyCommands', () => {
         '-func Publish',
         '-args 2',
         '-args -3',
-        '-gas-fee 3000000ugnot',
-        '-gas-wanted 300000000',
+        '-gas-fee 250000ugnot',
+        '-gas-wanted 250000000',
         '-chainid onyx-1',
         '-remote https://rpc.onyx.testnets.gno.land:443',
         'mykey',
       ].join(' \\\n  '),
     );
     expect(c.lines.addpkg.replace(/ \\\n {2}/g, ' ')).toBe(c.addpkg);
+  });
+
+  it('pays exactly the minimum price (1 ugnot per 1000 gas): Gno charges the whole fee and a bigger one buys nothing', () => {
+    for (const g of Object.values(GAS)) expect(Number(g.fee.replace('ugnot', ''))).toBe(g.wanted / 1000);
   });
 
   it('quotes a key name with spaces or shell characters', () => {

@@ -5,7 +5,7 @@
 // source, so nothing the author types can break out of a string literal.
 
 import TEMPLATE from './room.gno.tmpl?raw';
-import { sanitizeLore, validName } from './draft';
+import { SEALED_AT, sanitizeLine, sanitizeLore, validName } from './draft';
 import type { Objective } from '../game/rooms';
 
 export interface ExportInput {
@@ -19,6 +19,8 @@ export interface ExportInput {
   chest: number;
   proof: string;
   lore: string;
+  /** Lore that opens at 10, 50 and 100 clears; empty lines are left out. */
+  sealed?: readonly string[];
   /** The hub realm the room imports. */
   hubPath: string;
 }
@@ -110,6 +112,13 @@ function loreLiteral(lore: string): string {
   return `[]string{\n${lines.map((l) => `\t${goQuote(l)},\n`).join('')}}`;
 }
 
+/** The sealed lore entries after `}` of the struct type: `{}` or one `{at, "line"},` per non-empty line. */
+function sealedLiteral(sealed: readonly string[] = []): string {
+  const rows = SEALED_AT.map((at, i) => [at, sanitizeLine(sealed[i] ?? '').trim()] as const).filter(([, l]) => l);
+  if (rows.length === 0) return '{}';
+  return `{\n${rows.map(([at, l]) => `\t{${at}, ${goQuote(l)}},\n`).join('')}}`;
+}
+
 function fill(template: string, values: Record<string, string>): string {
   const out = template.replace(/\{\{([A-Z_]+)\}\}/g, (_, k: string) => {
     const v = values[k];
@@ -153,6 +162,7 @@ export function exportRoom(input: ExportInput, opts: { namespace?: string } = {}
     PROOF: proof,
     GRID: grid,
     LORE: loreLiteral(input.lore),
+    SEALED: sealedLiteral(input.sealed),
   });
   return { slug, pkgPath, roomGno, gnomod: gnomodToml(pkgPath) };
 }
@@ -160,13 +170,17 @@ export function exportRoom(input: ExportInput, opts: { namespace?: string } = {}
 // ----- deploying -----
 
 /**
- * Gas for the two transactions, measured on gnodev (see the Task 17 report)
- * with about 2x headroom; the fee pays 1 ugnot per 100 gas, ten times Onyx's
- * minimum price, so a busier chain still takes it.
+ * Gas for the two transactions. Gno charges the whole -gas-fee and paying more
+ * buys no priority, so each fee is the minimum price (1 ugnot per 1000 gas,
+ * Onyx's auth/gasprice) and the headroom sits in gas_wanted. Measured on
+ * gnodev with the largest room (20x14, 16 monsters, a 240-beat proof, 280
+ * chars of lore and three 140-char unlockable lines): addpkg 26.9M gas,
+ * Publish 75.7M. Publish allows for the design's worst replay (100M) plus the
+ * rest of Publish, about 2x over.
  */
 export const GAS = {
-  addpkg: { wanted: 50_000_000, fee: '500000ugnot' },
-  publish: { wanted: 300_000_000, fee: '3000000ugnot' },
+  addpkg: { wanted: 60_000_000, fee: '60000ugnot' },
+  publish: { wanted: 250_000_000, fee: '250000ugnot' },
 } as const;
 
 /** A shell word: as is when plain, else single-quoted. */

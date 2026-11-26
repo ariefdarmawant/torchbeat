@@ -78,6 +78,27 @@ func TestRender(t *testing.T) {
 	uassert.True(t, strings.Contains(page, "]("+hubPage+":room/"+roomID+")"))
 	uassert.True(t, strings.Contains(renderPage(1, 1), "**1** clear · **1** explorer"))
 }
+
+// Lore opens line by line at 10, 50 and 100 clears, as in the launch rooms.
+func TestSealedLore(t *testing.T) {
+	urequire.Equal(t, 3, len(sealed))
+	cases := []struct {
+		clears int
+		open   int
+		next   string
+	}{{9, 0, "10 clears"}, {10, 1, "50 clears"}, {49, 1, "50 clears"}, {50, 2, "100 clears"}, {100, 3, ""}}
+	for _, c := range cases {
+		page := renderPage(c.clears, 1)
+		for i, s := range sealed {
+			uassert.Equal(t, i < c.open, strings.Contains(page, s.line))
+		}
+		if c.next != "" {
+			uassert.True(t, strings.Contains(page, "opens at "+c.next))
+		} else {
+			uassert.False(t, strings.Contains(page, "opens at"))
+		}
+	}
+}
 `;
 }
 
@@ -113,14 +134,14 @@ describe.skipIf(!hasGno)('exported room against the Gno toolchain', () => {
     expect(lint.status, lint.out).toBe(0);
     const test = gno(['test', '-v', rel]);
     expect(test.status, test.out).toBe(0);
-    for (const name of ['TestProof', 'TestCheckRoom', 'TestRoomID', 'TestPublishTakesTheCell', 'TestClaimRefusesNonClearer', 'TestRender']) {
+    for (const name of ['TestProof', 'TestCheckRoom', 'TestRoomID', 'TestPublishTakesTheCell', 'TestClaimRefusesNonClearer', 'TestRender', 'TestSealedLore']) {
       expect(test.out, name).toContain(`--- PASS: ${name}`);
     }
   }, 180_000);
 
   it('works for a SLAY room with no lore, a Go keyword name and every monster kind', () => {
     const grid = ['#######E#', '#.......#', '#..a..g.#', '#.......#', '#.b...s.#', '#@......#', '#########'].join('\n');
-    const input: ExportInput = { ...KNOWN, name: 'Select', objective: 'SLAY', grid, props: '4c08', chest: 0, proof: '', lore: '' };
+    const input: ExportInput = { ...KNOWN, name: 'Select', objective: 'SLAY', grid, props: '4c08', chest: 0, proof: '', lore: '', sealed: ['', '', ''] };
     // No proof needed for lint; TestProof is expected to fail on an empty proof, so only lint runs here.
     const { rel } = writeRoom(input);
     const lint = gno(['lint', rel]);

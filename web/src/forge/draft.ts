@@ -24,6 +24,8 @@ export const LIMITS = {
   minPar: 12,
   maxBeats: 240,
   lore: 280,
+  /** Each line of lore that unlocks at 10, 50 and 100 clears. */
+  sealed: 140,
   nameMin: 3,
   nameMax: 24,
 } as const;
@@ -59,8 +61,13 @@ export interface Draft {
   /** Relic in the chest: 0 none, 1 Featherboots, 2 Ironheart. Ignored when the map has no chest. */
   chest: number;
   lore: string;
+  /** Lore that opens at 10, 50 and 100 clears (design section 8); empty lines are left out. */
+  sealed: [string, string, string];
   proof: Proof | null;
 }
+
+/** The clear counts at which each sealed lore line opens. */
+export const SEALED_AT = [10, 50, 100] as const;
 
 export interface Counts {
   starts: number;
@@ -276,7 +283,7 @@ export function newDraft(): Draft {
     ['############', '#..........#', '#..........#', '#@.....s..E#', '#..........#', '#..........#', '#..........#', '############'],
     'c', // the slime faces west, toward the start
   );
-  return { map, objective: 'EXIT', name: '', chest: 0, lore: '', proof: null };
+  return { map, objective: 'EXIT', name: '', chest: 0, lore: '', sealed: ['', '', ''], proof: null };
 }
 
 // ----- validation -----
@@ -393,6 +400,14 @@ export function sanitizeLore(s: string): string {
     .slice(0, LIMITS.lore);
 }
 
+/** One line of unlockable lore: the lore charset without line breaks (they become spaces), 140 chars. */
+export function sanitizeLine(s: string): string {
+  return s
+    .replace(/\r?\n|\r/g, ' ')
+    .replace(/[^A-Za-z0-9 .,!?':;()/-]/g, '')
+    .slice(0, LIMITS.sealed);
+}
+
 // ----- storage -----
 
 const VERSION = 1;
@@ -433,6 +448,14 @@ export function deserialize(raw: string | null): Draft | null {
     name: sanitizeName(String(j.name ?? '')),
     chest,
     lore: sanitizeLore(String(j.lore ?? '')),
+    sealed: sealedOf(j.sealed),
     proof,
   };
+}
+
+/** Stored unlockable lore, cleaned; anything but a list of strings reads as none (drafts saved before it existed). */
+function sealedOf(v: unknown): [string, string, string] {
+  const a = Array.isArray(v) ? v : [];
+  const line = (i: number) => (typeof a[i] === 'string' ? sanitizeLine(a[i] as string) : '');
+  return [line(0), line(1), line(2)];
 }

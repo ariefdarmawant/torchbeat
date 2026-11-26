@@ -15,6 +15,7 @@ import {
   recordProof,
   resize,
   sanitizeLore,
+  sanitizeLine,
   sanitizeName,
   serialize,
   setMeta,
@@ -46,6 +47,7 @@ describe('new drafts', () => {
     expect(validate(sim, d).map((i) => i.code)).toEqual(['name']);
     expect(d.objective).toBe('EXIT');
     expect(d.proof).toBeNull();
+    expect(d.sealed).toEqual(['', '', '']);
   });
 });
 
@@ -224,7 +226,7 @@ describe('proofs', () => {
     const r = recordProof(sim, base, LONG_PROOF);
     if (!r.ok) throw new Error(r.message);
     const d = r.draft;
-    expect(proofState({ ...d, name: 'Other Name', lore: 'New lore.' }).state).toBe('valid');
+    expect(proofState({ ...d, name: 'Other Name', lore: 'New lore.', sealed: ['a', 'b', 'c'] }).state).toBe('valid');
     expect(proofState({ ...d, map: paint(d.map, 3, 3, '^').map }).state).toBe('stale');
     expect(proofState({ ...d, map: setMeta(d.map, 4, 5, 0b0100) }).state).toBe('stale');
     expect(proofState({ ...d, objective: 'SLAY' }).state).toBe('stale');
@@ -236,7 +238,7 @@ describe('proofs', () => {
 
 describe('storage', () => {
   it('round-trips a draft', () => {
-    const d: Draft = { ...newDraft(), map: LONG, name: 'Long Walk', lore: 'One.\nTwo.', chest: 0, proof: { log: '123', key: 'k' } };
+    const d: Draft = { ...newDraft(), map: LONG, name: 'Long Walk', lore: 'One.\nTwo.', sealed: ['Ten.', '', 'A hundred.'], chest: 0, proof: { log: '123', key: 'k' } };
     expect(deserialize(serialize(d))).toEqual(d);
   });
 
@@ -252,6 +254,11 @@ describe('storage', () => {
     const dirty = deserialize(JSON.stringify({ ...d, name: 'A<b>c', lore: '`rm`[x](y)' }))!;
     expect(dirty.name).toBe('Abc');
     expect(dirty.lore).toBe('rmx(y)');
+    // Lore that unlocks: a draft saved before it existed loads with none; junk is cleaned or dropped.
+    const { sealed: _s, ...old } = d;
+    expect(deserialize(JSON.stringify(old))!.sealed).toEqual(['', '', '']);
+    expect(deserialize(JSON.stringify({ ...d, sealed: 'x' }))!.sealed).toEqual(['', '', '']);
+    expect(deserialize(JSON.stringify({ ...d, sealed: ['<b>', 7, 'ok\nnow', 'extra'] }))!.sealed).toEqual(['b', '', 'ok now']);
   });
 });
 
@@ -259,6 +266,12 @@ describe('text fields', () => {
   it('keeps names to the hub charset and length', () => {
     expect(sanitizeName('Hall of <Echoes>!')).toBe('Hall of Echoes');
     expect(sanitizeName('x'.repeat(40)).length).toBe(24);
+  });
+
+  it('keeps each unlockable lore line to one line of plain prose, 140 chars', () => {
+    expect(sanitizeLine('The *door* [opens].\r\nAgain!')).toBe('The door opens. Again!');
+    expect(sanitizeLine('z'.repeat(200)).length).toBe(140);
+    expect(LIMITS.sealed).toBe(140);
   });
 
   it('keeps lore to plain prose, 280 chars, no markup', () => {

@@ -29,6 +29,12 @@ const (
 // lore is the author's text, one paragraph per line.
 var lore = {{LORE}}
 
+// sealed lore opens as the room's clears grow.
+var sealed = []struct {
+	at   int
+	line string
+}{{SEALED}}
+
 var badges = avl.NewTree() // address -> true
 
 // Publish puts the room on the world map at (cellX, cellY). The hub accepts
@@ -67,6 +73,13 @@ func renderPage(clears, uniques int) string {
 	}
 	b.WriteString(count(clears, "clear") + " · " + count(uniques, "explorer") + " · " +
 		count(badges.Size(), "badge") + " claimed\n\n")
+	for _, s := range sealed {
+		if clears < s.at {
+			b.WriteString("*The next line of lore opens at " + strconv.Itoa(s.at) + " clears.*\n\n")
+			break
+		}
+		b.WriteString("> " + s.line + "\n\n")
+	}
 	b.WriteString("[Enter " + name + "](" + hubPage + ":room/" + roomID + ") · Cleared it? Call `Claim` on this realm for its badge.\n")
 	return b.String()
 }
