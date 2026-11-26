@@ -67,11 +67,11 @@ func main(cur realm) {
 }
 
 // Gas:
-// 152630461
+// 153296852
 
 // Storage:
 // gno.land/r/alice/player: 0
-// gno.land/r/tbdev/torchbeat/descent: 32638
+// gno.land/r/tbdev/torchbeat/descent: 5396
 
 // Output:
 // {"day":21083,"attempt":1,"floor":10,"floors":9,"hp":3,"relic":0,"beats":270,"damage":0,"ended":"","pending":{"hash":"f08e65613c7265f9d149b121d12e175919d086737b9c7699cefa0e658e96ae1d","height":132}}

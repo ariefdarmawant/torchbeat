@@ -6,10 +6,12 @@ import (
 )
 
 // Storage grows with players only through their one record each; per day it
-// is bounded: a player's day bests live in a ring inside their record
-// (updated in place), and each day keeps one board of at most boardSize rows
-// plus at most gen.Floors floor bests. A day more than keepDays old is cut
-// down to its winner.
+// is one object: a player's day bests live in a ring inside their record
+// (updated in place), and each day keeps one DayBoard holding, packed, at most
+// boardSize rows and gen.Floors floor bests. Gno stores every struct and tree
+// node as an object of its own (about 1-3 KB of deposit each), so packing is
+// what keeps a day's first full descent cheap. A day more than keepDays old is
+// cut down to its winner.
 const (
 	boardSize = 50
 	// streakFloor: a day counts toward a streak once an attempt of that day
@@ -22,8 +24,8 @@ const (
 	ringDays = keepDays + 1
 )
 
-// Row is a player's best attempt of a day: a board row, and (without the
-// owner) a slot of their record's ring.
+// Row is a player's best attempt of a day: a board row (packed by packRow),
+// and (without the owner) a slot of their record's ring.
 type Row struct {
 	Owner  address
 	Floors uint8  // floors cleared (0: no result)
@@ -47,14 +49,18 @@ func (r *Row) better(o *Row) bool {
 	return r.Height < o.Height
 }
 
-// DayBoard is a day's top rows, best first, one per player.
+// DayBoard is one day's shared records, packed into strings so the day is a
+// single object: Rows holds its top rows, best first, one per player (see
+// packRow); Floors holds its floor bests (see floorGet).
 type DayBoard struct {
-	Day  uint32
-	Rows []Row
+	Day    uint32
+	Rows   string
+	Floors string
 }
 
 // FloorRun is the best clear of one floor of a day, with what a ghost or a
-// dare needs to replay it: the log and the relic and HP it started from.
+// dare needs to replay it: the log and the relic and HP it started from. It
+// is stored packed in DayBoard.Floors.
 type FloorRun struct {
 	Owner  address
 	Beats  uint16
@@ -76,70 +82,66 @@ func (r *FloorRun) better(o *FloorRun) bool {
 }
 
 var (
-	boards     = avl.NewTree() // dayKey -> *DayBoard
-	floorBests = avl.NewTree() // dayKey:floor -> *FloorRun
+	boards = avl.NewTree() // dayKey -> *DayBoard
 	// pruneFrom: every day before it has been cut down to its winner.
 	pruneFrom uint32
 )
 
-// noteResult records r as rec's result for day if it beats their best of
-// that day, and enters it on the day's board.
-func noteResult(rec *Record, day uint32, r Row) {
-	if old, ok := ringGet(rec.Days, day); ok && !r.better(&old) {
+// noteResult records r as rec's result for bd's day if it beats their best
+// of that day, and enters it on the board.
+func noteResult(rec *Record, bd *DayBoard, r Row) {
+	if old, ok := ringGet(rec.Days, bd.Day); ok && !r.better(&old) {
 		return
 	}
-	rec.Days = ringSet(rec.Days, day, &r)
-	enterBoard(boardOf(day, true), r)
+	rec.Days = ringSet(rec.Days, bd.Day, &r)
+	enterBoard(bd, r)
 }
 
-// enterBoard places r, its owner's improved best, on bd, keeping one row per
-// player and at most boardSize rows. A player's best only improves, so a
-// player pushed off a full board belongs on it again only once they beat its
-// last row: the board stays the exact top boardSize of every player's best.
+// enterBoard places r, its owner's improved best, on bd in one pass over the
+// packed rows, keeping one row per player and at most boardSize rows. A
+// player's best only improves (an old row of theirs is always worse than r,
+// so r lands at or above it), and a player pushed off a full board belongs on
+// it again only once they beat its last row: the board stays the exact top
+// boardSize of every player's best.
 func enterBoard(bd *DayBoard, r Row) {
-	rows := bd.Rows
-	mine := -1
-	for i := range rows {
-		if rows[i].Owner == r.Owner {
-			mine = i
-			break
-		}
-	}
-	if mine < 0 && len(rows) >= boardSize && !r.better(&rows[len(rows)-1]) {
-		return
-	}
-	n := len(rows)
-	if mine < 0 && n < boardSize {
-		n++
-	}
-	nb := make([]Row, 0, n)
+	s := bd.Rows
+	b := make([]byte, 0, len(s)+rowMax)
 	placed := false
-	for i := range rows {
-		if i == mine {
+	n := 0
+	for i := 0; i < len(s); {
+		old, next := unpackRow(s, i)
+		seg := s[i:next]
+		i = next
+		if old.Owner == r.Owner {
 			continue
 		}
-		if !placed && r.better(&rows[i]) {
-			nb = append(nb, r)
+		if !placed && r.better(&old) {
+			b = packRow(b, &r)
 			placed = true
+			n++
 		}
-		if len(nb) == n {
+		if n == boardSize {
 			break
 		}
-		nb = append(nb, rows[i])
+		b = append(b, seg...)
+		n++
 	}
-	if !placed && len(nb) < n {
-		nb = append(nb, r)
+	if !placed {
+		if n >= boardSize {
+			return // not better than a full board's last row
+		}
+		b = packRow(b, &r)
 	}
-	bd.Rows = nb
+	bd.Rows = string(b)
 }
 
-// noteFloor records run as floor n's best of day if it beats the current one.
-func noteFloor(day uint32, n uint8, run *FloorRun) {
-	k := floorKey(day, n)
-	if v := floorBests.Get(k); v != nil && !run.better(v.(*FloorRun)) {
+// noteFloor records run as floor n's best of bd's day if it beats the
+// current one.
+func noteFloor(bd *DayBoard, n uint8, run FloorRun) {
+	if old, ok := floorGet(bd.Floors, n); ok && !run.better(&old) {
 		return
 	}
-	floorBests.Set(k, run)
+	bd.Floors = floorSet(bd.Floors, n, &run)
 }
 
 // noteStreak updates rec's deepest and streak after its attempt's latest
@@ -175,9 +177,9 @@ func liveStreak(rec *Record, day uint32) uint16 {
 
 // prune cuts the oldest day before cutoff(today) not yet cut down to its
 // winner: its board keeps one row and its floor bests go. It reports whether
-// it cut a day. One day per call is bounded work (at most gen.Floors removals)
-// and keeps up, since at most one day a day falls past the cutoff; days
-// without a board are skipped in the same lookup.
+// it cut a day. One day per call is bounded work (one object rewritten) and
+// keeps up, since at most one day a day falls past the cutoff; days without a
+// board are skipped in the same lookup.
 func prune(today uint32) bool {
 	c := cutoff(today)
 	if pruneFrom >= c {
@@ -192,12 +194,11 @@ func prune(today uint32) bool {
 		pruneFrom = c
 		return false
 	}
-	if len(bd.Rows) > 1 {
-		bd.Rows = []Row{bd.Rows[0]} // a fresh array, so the old rows are freed
+	if bd.Rows != "" {
+		_, next := unpackRow(bd.Rows, 0)
+		bd.Rows = bd.Rows[:next]
 	}
-	for n := uint8(1); n <= gen.Floors; n++ {
-		floorBests.Remove(floorKey(bd.Day, n))
-	}
+	bd.Floors = ""
 	pruneFrom = bd.Day + 1
 	return true
 }
@@ -258,6 +259,92 @@ func ringSet(s string, day uint32, r *Row) string {
 	return s[:i] + string(b) + s[i+slotLen:]
 }
 
+// Packed rows: each is owner length (1), owner, floors (1), beats (2),
+// damage (1), height (8), integers big-endian.
+const rowMax = 1 + 255 + 12
+
+func packRow(b []byte, r *Row) []byte {
+	o := r.Owner.String()
+	b = append(b, byte(len(o)))
+	b = append(b, o...)
+	b = append(b, r.Floors)
+	b = putUint(b, uint64(r.Beats), 2)
+	b = append(b, r.Damage)
+	return putUint(b, uint64(r.Height), 8)
+}
+
+// unpackRow decodes the row at offset i of s and returns it with the offset
+// of the next row.
+func unpackRow(s string, i int) (Row, int) {
+	j := i + 1 + int(s[i])
+	return Row{
+		Owner:  address(s[i+1 : j]),
+		Floors: s[j],
+		Beats:  uint16(getUint(s, j+1, 2)),
+		Damage: s[j+3],
+		Height: int64(getUint(s, j+4, 8)),
+	}, j + 12
+}
+
+// Packed floor bests: gen.Floors slots in floor order, each either a single
+// zero byte (no clear yet) or owner length (1, never 0), owner, beats (2),
+// damage (1), height (8), relic (1), hp (1), log length (1), log. "" reads as
+// every slot empty.
+
+// floorSpan returns s (expanded to empty slots if "") and the bounds of
+// floor n's slot in it.
+func floorSpan(s string, n uint8) (string, int, int) {
+	if s == "" {
+		s = string(make([]byte, gen.Floors))
+	}
+	i := 0
+	for k := uint8(1); ; k++ {
+		end := i + 1
+		if l := int(s[i]); l > 0 {
+			end = i + 1 + l + 14 // through the log length byte
+			end += int(s[end-1])
+		}
+		if k == n {
+			return s, i, end
+		}
+		i = end
+	}
+}
+
+// floorGet returns floor n's best packed in s, if there is one.
+func floorGet(s string, n uint8) (FloorRun, bool) {
+	s, i, end := floorSpan(s, n)
+	if s[i] == 0 {
+		return FloorRun{}, false
+	}
+	j := i + 1 + int(s[i])
+	return FloorRun{
+		Owner:  address(s[i+1 : j]),
+		Beats:  uint16(getUint(s, j, 2)),
+		Damage: s[j+2],
+		Height: int64(getUint(s, j+3, 8)),
+		Relic:  s[j+11],
+		HP:     int8(s[j+12]),
+		Log:    s[j+14 : end],
+	}, true
+}
+
+// floorSet returns s with floor n's slot set to f. The owner and log must
+// each fit 255 bytes (an address is 40; a log at most gen.DescentMaxBeats).
+func floorSet(s string, n uint8, f *FloorRun) string {
+	s, i, end := floorSpan(s, n)
+	o := f.Owner.String()
+	b := make([]byte, 0, 15+len(o)+len(f.Log))
+	b = append(b, byte(len(o)))
+	b = append(b, o...)
+	b = putUint(b, uint64(f.Beats), 2)
+	b = append(b, f.Damage)
+	b = putUint(b, uint64(f.Height), 8)
+	b = append(b, f.Relic, byte(f.HP), byte(len(f.Log)))
+	b = append(b, f.Log...)
+	return s[:i] + string(b) + s[end:]
+}
+
 func getUint(s string, i, n int) uint64 {
 	var v uint64
 	for k := 0; k < n; k++ {
@@ -276,13 +363,6 @@ func putUint(b []byte, v uint64, n int) []byte {
 // dayKey is day as 8 lowercase hex digits, so keys sort by day.
 func dayKey(day uint32) string {
 	return string(appendHex(make([]byte, 0, 8), uint64(day), 8))
-}
-
-// floorKey is dayKey:floor, floor as 2 hex digits.
-func floorKey(day uint32, n uint8) string {
-	b := appendHex(make([]byte, 0, 11), uint64(day), 8)
-	b = append(b, ':')
-	return string(appendHex(b, uint64(n), 2))
 }
 
 func appendHex(b []byte, v uint64, digits int) []byte {

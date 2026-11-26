@@ -65,7 +65,6 @@ const (
 func reset() {
 	records = avl.NewTree()
 	boards = avl.NewTree()
-	floorBests = avl.NewTree()
 	pruneFrom = 0
 }
 
@@ -136,12 +135,17 @@ func bestOf(day uint32, who string) *Row {
 	return nil
 }
 
-// rows is day's board.
+// rows is day's board, unpacked.
 func rows(day uint32) []Row {
+	var out []Row
 	if bd := boardOf(day, false); bd != nil {
-		return bd.Rows
+		for i := 0; i < len(bd.Rows); {
+			var r Row
+			r, i = unpackRow(bd.Rows, i)
+			out = append(out, r)
+		}
 	}
-	return nil
+	return out
 }
 
 func att(u address) *Record {
@@ -442,7 +446,7 @@ func TestLogCapBoundary(cur realm, t *testing.T) {
 
 // note records a result for who on day d as Reveal does.
 func note(d uint32, who string, floors uint8, beats uint16, damage uint8, height int64) {
-	noteResult(recordOf(who, true), d, Row{Owner: address(who), Floors: floors, Beats: beats, Damage: damage, Height: height})
+	noteResult(recordOf(who, true), boardOf(d, true), Row{Owner: address(who), Floors: floors, Beats: beats, Damage: damage, Height: height})
 }
 
 func TestBoardOrder(cur realm, t *testing.T) {
@@ -623,8 +627,8 @@ func TestPruneOneDayPerCall(cur realm, t *testing.T) {
 	note(dayD+3, alice.String(), 2, 40, 0, 1)
 	note(dayD+3, bob.String(), 1, 9, 0, 2)
 	for n := uint8(1); n <= gen.Floors; n++ {
-		noteFloor(dayD, n, &FloorRun{Owner: alice, Beats: 9, Log: "1", HP: 3})
-		noteFloor(dayD+3, n, &FloorRun{Owner: alice, Beats: 9, Log: "1", HP: 3})
+		noteFloor(boardOf(dayD, true), n, FloorRun{Owner: alice, Beats: 9, Log: "1", HP: 3})
+		noteFloor(boardOf(dayD+3, true), n, FloorRun{Owner: alice, Beats: 9, Log: "1", HP: 3})
 	}
 	uassert.Equal(t, boardSize, len(rows(dayD)))
 
@@ -678,4 +682,69 @@ func TestRender(cur realm, t *testing.T) {
 	uassert.True(t, strings.Contains(p, "2026-11-26"))
 	uassert.True(t, strings.Contains(Render("nowhere"), "Not found"))
 	uassert.True(t, strings.Contains(Render("player/nope"), "Not found"))
+}
+
+// A day keeps its rows and floor bests packed on its one board object.
+func TestPackedDayBoard(cur realm, t *testing.T) {
+	reset()
+	at(noon(dayD))
+	start(cross(cur), alice)
+	playAll(cross(cur), alice, wD1, wD2)
+	bd := boardOf(dayD, false)
+	urequire.True(t, bd != nil)
+	f, ok := floorGet(bd.Floors, 2)
+	urequire.True(t, ok)
+	uassert.Equal(t, alice, f.Owner)
+	uassert.Equal(t, wD2, f.Log)
+	uassert.Equal(t, int8(3), f.HP)
+	uassert.Equal(t, uint16(len(wD2)), f.Beats)
+	_, ok = floorGet(bd.Floors, 3)
+	uassert.False(t, ok)
+	r, next := unpackRow(bd.Rows, 0)
+	uassert.Equal(t, alice, r.Owner)
+	uassert.Equal(t, uint8(2), r.Floors)
+	uassert.Equal(t, len(bd.Rows), next)
+}
+
+// Floor slots round-trip every field at its extremes, and setting one slot
+// leaves the others as they were.
+func TestFloorSlots(t *testing.T) {
+	long := strings.Repeat("8", gen.DescentMaxBeats)
+	runs := map[uint8]FloorRun{
+		10: {Owner: alice, Beats: 65535, Damage: 255, Height: 1<<62 + 7, Log: long, Relic: 2, HP: 4},
+		1:  {Owner: bob, Beats: 1, Damage: 0, Height: 0, Log: "2", Relic: 0, HP: 1},
+		5:  {Owner: carol, Beats: 300, Damage: 3, Height: 123456789, Log: "123", Relic: 1, HP: 2},
+	}
+	s := ""
+	for _, n := range []uint8{10, 1, 5} {
+		r := runs[n]
+		s = floorSet(s, n, &r)
+	}
+	for n := uint8(1); n <= gen.Floors; n++ {
+		got, ok := floorGet(s, n)
+		want, has := runs[n]
+		urequire.Equal(t, has, ok)
+		if has {
+			uassert.True(t, got == want)
+		}
+	}
+	r := FloorRun{Owner: bob, Beats: 2, Log: "44", HP: 3}
+	s = floorSet(s, 10, &r)
+	got, _ := floorGet(s, 10)
+	uassert.True(t, got == r)
+	got, _ = floorGet(s, 5)
+	uassert.True(t, got == runs[5])
+}
+
+// Rows round-trip and stay in board order.
+func TestPackedRows(t *testing.T) {
+	bd := &DayBoard{Day: dayD}
+	enterBoard(bd, Row{Owner: alice, Floors: 1, Beats: 18, Damage: 0, Height: 5})
+	enterBoard(bd, Row{Owner: bob, Floors: 10, Beats: 1600, Damage: 30, Height: 1 << 40})
+	enterBoard(bd, Row{Owner: alice, Floors: 2, Beats: 40, Damage: 1, Height: 9})
+	r0, i := unpackRow(bd.Rows, 0)
+	r1, j := unpackRow(bd.Rows, i)
+	uassert.Equal(t, len(bd.Rows), j)
+	uassert.True(t, r0 == Row{Owner: bob, Floors: 10, Beats: 1600, Damage: 30, Height: 1 << 40})
+	uassert.True(t, r1 == Row{Owner: alice, Floors: 2, Beats: 40, Damage: 1, Height: 9})
 }

@@ -44,24 +44,25 @@ func renderHome() string {
 	b.WriteString("Ten floors a day, drawn from the date alone. Every floor counted below was replayed on chain. Today is **" + dateOf(t) + "** (day " + u32(t) + ").\n\n")
 
 	b.WriteString("## Today's board\n\n")
-	var rows []Row
+	rows := ""
 	if bd := boardOf(t, false); bd != nil {
 		rows = bd.Rows
 	}
-	for i := range rows {
+	for i, k := 0, 1; i < len(rows); k++ {
 		if i == 0 {
 			b.WriteString("| # | Player | Floors | Beats | Damage |\n|---|---|---|---|---|\n")
 		}
-		r := &rows[i]
-		b.WriteString("| " + strconv.Itoa(i+1) + " | " + playerLink(r.Owner.String()) + " | " +
+		var r Row
+		r, i = unpackRow(rows, i)
+		b.WriteString("| " + strconv.Itoa(k) + " | " + playerLink(r.Owner.String()) + " | " +
 			strconv.Itoa(int(r.Floors)) + " | " + strconv.Itoa(int(r.Beats)) + " | " + strconv.Itoa(int(r.Damage)) + " |\n")
 	}
 	if len(rows) == 0 {
 		b.WriteString("No one has cleared a floor today yet.\n")
 	}
 	b.WriteString("\n## Yesterday's winner\n\n")
-	if bd := boardOf(t-1, false); bd != nil && len(bd.Rows) > 0 {
-		w := &bd.Rows[0]
+	if bd := boardOf(t-1, false); bd != nil && bd.Rows != "" {
+		w, _ := unpackRow(bd.Rows, 0)
 		b.WriteString(playerLink(w.Owner.String()) + " cleared " + count(int(w.Floors), "floor") + " in " +
 			count(int(w.Beats), "beat") + " on " + dateOf(t-1) + ".\n")
 	} else {

@@ -180,7 +180,8 @@ func Reveal(cur realm, log, salt string) {
 // the next floor (with its heal) or the end, then the player's records.
 func cleared(who string, a *Record, hasChest bool, res sim.Result, log string, height int64) {
 	n := a.Floor
-	noteFloor(a.Day, n, &FloorRun{
+	bd := boardOf(a.Day, true)
+	noteFloor(bd, n, FloorRun{
 		Owner: address(who), Beats: res.Beats, Damage: res.Damage, Height: height,
 		Log: log, Relic: a.Relic, HP: a.HP,
 	})
@@ -205,7 +206,7 @@ func cleared(who string, a *Record, hasChest bool, res sim.Result, log string, h
 			}
 		}
 	}
-	noteResult(a, a.Day, Row{Owner: address(who), Floors: a.cleared(), Beats: a.Beats, Damage: a.Damage, Height: height})
+	noteResult(a, bd, Row{Owner: address(who), Floors: a.cleared(), Beats: a.Beats, Damage: a.Damage, Height: height})
 	noteStreak(a)
 	if a.Ended != "" {
 		emitEnd(who, a, a.Ended)

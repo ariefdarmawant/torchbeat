@@ -56,7 +56,7 @@ func main(cur realm) {
 // {"day":20783,"attempt":1,"floor":1,"floors":0,"hp":3,"relic":0,"beats":0,"damage":0,"ended":"","pending":{"hash":"6f1aa2e7658931c7d4aaff733ce9df60bebd01df74087b865a5352cbb0f03570","height":123}}
 
 // Gas:
-// 3954513
+// 3966777
 
 // Storage:
 // gno.land/r/alice/player: 0

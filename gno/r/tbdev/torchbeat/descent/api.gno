@@ -32,11 +32,13 @@ func Board(day int) string {
 	}
 	b := []byte{'['}
 	if bd := boardOf(uint32(day), false); bd != nil {
-		for i := range bd.Rows {
+		for i := 0; i < len(bd.Rows); {
 			if i > 0 {
 				b = append(b, ',')
 			}
-			b = appendRow(b, &bd.Rows[i])
+			var r Row
+			r, i = unpackRow(bd.Rows, i)
+			b = appendRow(b, &r)
 		}
 	}
 	return string(append(b, ']'))
@@ -135,11 +137,14 @@ func FloorBest(day, floor int) string {
 	if day < 0 || day > int(^uint32(0)) || floor < 1 || floor > gen.Floors {
 		return "null"
 	}
-	v := floorBests.Get(floorKey(uint32(day), uint8(floor)))
-	if v == nil {
+	bd := boardOf(uint32(day), false)
+	if bd == nil {
 		return "null"
 	}
-	r := v.(*FloorRun)
+	r, ok := floorGet(bd.Floors, uint8(floor))
+	if !ok {
+		return "null"
+	}
 	b := []byte{'{'}
 	b = appendField(b, "owner", true)
 	b = appendQuoted(b, r.Owner.String())
