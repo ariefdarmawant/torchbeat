@@ -9,67 +9,68 @@
   "sfx": {
     "step": {
       "file": "step.mp3",
-      "gain": 0.6
+      "gain": 0.556
     },
     "bump": {
       "file": "bump.mp3",
-      "gain": 0.7
+      "gain": 0.767
     },
     "dash": {
       "file": "dash.mp3",
-      "gain": 0.7
+      "gain": 0.851
     },
     "shove": {
       "file": "shove.mp3",
-      "gain": 0.8
+      "gain": 0.841
     },
     "hit": {
       "file": "hit.mp3",
-      "gain": 0.8
+      "gain": 0.832
     },
     "kill": {
       "file": "kill.mp3",
-      "gain": 0.8
+      "gain": 0.832
     },
     "hurt": {
       "file": "hurt.mp3",
-      "gain": 0.8
+      "gain": 0.851
     },
     "fall": {
       "file": "fall.mp3",
-      "gain": 0.7
+      "gain": 0.776
     },
     "arrow": {
       "file": "arrow.mp3",
-      "gain": 0.7
+      "gain": 0.776
     },
     "fireball": {
       "file": "fireball.mp3",
-      "gain": 0.8
+      "gain": 0.841
     },
     "gate": {
       "file": "gate.mp3",
-      "gain": 0.8
+      "gain": 0.832
     },
     "crumble": {
       "file": "crumble.mp3",
-      "gain": 0.8
+      "gain": 0.891
     },
     "chest": {
       "file": "chest.mp3",
-      "gain": 0.8
+      "gain": 0.75
     },
     "clear_stamp": {
       "file": "clear_stamp.mp3",
-      "gain": 0.9
+      "gain": 1
     },
     "verified_stamp": {
       "file": "verified_stamp.mp3",
-      "gain": 0.8
+      "gain": 1
     },
     "spike_rattle": {
       "file": "spike_rattle.mp3",
-      "gain": 0.5
+      "gain": 0.417
     }
-  }
+  },
+  "credits": "Sound effects and music were generated with ElevenLabs for Torchbeat (sound-generation and music endpoints). No voices or words in any sound."
 }

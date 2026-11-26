@@ -2,7 +2,9 @@
 // Generates Torchbeat's sound effects and music loop with ElevenLabs, then
 // trims, loudness-normalizes and loops them with ffmpeg. Needs ELEVENLABS_API_KEY
 // in the environment (node --env-file=...). Generates only missing files unless
-// `--force <name>` (repeatable) is given. Raw API output is cached in tools/audio/.raw.
+// `--force <name>` (repeatable) is given. --force re-bills the API (new take) unless
+// --reuse-raw is also passed, which reprocesses the cached raw in tools/audio/.raw.
+// Manifest sfx gain = 10^((target_lufs + offset_db - fileLUFS)/20), capped at 1.
 import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { dirname, join } from 'node:path'
@@ -17,7 +19,7 @@ const LOOP_SECONDS = (cfg.bars * 4 * 60) / BPM
 const XFADE = 0.08
 const SFX_LUFS = -16
 const MUSIC_LUFS = -20
-const PEAK_DB = -3
+const PEAK_DB = -1
 
 const KEY = process.env.ELEVENLABS_API_KEY
 const redact = (s) => (KEY ? String(s).split(KEY).join('[redacted]') : String(s))
@@ -28,10 +30,18 @@ for (let i = 0; i < args.length; i++) {
   if (args[i] === '--force') forced.add(args[++i])
   else if (args[i] === '--reuse-raw') keepRaw = true
 }
+const known = new Set([cfg.music.name, ...cfg.sfx.map((x) => x.name)])
+for (const f of forced) {
+  if (!known.has(f)) { console.error(`unknown --force name: ${f ?? '(missing)'}; known: ${[...known].join(', ')}`); process.exit(2) }
+}
 const wanted = (name, file) => forced.has(name) || !existsSync(file)
 
+const cleanEnv = { ...process.env }
+delete cleanEnv.ELEVENLABS_API_KEY
+const sp = (cmd, a, o = {}) => spawnSync(cmd, a, { env: cleanEnv, ...o })
+
 function run(cmd, a) {
-  const r = spawnSync(cmd, a, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 })
+  const r = sp(cmd, a, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 })
   if (r.status !== 0) throw new Error(`${cmd} failed: ${redact(r.stderr).slice(-600)}`)
   return r
 }
@@ -58,7 +68,7 @@ async function api(path, body, tries = 3) {
 }
 
 function measure(file) {
-  const r = spawnSync('ffmpeg', ['-hide_banner', '-nostats', '-i', file, '-af', 'ebur128=peak=true', '-f', 'null', '-'], { encoding: 'utf8' })
+  const r = sp('ffmpeg', ['-hide_banner', '-nostats', '-i', file, '-af', 'ebur128=peak=true', '-f', 'null', '-'], { encoding: 'utf8' })
   const s = r.stderr
   const sum = s.slice(s.lastIndexOf('Summary:'))
   const lufs = Number((/I:\s+(-?[\d.]+|-inf)\s+LUFS/.exec(sum) || [])[1])
@@ -88,27 +98,26 @@ async function makeSfx(s) {
     `silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0,atrim=0:${max},afade=t=out:st=${(max - 0.05).toFixed(3)}:d=0.05`, tmp])
   const dur = duration(tmp)
   const m = measure(tmp)
-  // ebur128 needs a 400 ms window; below ~0.6 s peak-normalize instead.
-  let gainDb
-  let mode
-  if (dur < 0.6 || !Number.isFinite(m.lufs)) {
-    gainDb = PEAK_DB - m.peak
-    mode = 'peak -3 dBFS'
-  } else {
-    gainDb = SFX_LUFS - m.lufs
-    mode = 'LUFS -16'
-    if (m.peak + gainDb > PEAK_DB) { gainDb = PEAK_DB - m.peak; mode = 'LUFS -16 (peak-limited -3 dBFS)' }
+  // Bring the file to about -16 LUFS, then squash transients under a -1 dBFS limiter,
+  // pushing harder (up to +18 dB) for peaky sounds until they reach -17 LUFS. Per-sound
+  // balance is then set by the manifest gain, never above 1.
+  if (m.peak < -60) throw new Error(`${s.name}: generated audio is silent`)
+  const base = Number.isFinite(m.lufs) ? SFX_LUFS - m.lufs : PEAK_DB - m.peak
+  let best
+  for (let boost = 0; boost <= 18; boost += 1.5) {
+    run('ffmpeg', ['-y', '-v', 'error', '-i', tmp, '-af',
+      `volume=${(base + boost).toFixed(2)}dB,alimiter=limit=0.79:attack=2:release=40:level=false`, '-ar', '44100', '-ac', '1', '-b:a', '128k', out])
+    best = measure(out)
+    if (best.lufs >= SFX_LUFS - 1) break
   }
-  if (!Number.isFinite(gainDb) || m.peak < -60) throw new Error(`${s.name}: generated audio is silent`)
-  run('ffmpeg', ['-y', '-v', 'error', '-i', tmp, '-af', `volume=${gainDb.toFixed(2)}dB,alimiter=limit=0.7:level=false`, '-ar', '44100', '-ac', '1', '-b:a', '128k', out])
-  const f = measure(out)
-  stats[s.name] = { seconds: +duration(out).toFixed(3), mode, lufs: f.lufs, peak: f.peak }
+  const mode = 'to -16 LUFS, limiter -2 dBFS (MP3 overshoot stays under -1)'
+  stats[s.name] = { seconds: +duration(out).toFixed(3), mode, lufs: best.lufs, peak: best.peak }
 }
 
 // ---- music: tempo / downbeat analysis in plain JS over a decoded low band ----
 const SR = 8000
 function decodeLow(file) {
-  const r = spawnSync('ffmpeg', ['-v', 'error', '-i', file, '-ac', '1', '-ar', String(SR), '-af', 'lowpass=f=140', '-f', 'f32le', '-'],
+  const r = sp('ffmpeg', ['-v', 'error', '-i', file, '-ac', '1', '-ar', String(SR), '-af', 'lowpass=f=140', '-f', 'f32le', '-'],
     { maxBuffer: 256 * 1024 * 1024 })
   if (r.status !== 0) throw new Error('decode failed')
   return new Float32Array(r.stdout.buffer, r.stdout.byteOffset, Math.floor(r.stdout.byteLength / 4))
@@ -231,8 +240,15 @@ async function main() {
   const manifest = {
     bpm: BPM,
     music: { file: `${cfg.music.name}.mp3`, loopStart: 0, loopEnd: +LOOP_SECONDS.toFixed(3), gain: cfg.music.gain },
-    sfx: Object.fromEntries(cfg.sfx.map((s) => [s.name, { file: `${s.name}.mp3`, gain: s.gain }])),
+    sfx: Object.fromEntries(cfg.sfx.map((s) => {
+      const lufs = measure(join(OUT, `${s.name}.mp3`)).lufs
+      const gain = Math.min(1, 10 ** ((cfg.target_lufs + s.offset_db - lufs) / 20))
+      return [s.name, { file: `${s.name}.mp3`, gain: +gain.toFixed(3) }]
+    })),
+    credits: cfg.credits,
   }
+  const lines = [cfg.credits, '', 'Files (web/public/audio):', `  ${cfg.music.name}.mp3 (music loop, ${BPM} BPM)`, ...cfg.sfx.map((x) => `  ${x.name}.mp3`), '']
+  writeFileSync(join(OUT, 'CREDITS.txt'), lines.join('\n'))
   writeFileSync(join(OUT, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n')
   console.log(JSON.stringify(stats, null, 2))
 }

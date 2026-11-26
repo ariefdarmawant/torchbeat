@@ -1,0 +1,20 @@
+Sound effects and music were generated with ElevenLabs for Torchbeat (sound-generation and music endpoints). No voices or words in any sound.
+
+Files (web/public/audio):
+  music_loop.mp3 (music loop, 94 BPM)
+  step.mp3
+  bump.mp3
+  dash.mp3
+  shove.mp3
+  hit.mp3
+  kill.mp3
+  hurt.mp3
+  fall.mp3
+  arrow.mp3
+  fireball.mp3
+  gate.mp3
+  crumble.mp3
+  chest.mp3
+  clear_stamp.mp3
+  verified_stamp.mp3
+  spike_rattle.mp3

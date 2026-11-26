@@ -1,5 +1,5 @@
 {
-  "credits": "Sound effects and music were generated with ElevenLabs (sound-generation and music endpoints) for this project. No voices or words in any sound.",
+  "credits": "Sound effects and music were generated with ElevenLabs for Torchbeat (sound-generation and music endpoints). No voices or words in any sound.",
   "bpm": 94,
   "bars": 8,
   "music": {
@@ -9,21 +9,128 @@
     "gain": 0.5
   },
   "sfx": [
-    {"name": "step", "prompt": "Single soft footstep of a leather boot on a stone dungeon floor, dry, close, short", "duration": 0.5, "prompt_influence": 0.6, "gain": 0.6},
-    {"name": "bump", "prompt": "Dull heavy thud of a body bumping into a stone wall, muffled, short", "duration": 0.5, "prompt_influence": 0.6, "gain": 0.7},
-    {"name": "dash", "prompt": "Quick cloth whoosh of a fast dash, short airy swish", "duration": 0.5, "prompt_influence": 0.6, "gain": 0.7},
-    {"name": "shove", "prompt": "Heavy push with a stone scrape, a heavy object sliding on a stone floor, short", "duration": 1.0, "prompt_influence": 0.6, "gain": 0.8, "max": 0.6},
-    {"name": "hit", "prompt": "Short sharp blade slash hitting flesh, a single quick meaty impact, no voice", "duration": 0.5, "prompt_influence": 0.6, "gain": 0.8},
-    {"name": "kill", "prompt": "Wet squelch and a soft puff of a slime monster bursting, short, no voice", "duration": 0.8, "prompt_influence": 0.6, "gain": 0.8, "max": 0.6},
-    {"name": "hurt", "prompt": "Hard dull body impact, a punch of damage with a low thump, no voice, no grunt, no breath", "duration": 0.5, "prompt_influence": 0.6, "gain": 0.8},
-    {"name": "fall", "prompt": "Falling into a dark bottomless pit, a descending airy whoosh fading into the distance, no voice, no scream", "duration": 1.5, "prompt_influence": 0.5, "gain": 0.7, "max": 1.0},
-    {"name": "arrow", "prompt": "Bow string twang followed by a quick arrow whoosh, short", "duration": 0.8, "prompt_influence": 0.6, "gain": 0.7, "max": 0.6},
-    {"name": "fireball", "prompt": "Burst of a fire breath, a quick roaring flame whoosh, short", "duration": 1.0, "prompt_influence": 0.6, "gain": 0.8, "max": 0.6},
-    {"name": "gate", "prompt": "Iron portcullis gate clank, heavy metal chain and a metallic clang, short", "duration": 1.0, "prompt_influence": 0.6, "gain": 0.8, "max": 0.6},
-    {"name": "crumble", "prompt": "Stones crumbling and falling, a short rumble of rubble and gravel", "duration": 1.0, "prompt_influence": 0.6, "gain": 0.8, "max": 0.6},
-    {"name": "chest", "prompt": "Wooden treasure chest creaking open with a few gold coins jingling, short", "duration": 1.2, "prompt_influence": 0.6, "gain": 0.8, "max": 0.6},
-    {"name": "clear_stamp", "prompt": "Satisfying rubber stamp thump on paper followed by a bright short chime, rewarding, cozy", "duration": 1.0, "prompt_influence": 0.6, "gain": 0.9, "max": 0.9},
-    {"name": "verified_stamp", "prompt": "Metallic seal stamp pressing down, a crisp metal clink and thud, short", "duration": 0.8, "prompt_influence": 0.6, "gain": 0.8, "max": 0.6},
-    {"name": "spike_rattle", "prompt": "Quiet metal rattle of iron spikes rising, soft and subtle, short", "duration": 0.6, "prompt_influence": 0.6, "gain": 0.5}
-  ]
+    {
+      "name": "step",
+      "prompt": "Single soft footstep of a leather boot on a stone dungeon floor, dry, close, short",
+      "duration": 0.5,
+      "prompt_influence": 0.6,
+      "offset_db": -4
+    },
+    {
+      "name": "bump",
+      "prompt": "Dull heavy thud of a body bumping into a stone wall, muffled, short",
+      "duration": 0.5,
+      "prompt_influence": 0.6,
+      "offset_db": -1
+    },
+    {
+      "name": "dash",
+      "prompt": "Quick cloth whoosh of a fast dash, short airy swish",
+      "duration": 0.5,
+      "prompt_influence": 0.6,
+      "offset_db": -2
+    },
+    {
+      "name": "shove",
+      "prompt": "Heavy push with a stone scrape, a heavy object sliding on a stone floor, short",
+      "duration": 1.0,
+      "prompt_influence": 0.6,
+      "max": 0.6,
+      "offset_db": 0
+    },
+    {
+      "name": "hit",
+      "prompt": "Short sharp blade slash hitting flesh, a single quick meaty impact, no voice",
+      "duration": 0.5,
+      "prompt_influence": 0.6,
+      "offset_db": 0
+    },
+    {
+      "name": "kill",
+      "prompt": "Wet squelch and a soft puff of a slime monster bursting, short, no voice",
+      "duration": 0.8,
+      "prompt_influence": 0.6,
+      "max": 0.6,
+      "offset_db": 0
+    },
+    {
+      "name": "hurt",
+      "prompt": "Hard dull body impact, a punch of damage with a low thump, no voice, no grunt, no breath",
+      "duration": 0.5,
+      "prompt_influence": 0.6,
+      "offset_db": 0
+    },
+    {
+      "name": "fall",
+      "prompt": "Falling into a dark bottomless pit, a descending airy whoosh fading into the distance, no voice, no scream",
+      "duration": 1.5,
+      "prompt_influence": 0.5,
+      "max": 1.0,
+      "offset_db": -1
+    },
+    {
+      "name": "arrow",
+      "prompt": "Bow string twang followed by a quick arrow whoosh, short",
+      "duration": 0.8,
+      "prompt_influence": 0.6,
+      "max": 0.6,
+      "offset_db": -1
+    },
+    {
+      "name": "fireball",
+      "prompt": "Burst of a fire breath, a quick roaring flame whoosh, short",
+      "duration": 1.0,
+      "prompt_influence": 0.6,
+      "max": 0.6,
+      "offset_db": 0
+    },
+    {
+      "name": "gate",
+      "prompt": "Iron portcullis gate clank, heavy metal chain and a metallic clang, short",
+      "duration": 1.0,
+      "prompt_influence": 0.6,
+      "max": 0.6,
+      "offset_db": 0
+    },
+    {
+      "name": "crumble",
+      "prompt": "Stones crumbling and falling, a short rumble of rubble and gravel",
+      "duration": 1.0,
+      "prompt_influence": 0.6,
+      "max": 0.6,
+      "offset_db": 0
+    },
+    {
+      "name": "chest",
+      "prompt": "Wooden treasure chest creaking open with a few gold coins jingling, short",
+      "duration": 1.2,
+      "prompt_influence": 0.6,
+      "max": 0.6,
+      "offset_db": -1
+    },
+    {
+      "name": "clear_stamp",
+      "prompt": "Satisfying rubber stamp thump on paper followed by a bright short chime, rewarding, cozy",
+      "duration": 1.0,
+      "prompt_influence": 0.6,
+      "max": 0.9,
+      "offset_db": 2
+    },
+    {
+      "name": "verified_stamp",
+      "prompt": "Metallic seal stamp pressing down, a crisp metal clink and thud, short",
+      "duration": 0.8,
+      "prompt_influence": 0.6,
+      "max": 0.6,
+      "offset_db": 1
+    },
+    {
+      "name": "spike_rattle",
+      "prompt": "Quiet metal rattle of iron spikes rising, soft and subtle, short",
+      "duration": 0.6,
+      "prompt_influence": 0.6,
+      "offset_db": -6
+    }
+  ],
+  "target_lufs": -18
 }
