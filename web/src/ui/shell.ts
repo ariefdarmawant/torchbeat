@@ -56,6 +56,7 @@ import { dareUrl, descentDareUrl, parseDare, parseDescentDare, type Dare, type D
 import { SaveDesk, type SaveOutcome } from './saves';
 import { descentNote } from './descentnote';
 import { BoardPanel, BoardRefresh, TOP, type BoardScore, type BoardSource } from './descentboard';
+import type { DescentView } from './panels';
 
 type Store = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
@@ -241,6 +242,7 @@ export class Shell {
       },
       over: () => this.descentOver(),
       roomInfo: (room) => ({ author: this.authorOf(room.id), best: this.bestOf(room.id) }),
+      descentView: () => this.descentView(),
     };
     app.setSkin(this.skinFor());
   }
@@ -361,17 +363,23 @@ export class Shell {
     return best;
   }
 
-  /** The descent, Tavern and board panels from what the shell knows now, and the room panel. */
+  /** The Tavern and board panels from what the shell knows now, and the room and descent panels. */
   private syncPanels(): void {
-    const d = this.activeDescent();
-    const day = d?.run.day ?? todayUTC();
-    const best = this.descents.best(day);
-    this.app.panels.update({
-      descent: { day, floors: this.rules.floors, live: d && !d.run.ended ? { floor: d.run.floor, attempt: d.run.attempt } : null, bestToday: best ? best.floors : null },
-    });
     this.syncChat();
     this.syncBoard();
     this.app.syncPanels();
+  }
+
+  /**
+   * The descent section for the room now loaded: the live floor only while an
+   * attempt's floor is the room (never during a dare or another room, which
+   * are not part of an attempt), else today's best on this device.
+   */
+  private descentView(): DescentView {
+    const d = this.activeDescent();
+    const day = d?.run.day ?? todayUTC();
+    const best = this.descents.best(day);
+    return { day, floors: this.rules.floors, live: d && !d.run.ended ? { floor: d.run.floor, attempt: d.run.attempt } : null, bestToday: best ? best.floors : null };
   }
 
   // ----- the Tavern -----

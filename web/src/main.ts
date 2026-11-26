@@ -25,7 +25,7 @@ import { Split, raceVerdict, type GhostPath } from './game/ghost';
 import type { Room } from './game/rooms';
 import type { SkinId } from './game/progress';
 import { Shell } from './ui/shell';
-import { Panels, type RoomView } from './ui/panels';
+import { Panels, type DescentView, type RoomView } from './ui/panels';
 import { laneWarnings, type LaneWarning } from './render/lane';
 
 const BASE = import.meta.env.BASE_URL;
@@ -58,6 +58,8 @@ export interface AppHooks {
   over(reason: EndReason): boolean;
   /** What the shell knows about a room for the panels: its author and your best. */
   roomInfo(room: Room): Pick<RoomView, 'author' | 'best'>;
+  /** The descent section as it stands for the room now loaded (null: leave it as it is). */
+  descentView(): DescentView | null;
 }
 
 const KEYS: Record<string, Hold | 'dash'> = {
@@ -91,6 +93,7 @@ export class App {
     restart: () => false,
     over: () => false,
     roomInfo: () => ({ author: null, best: null }),
+    descentView: () => null,
   };
   /** The header, the side panels and the beat lane. */
   readonly panels: Panels;
@@ -749,7 +752,8 @@ export class App {
   syncPanels(): void {
     const room = this.run.room;
     const kind = room.id.startsWith('descent') ? 'descent' : room.id === 'forge:draft' ? 'test' : 'room';
-    this.panels.update({ room: { name: room.name, par: room.par, objective: room.objective, kind, ...this.hooks.roomInfo(room) } });
+    const descent = this.hooks.descentView();
+    this.panels.update({ room: { name: room.name, par: room.par, objective: room.objective, kind, ...this.hooks.roomInfo(room) }, ...(descent ? { descent } : {}) });
     this.syncRun(this.run.snap);
   }
 

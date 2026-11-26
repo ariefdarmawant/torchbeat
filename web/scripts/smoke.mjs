@@ -269,10 +269,18 @@ async function descent(page, url) {
     check(true, 'skipped the death-hold check: no single-key death route on this floor');
   }
 
+  // A live attempt (R: a new one on floor 1), then the dare link in the same page.
+  const before = await page.evaluate(() => document.body.dataset.descent);
+  await page.keyboard.press('KeyR');
+  await page.waitForFunction((b) => document.body.dataset.descent !== b && document.body.dataset.state === 'play', { timeout: 3000 }, before).catch(() => {});
+  const live = await page.evaluate(() => document.querySelector('.descent-sec').textContent);
+  check(/Floor\s*1/.test(live) && /Attempt/.test(live), `the descent section shows the live attempt (${live})`);
   await page.goto(`${url}?debug#/dare/descent/${day}/1/0/3/${witness}`, { waitUntil: 'load' });
   await page.waitForFunction(() => document.body.dataset.dare, { timeout: 5000 }).catch(() => {});
-  const dare = await page.evaluate(() => [document.body.dataset.dare, document.querySelector('#race .head').textContent]);
-  check(dare[0] === 'local' && /Beat this run: \d+ beats on floor 1/.test(dare[1]), `a descent dare link opens the floor race (${dare.join(' | ')})`);
+  const dare = await page.evaluate(() => [document.body.dataset.dare, document.querySelector('#race .head').textContent, document.querySelector('.descent-sec').textContent]);
+  check(dare[0] === 'local' && /Beat this run: \d+ beats on floor 1/.test(dare[1]), `a descent dare link opens the floor race (${dare.slice(0, 2).join(' | ')})`);
+  // Opened over a live attempt: the descent section shows today's status, never that attempt's floor counter.
+  check(!/Floor\s*\d/.test(dare[2]) && !/Attempt/.test(dare[2]), `the descent section is not an attempt during a dare (${dare[2]})`);
 }
 
 /** Plays a log from inside the page, synced to the beat clock: one key per beat, mid-beat. */
