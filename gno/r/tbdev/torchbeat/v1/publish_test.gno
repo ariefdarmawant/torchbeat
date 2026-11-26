@@ -316,12 +316,14 @@ func TestSetHidden(cur realm, t *testing.T) {
 
 func TestTransferAdmin(cur realm, t *testing.T) {
 	reset()
+	uassert.Equal(t, admin.String(), Admin())
 	testing.SetRealm(testing.NewUserRealm(alice))
 	uassert.AbortsWithMessage(t, cur, ownable.ErrUnauthorized.Error(), func() { TransferAdmin(cross(cur), alice) })
 
 	testing.SetRealm(testing.NewUserRealm(admin))
 	TransferAdmin(cross(cur), alice)
 	uassert.Equal(t, alice, owner.Owner())
+	uassert.Equal(t, alice.String(), Admin())
 	uassert.AbortsWithMessage(t, cur, ownable.ErrUnauthorized.Error(), func() { SetHidden(cross(cur), launchA, true) })
 
 	// The launch ring follows the owner.

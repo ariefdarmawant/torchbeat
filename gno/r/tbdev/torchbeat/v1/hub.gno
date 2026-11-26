@@ -66,6 +66,13 @@ func SetHidden(cur realm, roomID string, hidden bool) {
 	chain.Emit("RoomHidden", "room", roomID, "hidden", flag)
 }
 
+// Admin is the hub admin's address. The web client reads it so that it never
+// makes a browser session key for the admin, whose key can hide rooms and hand
+// the role on.
+func Admin() string {
+	return owner.Owner().String()
+}
+
 // TransferAdmin hands the admin role to newOwner (admin only).
 func TransferAdmin(cur realm, newOwner address) {
 	if err := owner.TransferOwnership(0, cur, newOwner); err != nil {
