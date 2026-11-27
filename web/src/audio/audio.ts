@@ -6,6 +6,7 @@
 // thread on a cold start, which would hitch the first step and bunch keys.
 
 import type { TimeSource } from '../game/clock';
+import { TrapKit, type TrapCue, type TrapVoice } from './traps';
 
 export interface Manifest {
   bpm: number;
@@ -50,6 +51,15 @@ export function heardNow(s: AudioClockSample, perfNow: number): number {
 
 const RESUME_TIMEOUT_MS = 500;
 const MASTER = 0.8;
+/**
+ * The trap voices' bus. With the kit's levels, a voice at full gain sits 8 to
+ * 11 dB (K-weighted, 50 ms) under the music's median level, and far under the
+ * hero's sounds (measured on an offline render of Spike Waltz and The
+ * Crumbling Bridge).
+ */
+export const TRAP_BUS = 0.25;
+/** One voice is never scheduled twice closer than this (s): catch-up beats clamped to now do not stack. */
+const TRAP_MIN_GAP_S = 0.05;
 
 export class AudioEngine {
   ctx: AudioContext | null = null;
@@ -58,6 +68,9 @@ export class AudioEngine {
   private buffers = new Map<string, AudioBuffer>();
   private decoded: Promise<void> = Promise.resolve();
   private lastHeard = 0;
+  private kit: TrapKit | null = null;
+  /** Context time each trap voice was last scheduled at. */
+  private trapLast = new Map<TrapVoice, number>();
   muted = false;
 
   private constructor(readonly manifest: Manifest) {
@@ -72,14 +85,10 @@ export class AudioEngine {
   static async load(base: string): Promise<AudioEngine> {
     const res = await fetch(`${base}audio/manifest.json`);
     if (!res.ok) throw new Error(`audio manifest: HTTP ${res.status}`);
-    const a = new AudioEngine((await res.json()) as Manifest);
     const AC = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AC) return a;
-    const ctx = new AC({ latencyHint: 'interactive' });
-    a.ctx = ctx;
-    a.master = ctx.createGain();
-    a.master.gain.value = a.muted ? 0 : MASTER;
-    a.master.connect(ctx.destination);
+    const a = AudioEngine.create((await res.json()) as Manifest, AC ? new AC({ latencyHint: 'interactive' }) : null);
+    const ctx = a.ctx;
+    if (!ctx) return a;
     const files = [a.manifest.music.file, ...Object.values(a.manifest.sfx).map((s) => s.file)];
     a.decoded = Promise.all(
       files.map(async (f) => {
@@ -92,6 +101,21 @@ export class AudioEngine {
         }
       }),
     ).then(() => undefined);
+    return a;
+  }
+
+  /** An engine on ctx (null: no Web Audio, every call is a no-op): the master and trap buses, no files yet. */
+  static create(manifest: Manifest, ctx: AudioContext | null): AudioEngine {
+    const a = new AudioEngine(manifest);
+    if (!ctx) return a;
+    a.ctx = ctx;
+    a.master = ctx.createGain();
+    a.master.gain.value = a.muted ? 0 : MASTER;
+    a.master.connect(ctx.destination);
+    const traps = ctx.createGain();
+    traps.gain.value = TRAP_BUS;
+    traps.connect(a.master);
+    a.kit = new TrapKit(ctx, traps);
     return a;
   }
 
@@ -206,6 +230,24 @@ export class AudioEngine {
     g.gain.value = info.gain * gainScale;
     src.connect(g).connect(this.master);
     src.start(ctx.currentTime + delayS);
+  }
+
+  /**
+   * Schedules one tick's trap voices to be heard at heard-time atMs (context
+   * ms), or now if that has passed. Nothing while muted or before the context
+   * runs. A voice already scheduled within TRAP_MIN_GAP_S is skipped, so
+   * catch-up beats that all fall to now sound each voice once.
+   */
+  trapAt(cues: readonly TrapCue[], atMs: number): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.kit || this.muted || ctx.state !== 'running') return;
+    const t = Math.max(ctx.currentTime, atMs / 1000);
+    for (const c of cues) {
+      const last = this.trapLast.get(c.voice);
+      if (last !== undefined && Math.abs(t - last) < TRAP_MIN_GAP_S) continue;
+      this.trapLast.set(c.voice, t);
+      this.kit.play(c.voice, c.gain, t);
+    }
   }
 
   /** A short square-wave blip for UI (menu select, stars). */

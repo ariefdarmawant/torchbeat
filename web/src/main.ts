@@ -16,14 +16,14 @@ import { ROOMS } from './game/rooms';
 import { Run, bumpAudible, type BeatResult, type EndReason, type RunOpts } from './game/run';
 import { FrameLoop } from './game/loop';
 import { BeatHold, holdReason, isTextEntry, type HoldReason } from './game/hold';
-import { EV, T, loadSim, type SimApi, type Snapshot } from './game/simbridge';
+import { EV, loadSim, type SimApi, type Snapshot } from './game/simbridge';
 import { Atlas } from './render/atlas';
 import { Renderer } from './render/renderer';
-import { spikeState } from './render/scene';
 import { AudioEngine, type Sfx } from './audio/audio';
 import { Split, raceVerdict, type GhostPath } from './game/ghost';
 import type { Room } from './game/rooms';
 import type { SkinId } from './game/progress';
+import { beatSounds, cueTime } from './game/sounds';
 import { Shell } from './ui/shell';
 import { Panels, type DescentView, type RoomView } from './ui/panels';
 import { laneWarnings, type LaneWarning } from './render/lane';
@@ -480,7 +480,7 @@ export class App {
       if (this.mode !== 'play') continue;
       const taken = this.input.take(this.clock.beatTime(b), this.facing, i > 0);
       const res = this.run.beat(taken);
-      if (res) this.present(res, null);
+      if (res) this.present(res, null, b);
     }
   }
 
@@ -490,10 +490,12 @@ export class App {
     if (!res) return;
     this.mode = 'play';
     this.setState('play');
-    this.present(res, undone);
+    // The re-play is the last clock beat again.
+    this.present(res, undone, this.clock.lastBeat);
   }
 
-  private present(res: BeatResult, undone: BeatResult | null): void {
+  /** beat: the clock beat this step ran on, whose heard time its trap voices land on. */
+  private present(res: BeatResult, undone: BeatResult | null, beat: number): void {
     const now = performance.now();
     const a = res.taken.action;
     if (a > 0) this.facing = (((a - 1) & 3) + 1) as Dir;
@@ -505,7 +507,7 @@ export class App {
       this.split!.update(t, res.snap.hx, res.snap.hy);
       this.showSplit();
     }
-    this.sounds(res, undone, bumpQuiet);
+    this.sounds(res, undone, bumpQuiet, beat);
     this.stepAt = now;
     if (res.snap.dashCd === 0 && res.prev.dashCd > 0) this.dashReadyAt = now;
     this.last = res;
@@ -629,40 +631,10 @@ export class App {
 
   // ----- audio -----
 
-  private sounds(res: BeatResult, undone: BeatResult | null, bumpQuiet: boolean): void {
+  private sounds(res: BeatResult, undone: BeatResult | null, bumpQuiet: boolean, beat: number): void {
     const au = this.audio;
     if (!au) return;
-    // A late re-play only sounds what the undone beat did not already sound.
-    const ev = undone ? res.snap.ev & ~undone.snap.ev : res.snap.ev;
-    if (ev & EV.Shove) au.play('shove');
-    else if (ev & EV.Dash) au.play('dash');
-    else if (ev & EV.Move) au.play('step');
-    if (ev & EV.Bump && !bumpQuiet) au.play('bump');
-    if (ev & EV.Kill) au.play('kill');
-    else if (ev & EV.Hit) au.play('hit');
-    if (ev & EV.Hurt) au.play('hurt');
-    if (ev & EV.Fall) au.play('fall');
-    if (ev & EV.Chest) au.play('chest');
-    if (ev & EV.Gate) au.play('gate');
-    if (ev & EV.Crumble) au.play('crumble');
-    if (ev & EV.Fire) {
-      const snap = res.snap;
-      const fresh = snap.projs.filter((p) => snap.mons.some((m) => m.alive && m.x === p.x && m.y === p.y));
-      if (fresh.some((p) => p.fire)) au.play('fireball');
-      if (fresh.some((p) => !p.fire)) au.play('arrow');
-    }
-    // Spikes about to rise under or beside the hero rattle.
-    const s = res.snap;
-    const w = this.run.room.grid.indexOf('\n');
-    for (let i = 0; i < s.tiles.length; i++) {
-      if (s.tiles[i] !== T.Spikes) continue;
-      const x = i % w;
-      const y = Math.floor(i / w);
-      if (Math.abs(x - s.hx) + Math.abs(y - s.hy) <= 1 && spikeState(s.beat, x, y) === 'rattle') {
-        au.play('spike_rattle');
-        break;
-      }
-    }
+    beatSounds(au, res, undone, bumpQuiet, this.run.room.grid.indexOf('\n'), cueTime(this.clock, this.locked, beat));
   }
 
   /**
