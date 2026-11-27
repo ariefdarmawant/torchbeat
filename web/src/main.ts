@@ -21,7 +21,8 @@ import { FrameLoop } from './game/loop';
 import { BeatHold, buttonTakesKey, holdReason, isTextEntry, startsFromTitle, type HoldReason } from './game/hold';
 import { EV, T, loadSim, type SimApi, type Snapshot } from './game/simbridge';
 import { Atlas } from './render/atlas';
-import { Renderer } from './render/renderer';
+import { Renderer, type BeatView } from './render/renderer';
+import { ringPhase } from './render/fx';
 import { spikeState } from './render/scene';
 import { AudioEngine, stepMs, type Sfx } from './audio/audio';
 import { Split, raceVerdict, type GhostPath } from './game/ghost';
@@ -102,15 +103,15 @@ export class App {
   readonly panels: Panels;
   /** Threats the current snapshot telegraphs, for the lane. */
   private warnings: LaneWarning[] = [];
-  /** The clock beat the lane last showed (NaN: redraw it on the next frame). */
-  private laneBeat = NaN;
+  /** The lane as last shown, its clock beat and whether it was a hit ('': redraw it on the next frame). */
+  private laneKey = '';
+  /** The clock beat last taken by an on-beat press: its lane tick lights. */
+  private hitBeat = -1;
   private readonly clock: Clock;
   /** Judges presses against the beat and steps the run (facing, streak, count-in). */
   private readonly beats: BeatLoop;
   private locked = false;
   private audioStallSince = -1;
-  /** The count-in line on the board as last shown (null: show it again). */
-  private countText: string | null = null;
   private deathAt = 0;
   private rewindAt = 0;
   private rewindFrames: Snapshot[] = [];
@@ -301,6 +302,7 @@ export class App {
   private restart(): void {
     this.run.restart();
     this.beats.reset();
+    this.hitBeat = -1;
     this.renderer.reset(this.run.snap);
     this.split?.reset();
     this.showSplit();
@@ -466,7 +468,6 @@ export class App {
     this.pauseSeq++;
     this.paused = true;
     this.beats.pause(); // nothing is judged until the count-in after the resume
-    this.countText = null; // the count-in shows again after the resume
     this.audio?.suspend();
     if (hold) {
       const held = $('#held');
@@ -525,7 +526,6 @@ export class App {
       this.sequences(now);
     }
     if (!this.locked) this.syncMusic();
-    this.syncCountIn();
     this.syncLane();
     this.draw(now);
   }
@@ -545,8 +545,17 @@ export class App {
       const s = this.beats.beat(b, this.mode === 'play');
       if (!s) continue;
       if (s.judged.verdict === 'miss') this.audio?.play('bump');
+      this.judged(s);
       if (s.res) this.present(s.res, null);
     }
+  }
+
+  /** A beat the run took: the ring's flash or the miss mark, the lane's tick, the streak. */
+  private judged(s: Stepped): void {
+    this.renderer.judged(s.judged.verdict, performance.now());
+    if (s.judged.verdict === 'hit') this.hitBeat = s.beat;
+    else if (this.hitBeat === s.beat) this.hitBeat = -1;
+    this.panels.update({ streak: this.beats.info().streak });
   }
 
   /** A press late in the window replayed the beat the run just took. */
@@ -554,6 +563,7 @@ export class App {
     if (!s.res) return;
     this.mode = 'play';
     this.setState('play');
+    this.judged(s);
     this.present(s.res, s.undone);
   }
 
@@ -785,7 +795,14 @@ export class App {
       dashReadyAt: this.dashReadyAt,
       stepAt: this.stepAt,
       rewinding: false,
-    }, { rewinding: this.mode === 'rewind' });
+    }, { rewinding: this.mode === 'rewind', beat: this.beatView(now) });
+  }
+
+  /** The beat at the hero while a run is in play and the clock runs (the ring, the count-in). */
+  private beatView(now: number): BeatView | null {
+    if (this.mode !== 'play' || !this.clock.running || this.paused) return null;
+    const i = this.beats.info();
+    return { phase: ringPhase(now, i.nextAt, i.period), period: i.period, countIn: i.countIn, locking: i.locking };
   }
 
   /** Panels for the window, then the board into the space they leave, then the cards over the board. */
@@ -814,38 +831,28 @@ export class App {
     const room = this.run.room;
     const kind = room.id.startsWith('descent') ? 'descent' : room.id === 'forge:draft' ? 'test' : 'room';
     const descent = this.hooks.descentView();
-    this.panels.update({ room: { name: room.name, par: room.par, objective: room.objective, kind, ...this.hooks.roomInfo(room) }, ...(descent ? { descent } : {}) });
+    this.panels.update({
+      room: { name: room.name, par: room.par, objective: room.objective, kind, ...this.hooks.roomInfo(room) },
+      streak: this.beats.info().streak,
+      ...(descent ? { descent } : {}),
+    });
     this.syncRun(this.run.snap);
   }
 
   private syncRun(snap: Snapshot): void {
     this.panels.update({ run: { hp: snap.hp, maxHp: snap.maxHp, dashCd: snap.dashCd, dashMax: snap.dashMax, relic: this.run.relic }, beats: snap.beat });
     this.warnings = laneWarnings(snap, snap.beat, this.run.room.grid.indexOf('\n'));
-    this.laneBeat = NaN;
+    this.laneKey = '';
   }
 
-  /**
-   * The count-in on the board: "Ready" while the music locks the grid, then
-   * the beats left before presses are judged. Hidden while a pause or a hold
-   * shows its own line there.
-   */
-  private syncCountIn(): void {
-    if (this.paused) return;
-    const i = this.beats.info();
-    const text = this.mode !== 'play' || !this.clock.running ? '' : i.locking ? 'Ready' : i.countIn > 0 ? String(i.countIn) : '';
-    if (text === this.countText) return;
-    this.countText = text;
-    const held = $('#held');
-    held.textContent = text;
-    held.hidden = !text;
-  }
-
-  /** The lane moves once per clock beat (and when the warnings change), never per frame. */
+  /** The lane moves once per clock beat (and when the warnings change or a late press makes the beat a hit), never per frame. */
   private syncLane(): void {
     const b = this.clock.running ? this.clock.lastBeat : -1;
-    if (b === this.laneBeat) return;
-    this.laneBeat = b;
-    this.panels.lane(b, this.mode === 'play' ? this.warnings : []);
+    const hit = this.mode === 'play' && b >= 0 && this.hitBeat === b;
+    const key = `${b}:${hit}`;
+    if (key === this.laneKey) return;
+    this.laneKey = key;
+    this.panels.lane(b, this.mode === 'play' ? this.warnings : [], hit);
   }
 
   private setState(s: string): void {

@@ -17,6 +17,8 @@ export interface LaneTick {
   kick: boolean;
   /** A warning lands on this beat. */
   threat: boolean;
+  /** The beat now, taken by an on-beat press. */
+  hit: boolean;
 }
 
 /** Warnings look this many beats ahead: every threat is telegraphed at least 2 beats before it lands. */
@@ -110,11 +112,11 @@ export function laneWarnings(snap: Snapshot, beat: number, w: number): LaneWarni
 
 /**
  * The lane's n ticks, from the clock beat now (-1 before the clock runs, drawn
- * from beat 0): the kick on every fourth beat (the music starts on one), and
- * the beats the warnings land on.
+ * from beat 0): the kick on every fourth beat (the music starts on one), the
+ * beats the warnings land on, and, when hit, the beat now lit.
  */
-export function laneTicks(beat: number, n: number, warnings: readonly LaneWarning[]): LaneTick[] {
+export function laneTicks(beat: number, n: number, warnings: readonly LaneWarning[], hit = false): LaneTick[] {
   const b0 = Math.max(0, beat);
   const due = new Set(warnings.map((x) => x.inBeats));
-  return Array.from({ length: n }, (_, i) => ({ kick: (b0 + i) % 4 === 0, threat: due.has(i) }));
+  return Array.from({ length: n }, (_, i) => ({ kick: (b0 + i) % 4 === 0, threat: due.has(i), hit: hit && i === 0 }));
 }

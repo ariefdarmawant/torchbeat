@@ -129,4 +129,10 @@ describe('laneTicks', () => {
     ]);
     expect(t.map((x) => x.threat)).toEqual([false, true, true, false]);
   });
+
+  it('lights the tick of the beat now on a hit, and only that one', () => {
+    expect(laneTicks(9, 4, [], true).map((x) => x.hit)).toEqual([true, false, false, false]);
+    expect(laneTicks(9, 4, [], false).map((x) => x.hit)).toEqual([false, false, false, false]);
+    expect(laneTicks(9, 4, []).map((x) => x.hit)).toEqual([false, false, false, false]);
+  });
 });
