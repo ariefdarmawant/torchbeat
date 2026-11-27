@@ -25,6 +25,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { driveLog, installBeat } from './beat.mjs';
 import puppeteer from 'puppeteer-core';
 import { Bip39, Random } from '@cosmjs/crypto';
 import { Wallet, generateKeyPair } from '@gnolang/tm2-js-client';
@@ -83,35 +84,6 @@ function run(cmd, args, opts = {}) {
   const r = spawnSync(cmd, args, { env: ENV, encoding: 'utf8', ...opts });
   if (r.status !== 0) throw new Error(`${cmd} ${args.slice(0, 3).join(' ')} failed:\n${r.stdout}\n${r.stderr}`);
   return r.stdout;
-}
-
-/** Plays a log from inside the page, synced to the beat clock (as in smoke.mjs). */
-function drive(page, log) {
-  return page.evaluate(async (log) => {
-    const tb = window.tb;
-    const KEY = { 1: 'ArrowUp', 2: 'ArrowRight', 3: 'ArrowDown', 4: 'ArrowLeft' };
-    const send = (code, type) => window.dispatchEvent(new KeyboardEvent(type, { code }));
-    const tap = (c) => {
-      const a = Number(c);
-      if (a === 0) {
-        send('KeyZ', 'keydown');
-        send('KeyZ', 'keyup');
-        return;
-      }
-      const k = KEY[((a - 1) & 3) + 1];
-      send(k, 'keydown');
-      send(k, 'keyup');
-      if (a >= 5) {
-        send('ShiftLeft', 'keydown');
-        send('ShiftLeft', 'keyup');
-      }
-    };
-    tap(log[0]);
-    for (let k = 1; k < log.length; k++) {
-      while (!(tb.run.log.length >= k && tb.clock.sinceBeat() > 60)) await new Promise((r) => setTimeout(r, 4));
-      tap(log[k]);
-    }
-  }, log);
 }
 
 /** The page position of a map cell's center on the Forge canvas. */
@@ -235,6 +207,7 @@ async function main() {
     });
     await browser.defaultBrowserContext().overridePermissions(base.slice(0, -1), ['clipboard-read', 'clipboard-write', 'clipboard-sanitized-write']);
     const page = await browser.newPage();
+    await installBeat(page);
     const errors = [];
     page.on('console', (m) => m.type() === 'error' && errors.push(`console: ${m.text()}`));
     page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
@@ -259,7 +232,7 @@ async function main() {
     await page.screenshot({ path: OUT + 'forge-start.png' });
     await page.click('#forge [data-act="test"]');
     await page.waitForSelector('#testplay:not([hidden])', { timeout: 3000 });
-    await drive(page, '22622226');
+    await driveLog(page, '22622226');
     await page.waitForSelector('body[data-state="clear"]', { timeout: 6000 });
     await page.waitForSelector('#clear .forge-note:not([hidden])', { timeout: 2000 });
     const shortNote = await page.$eval('#clear .forge-note', (e) => e.textContent);
@@ -332,7 +305,7 @@ async function main() {
     // 3. Test-play: the clear becomes the proof.
     await page.keyboard.press('KeyT');
     await page.waitForSelector('#testplay:not([hidden])', { timeout: 3000 });
-    await drive(page, PROOF);
+    await driveLog(page, PROOF);
     await page.waitForSelector('body[data-state="clear"]', { timeout: 8000 });
     await page.waitForSelector('#clear .forge-note:not([hidden])', { timeout: 2000 });
     const proofNote = await page.$eval('#clear .forge-note', (e) => e.textContent);

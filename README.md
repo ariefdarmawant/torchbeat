@@ -5,10 +5,9 @@ world map on gno.land. Every room on it is its own realm, published from its
 builder's namespace, and the map grows wherever people build. You explore by
 clearing rooms: a room opens to you once you have cleared a room next to it.
 
-Each room is a short real-time crawl on a beat. Hold a direction and the hero
-glides tile to tile, spikes rise on the kick drum, archers draw their aim line
-before they fire, and a dash can shove a slime into a pit. You play in the
-browser at 60 fps. When you clear a room, the chain replays your inputs beat by
+Each room is a short real-time crawl on a beat. You step by pressing a key on
+the beat, spikes rise on the kick drum, archers draw their aim line before they
+fire, and a dash can shove a slime into a pit. You play in the browser at 60 fps. When you clear a room, the chain replays your inputs beat by
 beat with the same engine, and only a replayed clear counts. Each room's best
 run plays back as an animation drawn by the chain on the room's gno.land page.
 
@@ -42,8 +41,8 @@ bash wasm/build.sh            # compiles the engine to web/public/sim.wasm
 cd web && npm ci && npm run dev
 ```
 
-The game opens straight into Cellar Door. The first key starts the music and
-the run. Guest clears are kept in the browser; after you sign in with Adena,
+The game opens straight into Cellar Door. The first key starts the music; the
+run starts with your first press on the beat, after a two-beat count-in. Guest clears are kept in the browser; after you sign in with Adena,
 "Claim your N clears" submits them in order.
 
 A build for Onyx needs `VITE_TB_HUB`, the hub it reads and signs for
@@ -56,8 +55,8 @@ launch rooms also play offline until it answers.
 
 | Key | Action |
 |---|---|
-| Arrows or WASD | step; hold to keep gliding on the beat |
-| Shift or Space | dash 2 tiles (crosses one pit or spike tile, shoves a monster) |
+| Arrows or WASD | step, on the beat |
+| Shift or Space with a direction | dash 2 tiles (crosses one pit or spike tile, shoves a monster) |
 | Z or `.` | wait one beat |
 | R | restart (death rewinds 2 seconds, then restarts by itself); in the Daily Descent, a new attempt |
 | D | on the title card: the Daily Descent (the header's button works too) |
@@ -65,6 +64,21 @@ launch rooms also play offline until it answers.
 | M | world map: rooms, races against the best run, sign-in, saves |
 | F | the Forge, the room editor |
 | N | mute |
+
+**Pressing on the beat.** A step happens only when the key goes down on the
+beat: the beat is an 8th note at 94 BPM (319 ms), and a press within 110 ms of
+it counts. A press that is off the beat costs a step: the next beat is a
+stumble (a wait), and the hero shows a "miss". Holding a key does not repeat, so
+every step is its own press. Press Shift or Space together with a direction in
+one beat to dash. The ring at the hero's feet shows the beat, and a streak line
+counts on-beat presses in a row. For Bluetooth or other delayed audio, the
+Timing earlier and later buttons on the title card and the map move the window
+in 10 ms steps (up to 300 ms either way) and are remembered in this browser.
+
+**Scoring.** A room's score is the same as before: fewer beats first, then less
+damage. Beats are the steps of the log, so rhythm is the score: a stumble is a
+beat spent on nothing, and a clean run is a short one. The chain never sees key
+timing, only the log of actions it replays.
 
 To play against a local chain, `npm run smoke:world` (in `web/`) shows the whole
 path: it starts a throwaway gnodev node, publishes the rooms, builds the client

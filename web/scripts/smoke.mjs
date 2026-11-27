@@ -1,7 +1,9 @@
 // Smoke test: serves the production build with `vite preview` on a free port,
 // opens it in the system Chrome (puppeteer-core), plays Cellar Door with its
-// proof log at one key per beat, and checks that the CLEAR card shows the same
-// log, that R restarts fast, and that nothing logged a console error. Then the
+// proof log with one key on every beat (a step happens only on the beat), and
+// checks that the CLEAR card shows the same log, that R restarts fast, that an
+// off-beat press stumbles with the "miss" mark, and that nothing logged a console
+// error. Then the
 // Daily Descent: D on the title card, floor 1 cleared on its witness, the
 // between-floor card, floor 2, R for a new attempt, the sign-in modal and the
 // chat box holding the beats mid-floor, and a floor dare link.
@@ -15,13 +17,12 @@ import { existsSync, mkdirSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import puppeteer from 'puppeteer-core';
+import { autoWait, driveLog, installBeat, offBeat, pressOnBeat } from './beat.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const OUT = fileURLToPath(new URL('./out/', import.meta.url));
 const CHROME = process.env.CHROME_PATH ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const PROOF = '2222223344444433222222';
-const BEAT = 160;
-const KEY = { 1: 'ArrowUp', 2: 'ArrowRight', 3: 'ArrowDown', 4: 'ArrowLeft', 5: 'ShiftLeft' };
 const QA = process.argv.includes('--qa');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
@@ -83,6 +84,7 @@ async function main() {
   try {
     await waitForServer(url);
     const page = await browser.newPage();
+    await installBeat(page);
     const errors = [];
     page.on('console', (m) => {
       // Only the --qa crash drill may log the app's fatal error, on purpose.
@@ -101,15 +103,14 @@ async function main() {
     await sleep(500);
     await page.screenshot({ path: OUT + 'smoke-title.png' });
 
-    // Beat 0 fires on the first key; later keys land mid-beat so each is buffered for its beat.
-    const start = performance.now();
-    await page.keyboard.press(KEY[PROOF[0]]);
-    for (let k = 1; k < PROOF.length; k++) {
-      await sleep(start + (k - 0.5) * BEAT - performance.now());
-      await page.keyboard.press(KEY[PROOF[k]]);
-      // After 8 beats the hero stands beside the slime, which squashes before it acts.
-      if (k === 8) await page.screenshot({ path: OUT + 'smoke-mid.png' });
-    }
+    // The first key on the title card only starts the game (it is not judged). The proof then goes in
+    // on the beats after the count-in, one action per beat: the first on-beat press starts the run.
+    await page.keyboard.press('KeyZ');
+    const driving = driveLog(page, PROOF);
+    // After 8 beats the hero stands beside the slime, which squashes before it acts.
+    await page.waitForFunction(() => window.tb.run.log.length >= 8, { timeout: 15000, polling: 'raf' });
+    await page.screenshot({ path: OUT + 'smoke-mid.png' });
+    await driving;
     await page.waitForSelector('body[data-state="clear"]', { timeout: 3000 }).catch(() => {});
     const state = await page.evaluate(() => document.body.dataset.state);
     check(state === 'clear', `CLEAR state reached (state=${state})`);
@@ -132,6 +133,8 @@ async function main() {
     const restartMs = performance.now() - r0;
     check(restartMs < 300, `R restarts in ${restartMs.toFixed(0)} ms`);
 
+    await stumble(page);
+
     await descent(page, url);
 
     if (QA) await qa(page, url);
@@ -149,6 +152,28 @@ async function main() {
   console.log('\nsmoke: pass');
 }
 
+/**
+ * An off-beat press costs a step: a press on the beat starts the run, a second one half a beat away from
+ * both neighbours is a stumble, so the beat after it logs '0' (not the move), the verdict is 'miss' and the
+ * renderer shows the "miss" mark for that beat.
+ */
+async function stumble(page) {
+  await pressOnBeat(page, 'ArrowRight');
+  await page.waitForFunction(() => window.tb.run.log.length >= 1, { timeout: 2000 });
+  const off = await offBeat(page, 'ArrowRight');
+  const got = await page.evaluate(async () => {
+    const tb = window.tb;
+    const end = performance.now() + 2000;
+    while (tb.run.log.length < 2 && performance.now() < end) await new Promise((r) => setTimeout(r, 2));
+    return { log: tb.run.log.text, verdict: tb.beatInfo().lastVerdict, markAge: performance.now() - tb.renderer.missAt, state: tb.run.state };
+  });
+  await page.screenshot({ path: OUT + 'smoke-miss.png' });
+  check(
+    got.log === '20' && got.verdict === 'miss' && got.markAge >= 0 && got.markAge < 300 && got.state === 'playing',
+    `an off-beat press (${off.toNext.toFixed(0)} ms before the next beat) stumbles: log ${got.log}, verdict ${got.verdict}, miss mark ${got.markAge.toFixed(0)} ms old`,
+  );
+}
+
 /** The Daily Descent with no chain needed: D, floor 1 on the generator's witness, the floor card, floor 2, R, a dare. */
 async function descent(page, url) {
   await page.goto(`${url}?debug`, { waitUntil: 'load' });
@@ -160,7 +185,7 @@ async function descent(page, url) {
   check(/^\d+:1:\d+$/.test(started[0] ?? '') && started[1] === 'play' && started[2] === 'Descent floor 1/10', `D starts the descent on floor 1 (${started.join(' | ')})`);
   const attempt = Number(started[0]?.split(':')[2]);
   const witness = await page.evaluate((d) => JSON.parse(window.tbFloor(d, 1)).witness, Number(started[0]?.split(':')[0]));
-  await drive(page, witness);
+  await driveLog(page, witness);
   // Enter inside the short delay between the winning beat and the card: the clear must still count.
   await page.waitForFunction(() => window.tb.mode === 'clear', { timeout: 3000, polling: 'raf' }).catch(() => {});
   const early = await page.evaluate(() => [window.tb.mode, document.querySelector('#clear').hidden]);
@@ -187,7 +212,7 @@ async function descent(page, url) {
   await page.screenshot({ path: OUT + 'smoke-descent-floor2.png' });
 
   // A beat on floor 2, then M: the attempt is forfeit, and the card is there when the map closes.
-  await page.keyboard.press('KeyZ');
+  await pressOnBeat(page, 'KeyZ');
   await page.waitForFunction(() => window.tb.run.log.length >= 1, { timeout: 2000 }).catch(() => {});
   await page.keyboard.press('KeyM');
   await page.waitForSelector('body[data-world="1"]', { timeout: 2000 }).catch(() => {});
@@ -205,13 +230,14 @@ async function descent(page, url) {
 
   // The sign-in modal (its body flag: this build has no hub, so the panel itself cannot open) and the
   // Tavern chat box with the keyboard each hold the beats mid-floor; letting go goes on from the same beat.
-  await page.keyboard.press('KeyZ');
+  await pressOnBeat(page, 'KeyZ');
   await page.waitForFunction(() => window.tb.run.log.length >= 1, { timeout: 2000 }).catch(() => {});
   const held = await page.evaluate(async () => {
     const tb = window.tb;
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     const grew = async (n) => {
-      for (let i = 0; i < 40 && tb.run.log.length <= n; i++) await wait(20);
+      // After a hold the two-beat count-in comes first: the first step is 2 to 3 beats on (640 to 960 ms).
+      for (let i = 0; i < 150 && tb.run.log.length <= n; i++) await wait(20);
       return tb.run.log.length;
     };
     const out = {};
@@ -264,7 +290,7 @@ async function descent(page, url) {
     return '';
   }, Number(started[0]?.split(':')[0]));
   if (deathLog) {
-    await drive(page, deathLog);
+    await driveLog(page, deathLog);
     await page.waitForFunction(() => document.body.dataset.state === 'dying', { timeout: 3000, polling: 'raf' }).catch(() => {});
     const dying = await page.evaluate(() => document.body.dataset.state);
     await page.keyboard.press('KeyM');
@@ -291,36 +317,6 @@ async function descent(page, url) {
   check(!/Floor\s*\d/.test(dare[2]) && !/Attempt/.test(dare[2]), `the descent section is not an attempt during a dare (${dare[2]})`);
 }
 
-/** Plays a log from inside the page, synced to the beat clock: one key per beat, mid-beat. */
-function drive(page, log) {
-  return page.evaluate(async (log) => {
-    const tb = window.tb;
-    const KEY = { 1: 'ArrowUp', 2: 'ArrowRight', 3: 'ArrowDown', 4: 'ArrowLeft' };
-    const send = (code, type) => window.dispatchEvent(new KeyboardEvent(type, { code }));
-    const tap = (c) => {
-      const a = Number(c);
-      if (a === 0) {
-        // The wait key: a real '0' in the log (and it starts a run like any key).
-        send('KeyZ', 'keydown');
-        send('KeyZ', 'keyup');
-        return;
-      }
-      const k = KEY[((a - 1) & 3) + 1];
-      send(k, 'keydown');
-      send(k, 'keyup');
-      if (a >= 5) {
-        send('ShiftLeft', 'keydown');
-        send('ShiftLeft', 'keyup');
-      }
-    };
-    tap(log[0]);
-    for (let k = 1; k < log.length; k++) {
-      while (!(tb.run.log.length >= k && tb.clock.sinceBeat() > 60)) await new Promise((r) => setTimeout(r, 4));
-      tap(log[k]);
-    }
-  }, log);
-}
-
 async function openRoom(page, url, slug) {
   await page.goto(`${url}?debug&room=${slug}`, { waitUntil: 'load' });
   await page.waitForSelector('body[data-state="title"]', { timeout: 10000 });
@@ -340,7 +336,7 @@ async function pauseResume(page, url) {
   await openRoom(page, url, 'cellar');
   await page.keyboard.press('KeyZ'); // starts the run and the music
   await page.waitForFunction(() => window.tb.locked === true, { timeout: 5000 });
-  await page.keyboard.down('KeyZ'); // keep waiting every beat
+  await autoWait(page, true); // a wait on every beat, as a player keeping time would
   await sleep(600);
   await setHidden(page, true);
   await page.waitForFunction(() => document.body.dataset.paused === '1' && window.tb.audio.ctx.state === 'suspended', { timeout: 3000 });
@@ -349,10 +345,8 @@ async function pauseResume(page, url) {
   const stillFrozen = await page.evaluate(() => window.tb.clock.lastBeat);
   check(stillFrozen === frozen, `qa: no beats while hidden (${frozen} -> ${stillFrozen})`);
   await setHidden(page, false);
-  await page.keyboard.up('KeyZ');
   const t0 = performance.now();
   await page.keyboard.press('KeyX'); // any key unpauses
-  await page.keyboard.down('KeyZ');
   const ok = await page
     .waitForFunction((b) => window.tb.clock.lastBeat > b, { timeout: 3000, polling: 'raf' }, frozen)
     .then(() => true)
@@ -361,22 +355,23 @@ async function pauseResume(page, url) {
   const b1 = await page.evaluate(() => window.tb.clock.lastBeat);
   await sleep(2000);
   const b2 = await page.evaluate(() => window.tb.clock.lastBeat);
-  await page.keyboard.up('KeyZ');
+  await autoWait(page, false);
   const after = await page.evaluate(() => [window.tb.audio.ctx.state, window.tb.locked]);
   check(ok && ms < 500, `qa: first beat ${ms.toFixed(0)} ms after showing the tab`);
   check(b1 - frozen <= 2, `qa: no jump over the paused time (beat ${frozen} -> ${b1})`);
-  check(b2 - b1 >= 10, `qa: steady beats for 2 s after resume (${b2 - b1} beats, audio ${after[0]}, locked ${after[1]})`);
+  // A beat is 319 ms now (an 8th note at 94 BPM): 2 s holds 6 of them.
+  check(b2 - b1 >= 5, `qa: steady beats for 2 s after resume (${b2 - b1} beats, audio ${after[0]}, locked ${after[1]})`);
 }
 
 /** Visual QA captures: a fall, a death by damage and its rewind, then every launch room played through its proof. */
 async function qa(page, url) {
   await pauseResume(page, url);
 
-  // Fall: The Leap has a pit two tiles east of the start; hold Right.
+  // Fall: The Leap has a pit two tiles east of the start; Right on the beat until the hero drops in.
   await openRoom(page, url, 'leap');
-  await page.keyboard.down('ArrowRight');
+  await page.keyboard.press('KeyZ'); // starts the game, not judged
+  for (let i = 0; i < 4 && (await page.evaluate(() => document.body.dataset.state)) !== 'dying'; i++) await pressOnBeat(page, 'ArrowRight');
   await page.waitForSelector('body[data-state="dying"]', { timeout: 5000 });
-  await page.keyboard.up('ArrowRight');
   await sleep(250);
   await page.screenshot({ path: OUT + 'qa-fall.png' });
   await page.waitForSelector('body[data-state="play"]', { timeout: 4000 });
@@ -384,8 +379,9 @@ async function qa(page, url) {
 
   // Damage: in Cellar Door, stop beside the slime and let it hit three times.
   await openRoom(page, url, 'cellar');
-  await drive(page, '22222233');
-  await page.waitForSelector('body[data-state="dying"]', { timeout: 8000 });
+  await page.keyboard.press('KeyZ');
+  await driveLog(page, '22222233');
+  await page.waitForSelector('body[data-state="dying"]', { timeout: 12000 });
   await sleep(120);
   await page.screenshot({ path: OUT + 'qa-death.png' });
   await page.waitForSelector('body[data-state="rewind"]', { timeout: 3000 });
@@ -406,8 +402,9 @@ async function qa(page, url) {
   };
   for (const [slug, [proof, when]] of Object.entries(rooms)) {
     await openRoom(page, url, slug);
-    const driving = drive(page, proof);
-    await page.waitForFunction(`(() => { const s = window.tb.run.snap; return ${when}; })()`, { timeout: 15000, polling: 'raf' });
+    await page.keyboard.press('KeyZ'); // starts the game, not judged
+    const driving = driveLog(page, proof);
+    await page.waitForFunction(`(() => { const s = window.tb.run.snap; return ${when}; })()`, { timeout: 25000, polling: 'raf' });
     await page.screenshot({ path: OUT + `qa-${slug}.png` });
     await driving;
     await page.waitForSelector('body[data-state="clear"]', { timeout: 5000 }).catch(() => {});
@@ -419,19 +416,19 @@ async function qa(page, url) {
 
   // A sim exception mid-run shows the error panel with a reload hint (not a frozen page).
   await openRoom(page, url, 'cellar');
-  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowRight'); // starts the game, not judged
   crashDrill = true;
   await page.evaluate(() => {
     window.tbStep = () => {
       throw new Error('smoke: simulated sim crash');
     };
   });
-  await page.keyboard.down('ArrowRight');
+  // Right on the first judged beat: its step throws.
+  await pressOnBeat(page, 'ArrowRight', 1, { settle: false }).catch(() => {});
   const shown = await page
-    .waitForFunction(() => document.body.dataset.state === 'error' && !document.querySelector('#boot-error').hidden, { timeout: 2000 })
+    .waitForFunction(() => document.body.dataset.state === 'error' && !document.querySelector('#boot-error').hidden, { timeout: 5000 })
     .then(() => true)
     .catch(() => false);
-  await page.keyboard.up('ArrowRight');
   const msg = await page.$eval('#boot-error', (el) => el.textContent);
   await page.screenshot({ path: OUT + 'qa-error.png' });
   check(shown && /Reload the page/.test(msg), `qa: a sim exception shows the error panel (${msg})`);

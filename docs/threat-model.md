@@ -77,6 +77,14 @@ chain. Anyone can replay a known route. The board keeps the first finder of each
 route, and stars are personal, so copying a route earns stars but not someone
 else's board slot.
 
+### Timing is never verified
+
+The chain replays a log of actions, one per beat, and never sees when a key went
+down. The on-the-beat rule (an off-beat press costs a step) is a client rule, so
+a log made with a script, an editor or a search needs no rhythm at all. A
+perfect log can be searched offline, as before; see "Bots can play" below.
+What the rule changes is how people play, not what the chain accepts.
+
 ### Commit-reveal only covers the mempool
 
 It stops a new route being copied between broadcast and inclusion, for the
