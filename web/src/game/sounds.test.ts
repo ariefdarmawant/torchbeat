@@ -1,38 +1,73 @@
 import { describe, expect, it } from 'vitest';
-import { beatSounds, cueTime, type SoundSink } from './sounds';
+import { aheadTime, BeatSounds, type SoundSink } from './sounds';
 import { Run, type BeatResult } from './run';
 import { ROOMS } from './rooms';
-import { Clock, type TimeSource } from './clock';
+import { Clock } from './clock';
 import { EV } from './simbridge';
 import type { Taken } from './input';
 import type { Sfx } from '../audio/audio';
-import type { TrapCue } from '../audio/traps';
+import { AHEAD_VOICES, trapCues, type TrapCue, type TrapVoice } from '../audio/traps';
 import { loadNodeSim } from '../test/nodesim';
 
 const room = (slug: string) => ROOMS.find((r) => r.slug === slug)!;
 const width = (slug: string) => room(slug).grid.indexOf('\n');
 const press = (action: number): Taken => ({ action, source: 'press' });
 const held = (action: number): Taken => ({ action, source: 'held' });
+/** A tick in the fake sink's ms. */
+const P = 160;
 
-/** Records what beatSounds asks the audio engine for. */
+interface Sched {
+  key: TrapVoice | Sfx;
+  /** When it sounds (fake context ms). */
+  t: number;
+  ahead: boolean;
+  cancelled: boolean;
+}
+
+/**
+ * Records what BeatSounds asks of the audio engine, on a fake context clock
+ * (`now`, ms). Like the engine, a time that has passed plays now, and
+ * cancelAhead drops whatever has not started yet.
+ */
 class Sink implements SoundSink {
+  now = 0;
   plays: Sfx[] = [];
-  traps: { cues: TrapCue[]; atMs: number }[] = [];
+  sched: Sched[] = [];
+  cancels = 0;
+  get nowMs(): number {
+    return this.now;
+  }
   play(name: Sfx): void {
     this.plays.push(name);
   }
   trapAt(cues: readonly TrapCue[], atMs: number): void {
-    this.traps.push({ cues: [...cues], atMs });
+    const t = Math.max(this.now, atMs);
+    for (const c of cues) this.sched.push({ key: c.voice, t, ahead: t > this.now, cancelled: false });
   }
-  reset(): void {
-    this.plays = [];
-    this.traps = [];
+  sfxAt(name: Sfx, atMs: number): void {
+    const t = Math.max(this.now, atMs);
+    this.sched.push({ key: name, t, ahead: t > this.now, cancelled: false });
+  }
+  cancelAhead(): void {
+    this.cancels++;
+    for (const s of this.sched) if (s.t > this.now) s.cancelled = true;
+  }
+  /** What will sound (or has), by tick index. */
+  live(): Map<number, (TrapVoice | Sfx)[]> {
+    const out = new Map<number, (TrapVoice | Sfx)[]>();
+    for (const s of this.sched) {
+      if (s.cancelled) continue;
+      const b = Math.floor(s.t / P);
+      out.set(b, [...(out.get(b) ?? []), s.key].sort());
+    }
+    return out;
   }
 }
 
 /**
- * The glide build's hero sounds (main.ts sounds() at 69b8ba8), without the two
- * it hands to the trap voices: the gargoyle's fireball and the spike rattle.
+ * The glide build's hero sounds (main.ts sounds() at 69b8ba8), without the
+ * gargoyle's fireball and the spike rattle (trap voices now) and the arrow
+ * release (scheduled a tick ahead now).
  */
 function glideHero(res: BeatResult, undone: BeatResult | null, bumpQuiet: boolean): Sfx[] {
   const out: Sfx[] = [];
@@ -48,120 +83,248 @@ function glideHero(res: BeatResult, undone: BeatResult | null, bumpQuiet: boolea
   if (ev & EV.Chest) out.push('chest');
   if (ev & EV.Gate) out.push('gate');
   if (ev & EV.Crumble) out.push('crumble');
-  if (ev & EV.Fire) {
-    const snap = res.snap;
-    const fresh = snap.projs.filter((p) => snap.mons.some((m) => m.alive && m.x === p.x && m.y === p.y));
-    if (fresh.some((p) => !p.fire)) out.push('arrow');
-  }
   return out;
 }
 
-describe('beatSounds', () => {
-  it('hero sounds and arrow release unchanged', async () => {
-    const sim = await loadNodeSim();
+/** An arrow left an archer on this tick (the glide build's arrow rule). */
+function arrowLeft(res: BeatResult): boolean {
+  const snap = res.snap;
+  if (!(snap.ev & EV.Fire)) return false;
+  const fresh = snap.projs.filter((p) => snap.mons.some((m) => m.alive && m.x === p.x && m.y === p.y));
+  return fresh.some((p) => !p.fire);
+}
+
+/** Steps a room's proof one tick per P ms through BeatSounds; tick b steps at b * P + 5 (just after it is heard). */
+async function playProof(slug: string, sink: Sink, each?: (res: BeatResult, b: number) => void): Promise<BeatResult[]> {
+  const r = room(slug);
+  const run = new Run(await loadNodeSim(), r, 0);
+  const bs = new BeatSounds(sink);
+  const out: BeatResult[] = [];
+  let b = 0;
+  for (const ch of r.proof) {
+    b++;
+    sink.now = b * P + 5;
+    const res = run.beat(press(Number(ch)))!;
+    bs.step(res, { undone: null, bumpQuiet: false, w: width(slug), beat: b, nextAt: (b + 1) * P, ends: run.state !== 'playing' });
+    each?.(res, b);
+    out.push(res);
+  }
+  run.free();
+  return out;
+}
+
+const predictable = (cues: TrapCue[]) => cues.filter((c) => AHEAD_VOICES.has(c.voice)).map((c) => c.voice);
+
+describe('BeatSounds', () => {
+  it('hero sounds unchanged, the arrow release a tick ahead', async () => {
     let arrows = 0;
     for (const r of ROOMS) {
-      const run = new Run(sim, r, 0);
-      for (const ch of r.proof) {
-        const res = run.beat(press(Number(ch)))!;
-        const sink = new Sink();
-        beatSounds(sink, res, null, false, width(r.slug), 0);
-        expect(sink.plays, `${r.slug} beat ${res.snap.beat}`).toEqual(glideHero(res, null, false));
+      const sink = new Sink();
+      const results = await playProof(r.slug, sink, (res, b) => {
+        expect(sink.plays, `${r.slug} tick ${b}`).toEqual(glideHero(res, null, false));
         expect(sink.plays).not.toContain('fireball');
         expect(sink.plays).not.toContain('spike_rattle');
-        if (sink.plays.includes('arrow')) arrows++;
-        // A quiet bump stays quiet.
-        if (res.snap.ev & EV.Bump) {
-          const quiet = new Sink();
-          beatSounds(quiet, res, null, true, width(r.slug), 0);
-          expect(quiet.plays).not.toContain('bump');
-        }
-      }
-      run.free();
+        expect(sink.plays).not.toContain('arrow');
+        sink.plays = [];
+      });
+      // Every arrow that left on tick b sounds once, at tick b's time.
+      const live = sink.live();
+      results.forEach((res, i) => {
+        const b = i + 1;
+        const n = (live.get(b) ?? []).filter((k) => k === 'arrow').length;
+        expect(n, `${r.slug} tick ${b}`).toBe(arrowLeft(res) ? 1 : 0);
+        if (n) arrows++;
+      });
     }
     expect(arrows).toBeGreaterThan(0); // the gallery's archers release
   });
 
-  it('sends the trap cues to the trap voices at the given time', async () => {
+  it('a quiet bump stays quiet', async () => {
+    const run = new Run(await loadNodeSim(), room('cellar'), 0);
+    const res = run.beat(press(1))!; // into the wall
+    expect(res.snap.ev & EV.Bump).toBeTruthy();
+    for (const quiet of [false, true]) {
+      const sink = new Sink();
+      new BeatSounds(sink).step(res, { undone: null, bumpQuiet: quiet, w: width('cellar'), beat: 1, nextAt: 2 * P, ends: false });
+      expect(sink.plays.includes('bump')).toBe(!quiet);
+    }
+    run.free();
+  });
+
+  it('predicted cues are scheduled one tick ahead at the next beat time', async () => {
     const run = new Run(await loadNodeSim(), room('waltz'), 0);
     const sink = new Sink();
-    beatSounds(sink, run.beat(press(1))!, null, false, width('waltz'), 1234.5);
-    expect(sink.traps).toHaveLength(1);
-    expect(sink.traps[0]!.atMs).toBe(1234.5);
-    expect(sink.traps[0]!.cues.map((c) => c.voice).sort()).toEqual(['hat', 'shaker']);
+    sink.now = 1005;
+    const res = run.beat(press(1))!;
+    new BeatSounds(sink).step(res, { undone: null, bumpQuiet: false, w: width('waltz'), beat: 6, nextAt: 1120, ends: false });
+    const ahead = sink.sched.filter((s) => s.ahead);
+    expect(ahead.length).toBeGreaterThan(0);
+    for (const s of ahead) expect(s.t).toBe(1120);
+    expect(ahead.map((s) => s.key)).toContain('hat');
     run.free();
+  });
+
+  it('no double play: every tick sounds exactly the beat-bound voices it gave, once', async () => {
+    for (const r of ROOMS) {
+      const sink = new Sink();
+      const w = width(r.slug);
+      const results = await playProof(r.slug, sink);
+      const live = sink.live();
+      results.forEach((res, i) => {
+        const b = i + 1;
+        const got = (live.get(b) ?? []).filter((k) => AHEAD_VOICES.has(k as TrapVoice));
+        expect(new Set(got).size, `${r.slug} tick ${b}: ${got}`).toBe(got.length);
+        const truth = predictable(trapCues(res.prev, res.snap, w)).sort();
+        // Accepted: a monster killed (or the room won) on a tick still gives its predicted cue.
+        // The shaker's 2-tile reach is judged from where the hero stood a tick earlier.
+        const fuzzy = res.snap.won || !!(res.snap.ev & EV.Kill);
+        const firm = (v: string[]) => v.filter((k) => k !== 'shaker' || b === 1);
+        if (fuzzy) expect(got, `${r.slug} tick ${b}`).toEqual(expect.arrayContaining(firm(truth)));
+        else expect(firm(got), `${r.slug} tick ${b}`).toEqual(firm(truth));
+      });
+      // Nothing is left scheduled past the last tick.
+      expect([...live.keys()].every((b) => b <= results.length), r.slug).toBe(true);
+    }
+  });
+
+  it('the first tick, with nothing scheduled ahead, sounds its own cues now', async () => {
+    const run = new Run(await loadNodeSim(), room('waltz'), 0);
+    const sink = new Sink();
+    sink.now = 805;
+    const res = run.beat(press(1))!;
+    new BeatSounds(sink).step(res, { undone: null, bumpQuiet: false, w: width('waltz'), beat: 5, nextAt: 960, ends: false });
+    const nowKeys = sink.sched.filter((s) => !s.ahead).map((s) => s.key);
+    expect(nowKeys).toContain('hat');
+    run.free();
+  });
+
+  it('reactive cues (aim, windup, strike) sound now, on their own tick', async () => {
+    const sink = new Sink();
+    await playProof('gallery', sink);
+    const clicks = sink.sched.filter((s) => s.key === 'click');
+    expect(clicks.length).toBeGreaterThan(0);
+    for (const c of clicks) expect(c.ahead).toBe(false);
+    const gate = new Sink();
+    await playProof('gate', gate);
+    const toms = gate.sched.filter((s) => s.key === 'tom' || s.key === 'tomroll');
+    expect(toms.map((s) => s.key).sort()).toEqual(['tom', 'tomroll']);
+    for (const c of toms) expect(c.ahead).toBe(false);
   });
 
   it('late grace does not repeat trap cues', async () => {
     const sim = await loadNodeSim();
     const w = width('waltz');
-    // Spike Waltz: a wait, then a late left re-plays that beat. Both versions
-    // give the shaker and the hat; the re-play must not sound them again, but
-    // the hero's step (new on the re-play) still plays.
+    // Spike Waltz: tick 1 moves, tick 2 waits (scheduling tick 3 ahead), then a
+    // late left re-plays tick 2. Tick 2's own cues are not sounded again; tick
+    // 3's are re-scheduled from the re-play, once; the hero's step plays.
     const run = new Run(sim, room('waltz'), 0);
     const sink = new Sink();
-    run.beat(press(1));
+    const bs = new BeatSounds(sink);
+    sink.now = P + 5;
+    bs.step(run.beat(press(1))!, { undone: null, bumpQuiet: false, w, beat: 1, nextAt: 2 * P, ends: false });
+    sink.now = 2 * P + 5;
     const wait = run.beat(press(0))!;
-    beatSounds(sink, wait, null, false, w, 100);
-    expect(sink.traps.flatMap((t) => t.cues.map((c) => c.voice)).sort()).toEqual(['hat', 'shaker']);
-    sink.reset();
+    bs.step(wait, { undone: null, bumpQuiet: false, w, beat: 2, nextAt: 3 * P, ends: false });
+    const before = sink.live();
+    sink.plays = [];
+    sink.now = 2 * P + 60;
     const late = run.late(press(4))!;
     expect(late.late).toBe(true);
-    beatSounds(sink, late, wait, false, w, 100);
-    expect(sink.traps.flatMap((t) => t.cues)).toEqual([]);
+    bs.step(late, { undone: wait, bumpQuiet: false, w, beat: 2, nextAt: 3 * P, ends: false });
+    const after = sink.live();
+    expect(after.get(2)).toEqual(before.get(2)); // nothing new on the re-played tick
+    const t3 = after.get(3) ?? [];
+    expect(t3.length).toBeGreaterThan(0);
+    expect(new Set(t3).size).toBe(t3.length); // each voice once
     expect(sink.plays).toContain('step');
     run.free();
 
     // Archers Gallery: a wait out of sight, then a late dash into the archers'
-    // row. The wait gave no click; the re-play does, once.
+    // row. The wait gave no click; the re-play does, once, now.
     const g = new Run(sim, room('gallery'), 0);
     const gw = width('gallery');
-    g.beat(press(1));
-    g.beat(press(1));
+    const gs = new Sink();
+    const gb = new BeatSounds(gs);
+    for (const [b, a] of [[1, 1], [2, 1]] as const) {
+      gs.now = b * P + 5;
+      gb.step(g.beat(press(a))!, { undone: null, bumpQuiet: false, w: gw, beat: b, nextAt: (b + 1) * P, ends: false });
+    }
+    gs.now = 3 * P + 5;
     const gWait = g.beat(press(0))!;
-    sink.reset();
-    beatSounds(sink, gWait, null, false, gw, 200);
-    expect(sink.traps.flatMap((t) => t.cues.map((c) => c.voice))).not.toContain('click');
-    sink.reset();
+    gb.step(gWait, { undone: null, bumpQuiet: false, w: gw, beat: 3, nextAt: 4 * P, ends: false });
+    expect(gs.sched.map((s) => s.key)).not.toContain('click');
+    gs.now = 3 * P + 60;
     const gLate = g.late(press(5))!;
-    beatSounds(sink, gLate, gWait, false, gw, 200);
-    expect(sink.traps.flatMap((t) => t.cues.map((c) => c.voice))).toEqual(['click']);
+    gb.step(gLate, { undone: gWait, bumpQuiet: false, w: gw, beat: 3, nextAt: 4 * P, ends: false });
+    expect(gs.sched.filter((s) => s.key === 'click').map((s) => s.ahead)).toEqual([false]);
     g.free();
   });
 
-  it('catch-up beats schedule at their own times', async () => {
+  it('cancel (restart, room change, pause) drops the cues scheduled ahead', async () => {
     const run = new Run(await loadNodeSim(), room('waltz'), 0);
     const w = width('waltz');
-    let now = 0;
-    const src: TimeSource = { now: () => now };
-    const clock = new Clock(60000 / 94 / 4, src);
-    clock.start();
-    expect(clock.poll()).toEqual([0]);
-    // Locked to the music: beat 1 is heard at 5000 ms.
-    clock.lockTo(src, 5000, 1);
-    now = 5000;
-    expect(clock.poll()).toEqual([1]);
-    // A long frame: two beats fall due at once.
-    now = 5000 + 2 * clock.period + 1;
-    const due = clock.poll();
-    expect(due).toEqual([2, 3]);
     const sink = new Sink();
-    run.beat(press(1)); // start the run
-    for (const [i, b] of (due as number[]).entries()) {
-      const res = run.beat(i === 0 ? press(4) : held(4))!;
-      beatSounds(sink, res, null, false, w, cueTime(clock, true, b));
-    }
-    expect(sink.traps).toHaveLength(2);
-    const [a, b] = sink.traps.map((t) => t.atMs) as [number, number];
-    expect(a).toBeCloseTo(clock.beatTime(2));
-    expect(b - a).toBeCloseTo(clock.period);
+    const bs = new BeatSounds(sink);
+    sink.now = P + 5;
+    bs.step(run.beat(press(1))!, { undone: null, bumpQuiet: false, w, beat: 1, nextAt: 2 * P, ends: false });
+    expect(sink.sched.some((s) => s.ahead && !s.cancelled)).toBe(true);
+    bs.cancel();
+    expect(sink.cancels).toBe(1);
+    expect(sink.sched.filter((s) => s.ahead).every((s) => s.cancelled)).toBe(true);
+    // The next step finds nothing scheduled for it, so it sounds its own cues now.
+    sink.now = 2 * P + 5;
+    const n = sink.sched.length;
+    bs.step(run.beat(held(4))!, { undone: null, bumpQuiet: false, w, beat: 2, nextAt: 3 * P, ends: false });
+    expect(sink.sched.slice(n).filter((s) => !s.ahead).map((s) => s.key)).toContain('hat');
     run.free();
   });
 
-  it('before the music lock, cues play now', () => {
-    const clock = new Clock(160, { now: () => 1e6 });
+  it('a run that ends schedules nothing ahead', async () => {
+    const sink = new Sink();
+    const results = await playProof('cellar', sink);
+    expect(results.at(-1)!.snap.won).toBe(true);
+    expect(sink.sched.every((s) => s.t < (results.length + 1) * P)).toBe(true);
+  });
+
+  it('catch-up beats still give one schedule per beat time', async () => {
+    const run = new Run(await loadNodeSim(), room('waltz'), 0);
+    const w = width('waltz');
+    const sink = new Sink();
+    const bs = new BeatSounds(sink);
+    sink.now = P + 5;
+    bs.step(run.beat(press(1))!, { undone: null, bumpQuiet: false, w, beat: 1, nextAt: 2 * P, ends: false });
+    // A long frame: ticks 2 and 3 step together, late.
+    sink.now = 3 * P + 40;
+    for (const b of [2, 3]) {
+      bs.step(run.beat(held(4))!, { undone: null, bumpQuiet: false, w, beat: b, nextAt: (b + 1) * P, ends: false });
+    }
+    const live = sink.live();
+    for (const b of [2, 3, 4]) {
+      const v = live.get(b) ?? [];
+      expect(v.length, `tick ${b}`).toBeGreaterThan(0);
+      expect(new Set(v).size, `tick ${b}: ${v}`).toBe(v.length);
+    }
+    // The two steps scheduled ahead for their own next beats, one tick apart.
+    const aheadCalls = [...new Set(sink.sched.filter((s) => s.t >= 3 * P).map((s) => s.t))];
+    expect(aheadCalls).toEqual([3 * P + 40, 4 * P]);
+    run.free();
+  });
+});
+
+describe('aheadTime', () => {
+  it('locked to the music: the beat time itself (heard ms)', () => {
+    const clock = new Clock(160, { now: () => 5000 });
     clock.start();
-    expect(cueTime(clock, false, 3)).toBe(0);
-    expect(cueTime(clock, true, 3)).toBe(clock.beatTime(3));
+    expect(aheadTime(clock, true, 123_456, 7)).toBe(clock.beatTime(7));
+  });
+
+  it('before the lock: the context clock now, plus what is left until the beat', () => {
+    let now = 1000;
+    const clock = new Clock(160, { now: () => now });
+    clock.start(); // beat 0 at 1000 perf ms
+    now = 1100;
+    expect(aheadTime(clock, false, 7000, 1)).toBe(7000 + 60);
+    now = 1200; // beat 1 already passed: now
+    expect(aheadTime(clock, false, 7000, 1)).toBe(7000);
   });
 });

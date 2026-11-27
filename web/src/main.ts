@@ -23,7 +23,7 @@ import { AudioEngine, type Sfx } from './audio/audio';
 import { Split, raceVerdict, type GhostPath } from './game/ghost';
 import type { Room } from './game/rooms';
 import type { SkinId } from './game/progress';
-import { beatSounds, cueTime } from './game/sounds';
+import { aheadTime, BeatSounds } from './game/sounds';
 import { Shell } from './ui/shell';
 import { Panels, type DescentView, type RoomView } from './ui/panels';
 import { laneWarnings, type LaneWarning } from './render/lane';
@@ -119,6 +119,8 @@ export class App {
   /** Pauses a run in play while the sign-in modal is open or a text field has the keyboard. */
   private readonly beatHold = new BeatHold();
   private readonly loop: FrameLoop;
+  /** Hero sounds and trap voices; it schedules each next tick's beat-bound cues ahead. */
+  private readonly beatSounds: BeatSounds | null;
 
   constructor(
     private readonly sim: SimApi,
@@ -126,6 +128,7 @@ export class App {
     private readonly audio: AudioEngine | null,
   ) {
     this.clock = new Clock(audio?.beatMs ?? DEFAULT_BEAT_MS, perfTime);
+    this.beatSounds = audio ? new BeatSounds(audio) : null;
     // ?room=<slug> opens another launch room (handy for testing a room).
     const slug = new URLSearchParams(location.search).get('room');
     this.run = new Run(sim, ROOMS[Math.max(0, ROOMS.findIndex((r) => r.slug === slug))]!, 0);
@@ -267,6 +270,7 @@ export class App {
   }
 
   private restart(): void {
+    this.beatSounds?.cancel();
     this.run.restart();
     this.input.clearPresses();
     this.renderer.reset(this.run.snap);
@@ -331,6 +335,7 @@ export class App {
    */
   play(room: Room, relic: number, race: RaceSetup | null, opts: RunOpts = {}): void {
     const fresh = new Run(this.sim, room, relic, opts);
+    this.beatSounds?.cancel();
     this.run.free();
     this.run = fresh;
     this.race = race;
@@ -404,6 +409,7 @@ export class App {
   private pause(hold: HoldReason | null = null): void {
     this.pauseSeq++;
     this.paused = true;
+    this.beatSounds?.cancel();
     this.audio?.suspend();
     if (hold) {
       const held = $('#held');
@@ -633,8 +639,15 @@ export class App {
 
   private sounds(res: BeatResult, undone: BeatResult | null, bumpQuiet: boolean, beat: number): void {
     const au = this.audio;
-    if (!au) return;
-    beatSounds(au, res, undone, bumpQuiet, this.run.room.grid.indexOf('\n'), cueTime(this.clock, this.locked, beat));
+    if (!au || !this.beatSounds) return;
+    this.beatSounds.step(res, {
+      undone,
+      bumpQuiet,
+      w: this.run.room.grid.indexOf('\n'),
+      beat,
+      nextAt: aheadTime(this.clock, this.locked, au.nowMs, beat + 1),
+      ends: this.run.state !== 'playing',
+    });
   }
 
   /**
