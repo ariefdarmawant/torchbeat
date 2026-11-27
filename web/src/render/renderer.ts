@@ -294,13 +294,15 @@ export class Renderer {
     const beat = musicBeat >= 0 ? musicBeat : Math.floor(now / 320);
     const bv = o.beat && !this.cur.dead && this.fixedP === null ? o.beat : null;
     this.beatView = bv;
-    // 1 on a step, settling to 0 over ON_BEAT_MS: the hero's bob and the torches' flare.
-    const onBeat = bv ? clamp01(1 - ((1 - bv.phase) * bv.period) / ON_BEAT_MS) ** 2 : 0;
+    // 1 on a step, settling to 0 over ON_BEAT_MS: the hero's bob and the torches' flare (neither under reduced motion).
+    const onBeat = bv && !this.fx.reducedMotion ? clamp01(1 - ((1 - bv.phase) * bv.period) / ON_BEAT_MS) ** 2 : 0;
 
     ctx.drawImage(this.base, 0, 0);
     this.drawTiles(now);
     this.drawShadows(dt);
     const feet = this.drawRing(now, dt);
+    // Under the monsters and the dark, so every threat drawn later stays on top of it.
+    if (feet) this.drawMiss(now, feet[0], feet[1]);
     const { above: monsAbove, lift } = this.drawMonsters(now, dt, beat, snap);
     const heroLight = this.drawHero(now, dt, beat, snap, onBeat);
     this.fx.draw(ctx, this.atlas, now, false, snap);
@@ -351,7 +353,7 @@ export class Renderer {
     this.drawGhost(now, dt);
     this.drawProjectiles(now, snap);
     this.fx.draw(ctx, this.atlas, now, true, snap);
-    if (feet) this.drawBeatMarks(now, feet[0], feet[1]);
+    if (feet) this.drawCountIn(feet[0], feet[1]);
     ctx.restore();
 
     // Board-wide washes.
@@ -542,7 +544,7 @@ export class Renderer {
         if (ev & (EV.Hit | EV.Kill) && q < 1) frame = skinFrame('step1');
       }
     }
-    if (!moved && onBeat > 0 && !this.fx.reducedMotion) {
+    if (!moved && onBeat > 0) {
       // Standing on the beat: a small dip on the step, feet planted.
       sy *= 1 - 0.08 * onBeat;
       sx *= 1 + 0.04 * onBeat;
@@ -586,7 +588,7 @@ export class Renderer {
    * The beat ring at the hero's feet, under the hero: a faint closed ring, and
    * a gold one that closes onto it from RING_OPEN wider as the step nears. A
    * hit flashes it bright and lets it spread for HIT_MS. Returns the ring's
-   * centre (game px) for the marks drawn above the dark, or null when the beat
+   * centre (game px) for the count-in and the miss mark, or null when the beat
    * is hidden.
    */
   private drawRing(now: number, dt: number): [number, number] | null {
@@ -623,34 +625,42 @@ export class Renderer {
     return [cx, cy];
   }
 
-  /** Above the dark, beside or over the hero: the count-in, and a stumble's "miss". */
-  private drawBeatMarks(now: number, cx: number, cy: number): void {
+  /** A small label in the game's font on a dark drop line, in game px. */
+  private beatLabel(text: string, x: number, y: number, size: number, color: string, align: CanvasTextAlign, alpha = 1): void {
+    const { ctx } = this;
+    ctx.globalAlpha = alpha;
+    ctx.font = `${size}px ${FONT}`;
+    ctx.textAlign = align;
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = 'rgba(10, 7, 5, 0.85)';
+    ctx.fillText(text, x, y + 1);
+    ctx.fillStyle = color;
+    ctx.fillText(text, x, y);
+    ctx.globalAlpha = 1;
+  }
+
+  /**
+   * Above the dark, beside the hero (on the side with more room, never over
+   * it): the count-in beats left, or "Ready" while the music locks the grid.
+   */
+  private drawCountIn(cx: number, cy: number): void {
+    const bv = this.beatView;
+    if (!bv || (!bv.locking && bv.countIn <= 0)) return;
+    const right = cx < (this.w * TILE) / 2;
+    const align: CanvasTextAlign = right ? 'left' : 'right';
+    if (bv.locking) this.beatLabel('Ready', right ? cx + 10 : cx - 10, cy - 7, 7, INK, align);
+    else this.beatLabel(String(bv.countIn), right ? cx + 11 : cx - 11, cy - 7, 11, INK, align);
+  }
+
+  /** A stumble's "miss" over the hero's head for at most a beat, drawn under the monsters, the dark and every threat. */
+  private drawMiss(now: number, cx: number, cy: number): void {
     const bv = this.beatView;
     if (!bv) return;
-    const { ctx } = this;
-    const label = (text: string, x: number, y: number, color: string, align: CanvasTextAlign, alpha = 1) => {
-      ctx.globalAlpha = alpha;
-      ctx.font = `7px ${FONT}`;
-      ctx.textAlign = align;
-      ctx.textBaseline = 'middle';
-      ctx.fillStyle = 'rgba(10, 7, 5, 0.85)';
-      ctx.fillText(text, x, y + 1);
-      ctx.fillStyle = color;
-      ctx.fillText(text, x, y);
-      ctx.globalAlpha = 1;
-    };
-    // Beside the hero, on the side with more room, never over it.
-    const right = cx < (this.w * TILE) / 2;
-    const sx = right ? cx + 10 : cx - 10;
-    const align: CanvasTextAlign = right ? 'left' : 'right';
-    if (bv.locking) label('Ready', sx, cy - 7, INK, align);
-    else if (bv.countIn > 0) label(String(bv.countIn), sx, cy - 7, GOLD, align);
     const missT = now - this.missAt;
     const missMs = Math.min(MISS_MS, bv.period);
-    if (missT >= 0 && missT < missMs) {
-      const f = missT / missMs;
-      label('miss', cx, cy - 19 - Math.round(2 * f), RED, 'center', f < 0.6 ? 1 : 1 - (f - 0.6) / 0.4);
-    }
+    if (missT < 0 || missT >= missMs) return;
+    const f = missT / missMs;
+    this.beatLabel('miss', cx, cy - 19 - Math.round(2 * f), 7, RED, 'center', f < 0.6 ? 1 : 1 - (f - 0.6) / 0.4);
   }
 
   /**

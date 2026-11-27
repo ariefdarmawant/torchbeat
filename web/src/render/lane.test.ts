@@ -113,13 +113,13 @@ describe('laneWarnings', () => {
 });
 
 describe('laneTicks', () => {
-  it('marks the kick on every fourth clock beat, starting at the beat now', () => {
-    expect(laneTicks(5, 8, []).map((t) => t.kick)).toEqual([false, false, false, true, false, false, false, true]);
-    expect(laneTicks(8, 4, []).map((t) => t.kick)).toEqual([true, false, false, false]);
+  it('marks the kick on every second clock beat (a quarter note of 8th-note steps), starting at the beat now', () => {
+    expect(laneTicks(5, 8, []).map((t) => t.kick)).toEqual([false, true, false, true, false, true, false, true]);
+    expect(laneTicks(8, 4, []).map((t) => t.kick)).toEqual([true, false, true, false]);
   });
 
   it('starts at beat 0 before the clock runs', () => {
-    expect(laneTicks(-1, 4, []).map((t) => t.kick)).toEqual([true, false, false, false]);
+    expect(laneTicks(-1, 4, []).map((t) => t.kick)).toEqual([true, false, true, false]);
   });
 
   it('marks the tick each warning lands on', () => {

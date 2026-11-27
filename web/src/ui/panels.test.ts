@@ -197,7 +197,7 @@ describe('Panels', () => {
       { label: 'Gargoyle fires', inBeats: 2 },
     ]);
     const ticks = els.lane.byClass('tick');
-    expect(ticks.map((t) => t.classList.contains('kick')).slice(0, 6)).toEqual([false, true, false, false, false, true]);
+    expect(ticks.map((t) => t.classList.contains('kick')).slice(0, 6)).toEqual([false, true, false, true, false, true]);
     expect(ticks.map((t) => t.classList.contains('threat')).slice(0, 4)).toEqual([false, true, true, false]);
     expect(els.lane.byClass('chip-warn').map((c) => c.textContent)).toEqual(['Spikes rise in 1', 'Gargoyle fires in 2']);
     panels.lane(8, []);
