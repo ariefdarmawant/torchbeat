@@ -1,10 +1,11 @@
 # Torchbeat
 
-**A rhythm dungeon on gno.land that its players build together.** Every room is
-its own realm, all rooms share one world map, and the chain replays every clear
-with the same engine you play in the browser. Only a replayed clear counts.
+**A rhythm dungeon on gno.land with ten new floors every day.** Everyone gets
+the same Daily Descent, the chain replays every counted floor with the same
+engine you play in the browser, and the rooms around it are realms that players
+build. Only a replayed clear counts.
 
-![Cellar Door: the hero glides next to a slime while the beat lane counts down to its attack](docs/media/play.png)
+![Daily Descent floor 3: the hero by a spike trap, the side panel counting beat 8 of 240 and the all-time total](docs/media/play.png)
 
 [Play it](#play-it) · [How it works](#how-it-works) · [Daily Descent](#daily-descent) · [Build a room](#build-a-room) · [Build on it](#build-on-it) · [Deploy](#deploy-your-own) · [Costs](#costs) · [Limits](#limits)
 
@@ -14,11 +15,15 @@ Onyx yet (see [What has been checked](#what-has-been-checked)).
 
 ## What it is
 
-The dungeon is one shared world map on gno.land, and it grows wherever people
-build. You explore by clearing rooms: a room opens to you once you have cleared
-a room next to it.
+The game opens on today's Daily Descent: ten floors drawn from the date alone,
+the same for every player, new at 00:00 UTC. Clear them in one attempt with the
+hearts you carry from floor to floor, and the day's board on chain ranks how
+deep and how fast you went.
 
-Each room is a short real-time crawl on a beat. Hold a direction and the hero
+Around it is a world of rooms on one shared map, and it grows wherever people
+build. A room opens to you once you have cleared a room next to it.
+
+Each floor and room is a short real-time crawl on a beat. Hold a direction and the hero
 glides tile to tile, spikes rise on the kick drum, archers draw their aim line
 before they fire, and a dash can shove a slime into a pit. When you clear a
 room, the hub realm replays your inputs beat by beat, and each room's best run
@@ -29,17 +34,16 @@ plays back as an animation drawn by the chain on the room's gno.land page.
 - **Rooms are realms.** Anyone can paint a room in the Forge and publish it
   from their own namespace onto the map. Rooms are data: no room code runs
   while anyone plays.
-- **Daily Descent.** Ten floors a UTC day, drawn from the date alone and the
-  same for everyone, with a board the chain keeps by replaying every counted
-  floor.
+- **A new descent every day.** Ten floors a UTC day with a board the chain
+  keeps by replaying every counted floor, plus your streak and all-time totals.
 - **One signature to sign in.** After that, a session key signs every clear in
   the background, with no popups.
 - **The Tavern.** The game's chat is a realm in another namespace that only
   dungeon clearers can post to, built on the hub's public read API.
 
 <p>
-  <img src="docs/media/world.png" alt="The world map: six launch rooms around the hub, with stars on a cleared room" width="49%">
-  <img src="docs/media/descent.png" alt="Daily Descent floor 1 of 10, with a gargoyle and cracked floor tiles" width="49%">
+  <img src="docs/media/map-descent.png" alt="The map's first view: today's ten floors as small plans, marked cleared, next or locked" width="49%">
+  <img src="docs/media/map-rooms.png" alt="The map's Rooms view: six launch rooms around the hub, with stars on a cleared room" width="49%">
 </p>
 
 ## Play it
@@ -52,8 +56,9 @@ bash wasm/build.sh            # compiles the engine to web/public/sim.wasm
 cd web && npm ci && npm run dev
 ```
 
-The game opens straight into Cellar Door. The first key starts the music and
-the run. Guest clears are kept in the browser; after you sign in with Adena,
+The game opens on today's Daily Descent: any key starts the music and floor 1.
+The first time a room holds a monster or trap you have not met, a short hint
+says how to get past it. Guest clears are kept in the browser; after you sign in with Adena,
 "Claim your N clears" submits them in order.
 
 A build for Onyx needs `VITE_TB_HUB`, the hub it reads and signs for
@@ -70,9 +75,8 @@ launch rooms also play offline until it answers.
 | Shift or Space | dash 2 tiles (crosses one pit or spike tile, shoves a monster) |
 | Z or `.` | wait one beat |
 | R | restart (death rewinds 2 seconds, then restarts by itself); in the Daily Descent, a new attempt |
-| D | on the title card: the Daily Descent (the header's button works too) |
-| Enter | next room, after a clear |
-| M | world map: rooms, races against the best run, sign-in, saves |
+| Enter | next floor or room, after a clear |
+| M | the map: today's ten floors first; Tab switches to the rooms, their races and the relic and hero pickers |
 | F | the Forge, the room editor |
 | N | mute |
 
@@ -147,8 +151,8 @@ The full design is in [docs/design.md](docs/design.md).
 
 Ten floors a UTC day. `gen` draws them from the day number alone, so every
 player gets the same floors, and the browser draws them itself (the generator
-runs in the same WebAssembly build as the engine). Press D on the title card,
-or the header's "Daily descent", to start.
+runs in the same WebAssembly build as the engine). Any key on the title card
+starts it, and so does the header's "Daily descent".
 
 The rules:
 
