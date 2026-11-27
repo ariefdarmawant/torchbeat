@@ -88,10 +88,20 @@ var (
 )
 
 // noteResult records r as rec's result for bd's day if it beats their best
-// of that day, and enters it on the board.
+// of that day, adds its new floors to rec's totals, and enters it on the
+// board.
 func noteResult(rec *Record, bd *DayBoard, r Row) {
-	if old, ok := ringGet(rec.Days, bd.Day); ok && !r.better(&old) {
+	old, ok := ringGet(rec.Days, bd.Day)
+	if ok && !r.better(&old) {
 		return
+	}
+	// The day's best only grows, so its new floors add to the all-time total.
+	if !ok {
+		rec.Played++
+		old.Floors = 0
+	}
+	if r.Floors > old.Floors {
+		rec.Total += uint32(r.Floors - old.Floors)
 	}
 	rec.Days = ringSet(rec.Days, bd.Day, &r)
 	enterBoard(bd, r)

@@ -47,8 +47,8 @@ func main(cur realm) {
 }
 
 // Gas:
-// 1599640
+// 1600440
 
 // Storage:
 // gno.land/r/alice/player: 0
-// gno.land/r/tbdev/torchbeat/descent: 2426
+// gno.land/r/tbdev/torchbeat/descent: 2506

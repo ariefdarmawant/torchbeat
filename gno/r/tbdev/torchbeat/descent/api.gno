@@ -88,10 +88,12 @@ func Attempt(addr string) string {
 }
 
 // Player returns the address's records: {"deepest":N,"streak":N,"longest":N,
-// "days":[{"day":..,"floors":..,"beats":..,"damage":..,"height":..}]}.
-// deepest is the most floors cleared in one attempt, ever; streak the run of
-// consecutive UTC days (by attempt day) that reached floor 3, 0 once a whole
-// day has passed without; longest the longest such run. days lists the best
+// "total":N,"played":N,"days":[{"day":..,"floors":..,"beats":..,"damage":..,
+// "height":..}]}. deepest is the most floors cleared in one attempt, ever;
+// streak the run of consecutive UTC days (by attempt day) that reached floor
+// 3, 0 once a whole day has passed without; longest the longest such run;
+// total the floors of every day's best attempt added up; played the days with
+// a floor cleared. days lists the best
 // attempt of each day still kept (today and the 7 before), newest first.
 func Player(addr string) string {
 	var p Record
@@ -106,6 +108,10 @@ func Player(addr string) string {
 	b = appendInt(b, int(liveStreak(&p, t)))
 	b = appendField(b, "longest", false)
 	b = appendInt(b, int(p.Longest))
+	b = appendField(b, "total", false)
+	b = appendInt(b, int(p.Total))
+	b = appendField(b, "played", false)
+	b = appendInt(b, int(p.Played))
 	b = appendField(b, "days", false)
 	b = append(b, '[')
 	first := true

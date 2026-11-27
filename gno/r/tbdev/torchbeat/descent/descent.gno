@@ -60,6 +60,8 @@ type Record struct {
 	Streak    uint16 // consecutive days reaching streakFloor, ending StreakDay
 	Longest   uint16
 	StreakDay uint32
+	Total     uint32 // floors cleared: the sum of each day's best attempt
+	Played    uint16 // days with at least one floor cleared
 }
 
 // cleared is the number of floors the attempt has cleared.

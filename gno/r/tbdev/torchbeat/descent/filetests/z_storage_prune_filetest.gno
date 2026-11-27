@@ -83,4 +83,4 @@ func main(cur realm) {
 
 // Storage:
 // gno.land/r/alice/player: 0
-// gno.land/r/tbdev/torchbeat/descent: 183857
+// gno.land/r/tbdev/torchbeat/descent: 187937

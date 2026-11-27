@@ -244,6 +244,8 @@ interface DayData {
 
 interface Saved {
   days: Record<string, DayData>;
+  /** All time: floors of each day's best attempt added up, and the days with one. */
+  t?: { f: number; d: number };
 }
 
 const isCount = (v: unknown, max = Number.MAX_SAFE_INTEGER): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= max;
@@ -289,8 +291,10 @@ function load(store: Store | null): Saved {
     return { days: {} };
   }
   const days: Record<string, DayData> = {};
+  const rt = (raw as { t?: { f?: unknown; d?: unknown } } | null)?.t;
+  const t = rt && isCount(rt.f) && isCount(rt.d) ? { f: rt.f, d: rt.d } : undefined;
   const src = (raw as { days?: unknown } | null)?.days;
-  if (!src || typeof src !== 'object' || Array.isArray(src)) return { days };
+  if (!src || typeof src !== 'object' || Array.isArray(src)) return { days, ...(t ? { t } : {}) };
   for (const [k, v] of Object.entries(src as Record<string, unknown>)) {
     const day = Number(k);
     if (!isCount(day) || !v || typeof v !== 'object') continue;
@@ -307,7 +311,7 @@ function load(store: Store | null): Saved {
     const r = b ? readRun(d.r, b) : undefined;
     if (r) days[k].r = r;
   }
-  return { days };
+  return { days, ...(t ? { t } : {}) };
 }
 
 /** localStorage, or null when the browser refuses it. */
@@ -359,6 +363,12 @@ export class DescentStore {
     return { day, attempt: d.b.attempt, id: d.r.id, ended: !!d.r.e, clears: d.r.clears.map((c) => ({ ...c })) };
   }
 
+  /** All-time floors (each day's best attempt added up) and days played, on this browser. */
+  totals(): { floors: number; days: number } {
+    const t = load(this.store).t ?? this.data.t;
+    return { floors: t?.f ?? 0, days: t?.d ?? 0 };
+  }
+
   floorBest(day: number, n: number): FloorBest | null {
     return this.data.days[day]?.f[n] ?? null;
   }
@@ -373,6 +383,9 @@ export class DescentStore {
     if (better) d.f[c.floor] = { beats: c.beats, damage: c.damage, log: c.log, relic: c.relic, hp: c.hp, at };
     const s = run.summary(at);
     if (!d.b || betterSummary(s, d.b)) {
+      // The day's best only grows: its new floors (and a first day) add to the totals.
+      const t = load(this.store).t ?? this.data.t ?? { f: 0, d: 0 };
+      this.data.t = { f: t.f + Math.max(0, s.floors - (d.b?.floors ?? 0)), d: t.d + (d.b ? 0 : 1) };
       d.b = s;
       d.r = { id: run.id, clears: run.clears.map((c) => ({ ...c })), ...(run.ended ? { e: true } : {}) };
     }
@@ -423,7 +436,7 @@ export class DescentStore {
     const today = todayUTC(this.now());
     const stored = load(this.store);
     // Days only this page has (storage refused an earlier write) are kept.
-    this.data = { days: { ...this.data.days, ...stored.days, [writing]: this.day(writing) } };
+    this.data = { days: { ...this.data.days, ...stored.days, [writing]: this.day(writing) }, ...(this.data.t ?? stored.t ? { t: this.data.t ?? stored.t } : {}) };
     for (const k of Object.keys(this.data.days).map(Number)) {
       if (k !== writing && (k <= today - KEEP_DAYS || k > today + 1)) delete this.data.days[k];
     }

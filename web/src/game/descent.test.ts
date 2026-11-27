@@ -289,6 +289,25 @@ describe('DescentStore and localBest', () => {
     expect(new DescentStore(mem).nextAttempt(dayD + 1)).toBe(1);
   });
 
+  it("adds each day's best floors to all-time totals that outlive the kept days", () => {
+    const mem = memStore();
+    const store = new DescentStore(mem);
+    expect(store.totals()).toEqual({ floors: 0, days: 0 });
+    recorded(store, dayD, [[10, 0], [12, 1]], 100);
+    expect(store.totals()).toEqual({ floors: 2, days: 1 });
+    recorded(store, dayD, [[5, 0]], 200); // fewer floors: nothing new
+    recorded(store, dayD, [[8, 0], [9, 0]], 250); // same floors, faster: nothing new
+    expect(store.totals()).toEqual({ floors: 2, days: 1 });
+    recorded(store, dayD, [[8, 0], [9, 0], [7, 0]], 300);
+    expect(store.totals()).toEqual({ floors: 3, days: 1 });
+    recorded(store, dayD + 1, [[5, 0]], 400);
+    expect(new DescentStore(mem).totals()).toEqual({ floors: 4, days: 2 });
+    // Days drop out of storage after a week; the totals stay.
+    const later = new DescentStore(mem, () => (dayD + 30) * 86400000);
+    recorded(later, dayD + 30, [[6, 0]], 500);
+    expect(new DescentStore(mem).totals()).toEqual({ floors: 5, days: 3 });
+  });
+
   it('keeps each floor best with the relic and HP it started from, and serves it as the ghost', () => {
     const mem = memStore();
     const store = new DescentStore(mem);

@@ -571,8 +571,8 @@ func TestStreak(cur realm, t *testing.T) {
 func TestPlayerJSON(cur realm, t *testing.T) {
 	reset()
 	at(noon(dayD))
-	uassert.Equal(t, `{"deepest":0,"streak":0,"longest":0,"days":[]}`, Player(alice.String()))
-	uassert.Equal(t, `{"deepest":0,"streak":0,"longest":0,"days":[]}`, Player("nope"))
+	uassert.Equal(t, `{"deepest":0,"streak":0,"longest":0,"total":0,"played":0,"days":[]}`, Player(alice.String()))
+	uassert.Equal(t, `{"deepest":0,"streak":0,"longest":0,"total":0,"played":0,"days":[]}`, Player("nope"))
 	uassert.Equal(t, "null", Attempt("nope"))
 	start(cross(cur), alice)
 	play(cross(cur), alice, wD1)
@@ -581,7 +581,7 @@ func TestPlayerJSON(cur realm, t *testing.T) {
 	start(cross(cur), alice)
 	playAll(cross(cur), alice, wE1, wE2)
 	h2 := bestOf(dayD+1, alice.String()).Height
-	uassert.Equal(t, `{"deepest":2,"streak":1,"longest":1,"days":[`+
+	uassert.Equal(t, `{"deepest":2,"streak":1,"longest":1,"total":3,"played":2,"days":[`+
 		`{"day":20784,"floors":2,"beats":`+strconv.Itoa(len(wE1+wE2))+`,"damage":0,"height":`+strconv.Itoa(int(h2))+`},`+
 		`{"day":20783,"floors":1,"beats":18,"damage":0,"height":`+strconv.Itoa(int(h1))+`}]}`, Player(alice.String()))
 }
@@ -612,7 +612,7 @@ func TestPruneOldDays(cur realm, t *testing.T) {
 	uassert.True(t, FloorBest(int(dayD+1), 1) != "null")
 	uassert.Equal(t, 1, strings.Count(Board(int(dayD+1)), `"owner"`))
 	// Player pages list the days still kept; deepest and streaks stay.
-	uassert.Equal(t, `{"deepest":2,"streak":0,"longest":1,"days":[]}`, Player(bob.String()))
+	uassert.Equal(t, `{"deepest":2,"streak":0,"longest":1,"total":2,"played":1,"days":[]}`, Player(bob.String()))
 	uassert.True(t, strings.Contains(Player(alice.String()), `"day":20784`))
 	uassert.False(t, strings.Contains(Player(alice.String()), `"day":20783`))
 }
@@ -747,4 +747,27 @@ func TestPackedRows(t *testing.T) {
 	uassert.Equal(t, len(bd.Rows), j)
 	uassert.True(t, r0 == Row{Owner: bob, Floors: 10, Beats: 1600, Damage: 30, Height: 1 << 40})
 	uassert.True(t, r1 == Row{Owner: alice, Floors: 2, Beats: 40, Damage: 1, Height: 9})
+}
+
+// Total sums each day's best floors and Played counts the days with a floor.
+func TestTotals(cur realm, t *testing.T) {
+	reset()
+	at(noon(dayD))
+	start(cross(cur), alice)
+	play(cross(cur), alice, wD1)
+	uassert.True(t, strings.Contains(Player(alice.String()), `"total":1,"played":1,`))
+	play(cross(cur), alice, wD2)
+	uassert.True(t, strings.Contains(Player(alice.String()), `"total":2,"played":1,`))
+	// A second attempt the same day adds only floors past the day's best.
+	start(cross(cur), alice)
+	playAll(cross(cur), alice, wD1, wD2)
+	uassert.True(t, strings.Contains(Player(alice.String()), `"total":2,"played":1,`))
+	play(cross(cur), alice, wD3)
+	uassert.True(t, strings.Contains(Player(alice.String()), `"total":3,"played":1,`))
+
+	at(noon(dayD + 1))
+	start(cross(cur), alice)
+	playAll(cross(cur), alice, wE1, wE2)
+	uassert.True(t, strings.Contains(Player(alice.String()), `"total":5,"played":2,`))
+	uassert.True(t, strings.Contains(Player(bob.String()), `"total":0,"played":0,`))
 }

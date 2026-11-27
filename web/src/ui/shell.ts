@@ -387,7 +387,7 @@ export class Shell {
     const d = this.activeDescent();
     const day = d?.run.day ?? todayUTC();
     const best = this.descents.best(day);
-    return { day, floors: this.rules.floors, live: d && !d.run.ended ? { floor: d.run.floor, attempt: d.run.attempt } : null, bestToday: best ? best.floors : null };
+    return { day, floors: this.rules.floors, live: d && !d.run.ended ? { floor: d.run.floor, attempt: d.run.attempt } : null, bestToday: best ? best.floors : null, total: this.descents.totals() };
   }
 
   // ----- the Tavern -----

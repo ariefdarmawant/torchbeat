@@ -157,6 +157,12 @@ describe('Panels', () => {
     expect(sec().textContent).toContain('Best today: 6 of 10 floors');
     panels.update({ descent: { day: 20784, floors: 10, live: null, bestToday: null } });
     expect(sec().textContent).toContain('Not played today on this device.');
+    expect(sec().textContent).not.toContain('All time');
+    // All-time totals, once there are any.
+    panels.update({ descent: { day: 20784, floors: 10, live: null, bestToday: 3, total: { floors: 23, days: 4 } } });
+    expect(sec().textContent).toContain('All time: 23 floors over 4 days');
+    panels.update({ descent: { day: 20784, floors: 10, live: null, bestToday: 1, total: { floors: 1, days: 1 } } });
+    expect(sec().textContent).toContain('All time: 1 floor over 1 day');
   });
 
   it('gives the Tavern a heading and leaves both bodies to their panels', () => {

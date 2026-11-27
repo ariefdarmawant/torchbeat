@@ -167,6 +167,8 @@ The rules:
   fewer beats, then less damage, then the earlier commit.
 - Your streak counts consecutive UTC days on which an attempt reached floor 3
   (two floors cleared). It drops to 0 once a whole day passes without one.
+- Your record also keeps all-time totals: each day's best floors added up, and
+  the days you cleared a floor. The side panel and your player page show them.
 - The day is the chain's block time in UTC. An attempt belongs to the day it
   started; a floor committed just before midnight can still be revealed after.
 

@@ -80,8 +80,8 @@ func main(cur realm) {
 // 50 [{"owner":"g1d4jkzum4wfjkgh6lta047h6lta047h6lwvsucs","floors
 
 // Gas:
-// 8516319260
+// 8517904577
 
 // Storage:
 // gno.land/r/alice/player: 0
-// gno.land/r/tbdev/torchbeat/descent: 187800
+// gno.land/r/tbdev/torchbeat/descent: 191880

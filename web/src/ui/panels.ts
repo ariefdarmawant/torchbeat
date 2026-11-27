@@ -58,6 +58,8 @@ export interface DescentView {
   live: { floor: number; attempt: number } | null;
   /** Floors cleared by this device's best attempt today. */
   bestToday: number | null;
+  /** All time on this device: each day's best floors added up, and the days played. */
+  total?: { floors: number; days: number };
 }
 
 export interface PanelState {
@@ -294,11 +296,13 @@ export class Panels {
   }
 
   private renderDescent(): void {
-    const { live, bestToday, floors } = this.state.descent;
+    const { live, bestToday, floors, total } = this.state.descent;
     const best = bestToday === null ? '' : `Best today: ${bestToday} of ${floors} floors`;
+    const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
     const rows: Child[] = live
       ? [this.h('div', 'row', 'Floor ', this.h('b', '', String(live.floor)), ` / ${floors}`), this.h('p', 'muted', [`Attempt ${live.attempt}`, best].filter(Boolean).join(' · '))]
       : [this.h('p', 'muted', best || 'Not played today on this device.')];
+    if (total && total.floors > 0) rows.push(this.h('p', 'muted', `All time: ${plural(total.floors, 'floor')} over ${plural(total.days, 'day')}`));
     this.descentRows.replaceChildren(...rows);
   }
 

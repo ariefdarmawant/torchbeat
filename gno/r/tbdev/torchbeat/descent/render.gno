@@ -83,7 +83,8 @@ func renderPlayer(a string) string {
 	b.WriteString("# " + mdText(displayName(a)) + "\n\n")
 	b.WriteString(playLine())
 	b.WriteString("Deepest: " + count(int(p.Deepest), "floor") + " in one attempt. Streak: " + count(int(liveStreak(&p, t)), "day") +
-		" in a row reaching floor 3 (longest " + strconv.Itoa(int(p.Longest)) + ").\n\n")
+		" in a row reaching floor 3 (longest " + strconv.Itoa(int(p.Longest)) + "). All time: " +
+		count(int(p.Total), "floor") + " over " + count(int(p.Played), "day") + ".\n\n")
 
 	b.WriteString("## Current attempt\n\n")
 	if at := attemptOf(a); at != nil {

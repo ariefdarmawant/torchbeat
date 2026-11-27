@@ -224,7 +224,7 @@ and `Render` run under the node's query ceiling of 3B gas (`DefaultQueryMaxGas`
 in gno.land's `pkg/sdk/vm/keeper.go`). The worst room page costs 255.6M gas to
 render (`render_gas_test.gno` probes). A descent `Reveal` is held to the same
 100M: the worst measured, one adversarial 240-beat log on the heaviest-`Layout`
-floor with a full board, is 83,180,105 gas for the realm's work, about 84.4M
+floor with a full board, is 83,183,192 gas for the realm's work, about 84.4M
 with package loading (`z_gas_full_cap` filetests in the descent realm). That is
 a measured case, not a proven bound. Gas wanted for each transaction comes from
 simulating that call (a fixed limit only when simulation fails), so the fee
@@ -250,9 +250,9 @@ still be revealed after it, but no new commit is taken for an old day's attempt
 window (600 blocks) has closed.
 
 **Deposits grow with players, and pruning keeps them bounded.** Each player
-pays once for a record (2,406 bytes, about 0.24 GNOT) and each day keeps one
+pays once for a record (2,486 bytes, about 0.25 GNOT) and each day keeps one
 packed board of at most 50 rows plus the ten floor bests. A day's first full
-descent by a new player stores 5,553 bytes (about 0.56 GNOT); an improving
+descent by a new player stores 5,713 bytes (about 0.57 GNOT); an improving
 reveal about 162 bytes (the descent realm's storage filetests). A day more than
 7 days old is cut down to its winner, one day per `Start`. Freeing storage
 returns its deposit to the account whose transaction freed it, so whoever's

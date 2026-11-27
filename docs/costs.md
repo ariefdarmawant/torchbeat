@@ -97,7 +97,7 @@ Measured on gno v1.8.0-rc.1:
 | `Commit` | 9,150,048 | `tools/e2e.sh`, gnodev |
 | `Reveal`, floor 1 (18 beats) | 22,335,606 | `tools/e2e.sh`, gnodev |
 | `Reveal`, floors 1 to 10 of one full attempt | 22.7M to 36.7M | `npm run e2e:chain`, gnodev |
-| `Reveal`, worst measured: one adversarial 240-beat log on the heaviest-`Layout` floor, full 50-row board | 83,180,105 (about 84.4M with package loading) | `z_gas_full_cap` filetests in the descent realm, the reveal's share |
+| `Reveal`, worst measured: one adversarial 240-beat log on the heaviest-`Layout` floor, full 50-row board | 83,183,192 (about 84.4M with package loading) | `z_gas_full_cap` filetests in the descent realm, the reveal's share |
 
 The gnodev figures include the transaction's own overhead (signature, package
 loading); the filetest figure is the realm's work alone. The worst measured
@@ -111,8 +111,8 @@ costliest realm path 57,326,314 (day 21181, floor 10), pinned by filetests in
 
 | Storage | Bytes | Deposit |
 |---|---:|---:|
-| your descent record, once (the first `Start`) | 2,406 | 0.24 GNOT |
-| a day's first full descent by a new player, record included | 5,553 | 0.56 GNOT |
+| your descent record, once (the first `Start`) | 2,486 | 0.25 GNOT |
+| a day's first full descent by a new player, record included | 5,713 | 0.57 GNOT |
 | a typical improving `Reveal` | 162 | 0.016 GNOT |
 
 The storage figures come from the descent realm's `z_storage_*` filetests
