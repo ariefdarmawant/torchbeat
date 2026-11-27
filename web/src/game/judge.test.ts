@@ -145,6 +145,36 @@ describe('dash chords', () => {
     expect(j.down(W, t(3) + 60, 3)).toEqual({ beat: 3, judged: { action: 8, verdict: 'hit' } });
   });
 
+  it('a direction stepped, then shift late in the same window, replays as that dash', () => {
+    j.down(E, t(3) - 80, 2);
+    expect(j.take(3, S)).toEqual({ action: 2, verdict: 'hit' });
+    expect(j.down('dash', t(3) + 30, 3)).toEqual({ beat: 3, judged: { action: 6, verdict: 'hit' } });
+  });
+
+  it('the Space variant (a second dash key) replays the same way', () => {
+    j.down(W, t(3) - 40, 2);
+    j.take(3, S);
+    expect(j.down('dash', t(3) + 50, 3)).toEqual({ beat: 3, judged: { action: 8, verdict: 'hit' } });
+  });
+
+  it('a second shift late in a window already dashing changes nothing', () => {
+    j.down(E, t(3) - 80, 2);
+    j.down('dash', t(3) - 70, 2);
+    j.take(3, S);
+    expect(j.down('dash', t(3) + 30, 3)).toBeNull();
+  });
+
+  it('releasing one of two held dash keys keeps the dash', () => {
+    j.down('dash', t(1), 0); // Shift
+    j.down('dash', t(1) + 20, 0); // Space
+    j.up('dash'); // Shift released, Space still held
+    j.down(E, t(3), 2);
+    expect(j.take(3, S)).toEqual({ action: 6, verdict: 'hit' });
+    j.up('dash');
+    j.down(E, t(4), 3);
+    expect(j.take(4, S)).toEqual({ action: 2, verdict: 'hit' });
+  });
+
   it('a late direction equal to the facing dash changes nothing', () => {
     j.down('dash', t(3) - 10, 2);
     j.take(3, S);

@@ -46,7 +46,8 @@ export class BeatJudge {
   private wins = new Map<number, Win>();
   private stumbles = new Set<number>();
   private lastDown = new Map<PressKey, number>();
-  private shiftHeld = false;
+  /** Dash keys (Shift, Space) currently down; they share the 'dash' key, so a count keeps one held when the other is released. */
+  private dashDown = 0;
   private floor = 0;
   private taken: { n: number; judged: Judged; facing: Dir } | null = null;
 
@@ -66,11 +67,19 @@ export class BeatJudge {
   /**
    * A key went down at time t. `stepped` is the last beat already stepped.
    * Returns a replay for that beat only when the press lands in its window and
-   * changes its action (an empty beat gaining one, or a facing-dash turning
-   * into a dash in the pressed direction); otherwise null.
+   * changes its action: an empty beat gaining one, a facing-dash turning into a
+   * dash in the pressed direction, or a plain direction turning into a dash
+   * (Shift or Space arriving after it); otherwise null.
+   *
+   * Call take(stepped) before down(..., stepped) can replay that beat: take
+   * records the facing a Shift-alone dash used. Callers must drop auto-repeat
+   * keydowns (e.repeat): each 'dash' down is counted until its up.
+   *
+   * Known limit: a miss whose stumble beat has already stepped (a long frame
+   * delivering the press event late) is dropped, not applied retroactively.
    */
   down(key: PressKey, t: number, stepped: number): { beat: number; judged: Judged } | null {
-    if (key === 'dash') this.shiftHeld = true;
+    if (key === 'dash') this.dashDown++; // counted before the bounce check: Shift and Space are different keys
     const adj = t + this.offsetMs;
     const { grid, windowMs } = this;
     // Before beat 0's window, or before a held beat's window: not judged, not a miss.
@@ -95,8 +104,9 @@ export class BeatJudge {
     if (!this.apply(win, key) || nearest > stepped) return null;
 
     const fromEmpty = !before.dir && !before.dash && !before.wait;
+    const fromDirOnly = before.dir !== null && !before.dash && !before.wait && win.dash;
     const fromFacingDash = before.dash && !before.dir && !before.wait && win.dir !== null;
-    if (!fromEmpty && !fromFacingDash) return null;
+    if (!fromEmpty && !fromFacingDash && !fromDirOnly) return null;
     const rec = this.taken?.n === nearest ? this.taken : null;
     const facing = rec?.facing ?? 2;
     const action = actionOf(win, facing);
@@ -107,7 +117,7 @@ export class BeatJudge {
   }
 
   up(key: PressKey): void {
-    if (key === 'dash') this.shiftHeld = false;
+    if (key === 'dash') this.dashDown = Math.max(0, this.dashDown - 1);
   }
 
   /** Beat n's action from the presses in its window so far; a Shift-alone dash uses `facing`. */
@@ -124,12 +134,16 @@ export class BeatJudge {
     return judged;
   }
 
-  /** Presses before beat n's window are neither judged nor misses (count-in after a pause). */
+  /**
+   * Presses before beat n's window are neither judged nor misses (count-in
+   * after a pause). On resume call clear() first, then holdUntil(n): clear()
+   * resets the hold.
+   */
   holdUntil(n: number): void {
     this.floor = Math.max(0, n);
   }
 
-  /** Forgets presses and pending misses. Held-key state survives: its keyup still comes. */
+  /** Forgets presses and pending misses. Held dash keys survive: their keyups still come. */
   clear(): void {
     this.wins.clear();
     this.stumbles.clear();
@@ -153,7 +167,7 @@ export class BeatJudge {
     }
     if (win.dir) return false;
     win.dir = key;
-    if (this.shiftHeld) win.dash = true;
+    if (this.dashDown > 0) win.dash = true;
     return true;
   }
 
