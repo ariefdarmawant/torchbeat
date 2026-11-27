@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { aimLine, actsNext, darkLift, hashedTorches, placeTorches, spikeState, tileHash, torchLight, torchReach, uncoveredTiles, wallSprite, TORCH, TORCH_FILL } from './scene';
+import { aimLine, actsNext, darkLift, ghostAlpha, GHOST_ALPHA, hashedTorches, placeTorches, spikeState, tileHash, torchLight, torchReach, uncoveredTiles, wallSprite, TORCH, TORCH_FILL } from './scene';
 import { BANDS } from './light';
 import { KIND, T, descentFloor, type Mon } from '../game/simbridge';
 import { ROOMS } from '../game/rooms';
@@ -188,5 +188,27 @@ describe('torch coverage over real rooms (P1)', () => {
         expect(uncoveredTiles(g.w, g.h, g.tiles, placeTorches(g.w, g.h, g.tiles)), `day ${day} floor ${n}`).toEqual([]);
       }
     }
+  });
+});
+
+describe('ghostAlpha', () => {
+  it('hides the ghost within 2 tiles of the hero', () => {
+    expect(ghostAlpha(0, 1)).toBe(0);
+    expect(ghostAlpha(1, 1)).toBe(0);
+    expect(ghostAlpha(2, 1)).toBe(0);
+  });
+
+  it('is faint at full strength from 3 tiles out, and rises in between', () => {
+    expect(GHOST_ALPHA).toBeLessThanOrEqual(0.25);
+    expect(ghostAlpha(3, 1)).toBeCloseTo(GHOST_ALPHA);
+    expect(ghostAlpha(9, 1)).toBeCloseTo(GHOST_ALPHA);
+    const mid = ghostAlpha(2.5, 1);
+    expect(mid).toBeGreaterThan(0);
+    expect(mid).toBeLessThan(GHOST_ALPHA);
+  });
+
+  it('scales with the end-of-run fade', () => {
+    expect(ghostAlpha(5, 0.5)).toBeCloseTo(GHOST_ALPHA / 2);
+    expect(ghostAlpha(5, 0)).toBe(0);
   });
 });

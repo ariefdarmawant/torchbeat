@@ -214,3 +214,15 @@ export function aimLine(w: number, h: number, tiles: Uint8Array, m: Mon): [numbe
   }
   return out;
 }
+
+/** The ghost's opacity once it is clear of the hero: faint, so it never reads as the hero. */
+export const GHOST_ALPHA = 0.25;
+
+/**
+ * The race ghost's opacity at `dist` tiles from the hero: hidden within 2
+ * tiles, easing in to GHOST_ALPHA at 3, times the end-of-run `fade` (0 to 1).
+ */
+export function ghostAlpha(dist: number, fade: number): number {
+  const s = Math.min(1, Math.max(0, dist - 2));
+  return fade * GHOST_ALPHA * s * s * (3 - 2 * s);
+}

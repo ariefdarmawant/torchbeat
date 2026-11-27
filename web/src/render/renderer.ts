@@ -10,7 +10,7 @@ import { Effects } from './fx';
 import { LightLayer, type Light } from './light';
 import { drawHud, HUD_H, CAPTION_H, type HudInfo } from './hud';
 import { Surround } from './surround';
-import { aimLine, actsNext, darkLift, FACING, placeTorches, spikeState, tileHash, torchGlow, torchLight, wallSprite, TORCH_FLICKER, type Torch } from './scene';
+import { aimLine, actsNext, darkLift, FACING, ghostAlpha, placeTorches, spikeState, tileHash, torchGlow, torchLight, wallSprite, TORCH_FLICKER, type Torch } from './scene';
 import { EV, KIND, T, type Mon, type Snapshot } from '../game/simbridge';
 import type { Room } from '../game/rooms';
 import type { BeatResult } from '../game/run';
@@ -542,8 +542,8 @@ export class Renderer {
   }
 
   /**
-   * The ghost hero, above the dark so it reads anywhere: a pale silhouette
-   * with the skin faintly showing through. It fades out once its run is over.
+   * The ghost hero, above the dark: a faint blue-grey silhouette, hidden near
+   * the hero. It fades out once its run is over.
    */
   private drawGhost(now: number, heroDt: number): void {
     const g = this.ghost;
@@ -562,12 +562,11 @@ export class Renderer {
     const y = Math.round(lerp(prev.y, cur.y, e) * TILE) - 1 + bob;
     const moving = (prev.x !== cur.x || prev.y !== cur.y) && dt < STEP_MS + 40;
     const frame = `hero_${this.skin}_${dash && moving ? 'dash' : moving ? 'step0' : `idle${Math.floor(now / 640) % 2}`}`;
-    // On the hero's own tile the ghost fades away so the hero stays clean (the split line says "level").
+    // Near the hero the ghost hides, so it is never mistaken for the hero (the split line still tracks it).
     const he = easeOut(clamp01(heroDt / STEP_MS));
     const hx = lerp(this.prev.hx, this.cur.hx, he) * TILE;
     const hy = lerp(this.prev.hy, this.cur.hy, he) * TILE;
-    const sep = clamp01((Math.hypot(hx - x, hy - y) / TILE - 0.3) / 0.6);
-    const alpha = fade * 0.75 * sep * sep * (3 - 2 * sep);
+    const alpha = ghostAlpha(Math.hypot(hx - x, hy - y) / TILE, fade);
     if (alpha <= 0.01) return;
     const sprite = this.ghostSprite(frame);
     const ctx = this.ctx;
@@ -580,16 +579,12 @@ export class Renderer {
     }
     ctx.globalAlpha = alpha;
     ctx.drawImage(sprite, 0, 0);
-    // A soft additive pass: it glows a little in the dark.
-    ctx.globalCompositeOperation = 'lighter';
-    ctx.globalAlpha = alpha * 0.35;
-    ctx.drawImage(sprite, 0, 0);
     ctx.restore();
   }
 
   private ghostSprites = new Map<string, HTMLCanvasElement>();
 
-  /** A hero frame washed in pale moonlight blue, keeping a little of its own shading. */
+  /** A hero frame as a flat cold blue-grey silhouette, so it never shows the hero's colours. */
   private ghostSprite(frame: string): HTMLCanvasElement {
     let c = this.ghostSprites.get(frame);
     if (c) return c;
@@ -600,8 +595,7 @@ export class Renderer {
     const g = c.getContext('2d')!;
     g.drawImage(this.atlas.img, f.x, f.y, f.w, f.h, 0, 0, f.w, f.h);
     g.globalCompositeOperation = 'source-atop';
-    g.globalAlpha = 0.8;
-    g.fillStyle = '#c4dcff';
+    g.fillStyle = '#7f93a8';
     g.fillRect(0, 0, f.w, f.h);
     this.ghostSprites.set(frame, c);
     return c;
