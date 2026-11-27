@@ -1,36 +1,46 @@
 # Torchbeat
 
-**A dungeon the gno.land community digs together.** The dungeon is one shared
-world map on gno.land. Every room on it is its own realm, published from its
-builder's namespace, and the map grows wherever people build. You explore by
-clearing rooms: a room opens to you once you have cleared a room next to it.
+**A rhythm dungeon on gno.land that its players build together.** Every room is
+its own realm, all rooms share one world map, and the chain replays every clear
+with the same engine you play in the browser. Only a replayed clear counts.
+
+![Cellar Door: the hero glides next to a slime while the beat lane counts down to its attack](docs/media/play.png)
+
+[Play it](#play-it) · [How it works](#how-it-works) · [Daily Descent](#daily-descent) · [Build a room](#build-a-room) · [Build on it](#build-on-it) · [Deploy](#deploy-your-own) · [Costs](#costs) · [Limits](#limits)
+
+An entry for the gno.land Gnome Tavern hackathon, built and tested on gno
+v1.8.0-rc.1, the version the Onyx testnet runs. The game is not deployed on
+Onyx yet (see [What has been checked](#what-has-been-checked)).
+
+## What it is
+
+The dungeon is one shared world map on gno.land, and it grows wherever people
+build. You explore by clearing rooms: a room opens to you once you have cleared
+a room next to it.
 
 Each room is a short real-time crawl on a beat. Hold a direction and the hero
 glides tile to tile, spikes rise on the kick drum, archers draw their aim line
-before they fire, and a dash can shove a slime into a pit. You play in the
-browser at 60 fps. When you clear a room, the chain replays your inputs beat by
-beat with the same engine, and only a replayed clear counts. Each room's best
-run plays back as an animation drawn by the chain on the room's gno.land page.
+before they fire, and a dash can shove a slime into a pit. When you clear a
+room, the hub realm replays your inputs beat by beat, and each room's best run
+plays back as an animation drawn by the chain on the room's gno.land page.
 
-Every UTC day there is also a Daily Descent: ten floors drawn from the date
-alone, the same for everyone, with a board the chain keeps by replaying every
-counted floor. The Tavern, a realm in another namespace, is the game's chat.
+- **Every clear is replayed on chain.** The engine's `.gno` files compile to
+  WebAssembly for the browser, so the client and the hub run the same code.
+- **Rooms are realms.** Anyone can paint a room in the Forge and publish it
+  from their own namespace onto the map. Rooms are data: no room code runs
+  while anyone plays.
+- **Daily Descent.** Ten floors a UTC day, drawn from the date alone and the
+  same for everyone, with a board the chain keeps by replaying every counted
+  floor.
+- **One signature to sign in.** After that, a session key signs every clear in
+  the background, with no popups.
+- **The Tavern.** The game's chat is a realm in another namespace that only
+  dungeon clearers can post to, built on the hub's public read API.
 
-An entry for the gno.land Gnome Tavern hackathon. Built and tested on gnodev
-v1.8.0-rc.1, the version the Onyx testnet runs. It is not deployed on Onyx yet
-(see [What has been checked](#what-has-been-checked)).
-
-- [Play it](#play-it)
-- [How it works](#how-it-works)
-- [Daily Descent](#daily-descent)
-- [Tavern chat](#tavern-chat)
-- [Build a room](#build-a-room)
-- [Build on it](#build-on-it)
-- [Deploy your own](#deploy-your-own)
-- [Gas and costs](#gas-and-costs)
-- [Limits](#limits)
-- [FAQ](#faq)
-- [Credits](#credits)
+<p>
+  <img src="docs/media/world.png" alt="The world map: six launch rooms around the hub, with stars on a cleared room" width="49%">
+  <img src="docs/media/descent.png" alt="Daily Descent floor 1 of 10, with a gargoyle and cracked floor tiles" width="49%">
+</p>
 
 ## Play it
 
@@ -180,47 +190,10 @@ three relic states, starting from 1 heart: each one clears with zero damage
 (`cd wasm && go run ./cmd/descent -prove -from 2026-11-26 -to 2030-12-31`). So
 an attempt that reaches a floor with 1 heart left can still clear it.
 
-**What it costs.** The gas below is what a transaction used. The fee is set by
-the gas a transaction asks for, gas wanted / 1000 ugnot at Onyx's price, and is
-charged in full whatever it uses, as in [Deploy your own](#deploy-your-own).
-Storage locks 100 ugnot per byte and is returned when that storage is freed.
-Measured on gno v1.8.0-rc.1:
-
-| What | Gas | Source |
-|---|---:|---|
-| `Start` | 9,336,116 | `tools/e2e.sh`, gnodev |
-| `Commit` | 9,150,048 | `tools/e2e.sh`, gnodev |
-| `Reveal`, floor 1 (18 beats) | 22,335,606 | `tools/e2e.sh`, gnodev |
-| `Reveal`, floors 1 to 10 of one full attempt | 22.7M to 36.7M | `npm run e2e:chain`, gnodev |
-| `Reveal`, worst measured: one adversarial 160-beat log on the heaviest-`Layout` floor, full 50-row board | 73,518,602 (about 74.75M with package loading) | `z_gas_full_cap` filetests in the descent realm, the reveal's share |
-
-The gnodev figures include the transaction's own overhead (signature, package
-loading); the filetest figure is the realm's work alone. The worst measured
-reveal is one crafted log, not a proven upper bound. The client sets each
-transaction's gas wanted from a simulation of that very call (a fixed limit
-only when simulation fails), so the fee follows the actual log. A reveal stays
-under the 100M budget the engine is held to: `gen` caps its floors so that the
-costliest `Layout` plus `Parse` is 49,170,812 gas (day 21083, floor 10) and the
-costliest realm path 57,326,314 (day 21181, floor 10), pinned by filetests in
-`gno/p/tbdev/torchbeat/gen/filetests/`.
-
-| Storage | Bytes | Deposit |
-|---|---:|---:|
-| your descent record, once (the first `Start`) | 2,406 | 0.24 GNOT |
-| a day's first full descent by a new player, record included | 5,553 | 0.56 GNOT |
-| a typical improving `Reveal` | 162 | 0.016 GNOT |
-
-The storage figures come from the descent realm's `z_storage_*` filetests
-(`gno/r/tbdev/torchbeat/descent/filetests/`). A day's board and floor bests are
-packed into one object, and a day more than 7 days old is cut down to its
-winner by the next `Start`, so a day's deposit stays small however many players
-it has.
-
-A full ten-floor attempt is 21 transactions. On gnodev it took 42 blocks and
-spent about 1.07 GNOT from the play key, deposits included (`npm run
-e2e:chain`, the day's first descent on a fresh chain). At Onyx's block time of
-about 3.5 s that is roughly 2 to 2.5 minutes, an estimate from the block count,
-while you keep playing. The 50 GNOT play key covers many of them.
+**What it costs.** A full ten-floor attempt is 21 transactions. On gnodev it
+took 42 blocks and spent about 1.07 GNOT from the play key, deposits included,
+so the 50 GNOT play key covers many of them. Gas and storage for each call are
+in [docs/costs.md](docs/costs.md#daily-descent).
 
 ## Tavern chat
 
@@ -240,10 +213,6 @@ play key cannot do it). On Onyx, names look like `nym-<letters><3 digits>`: 5
 to 13 lowercase letters, then 3 digits, with some prefixes reserved. The client
 checks the format first and pays exactly the registry's current price, free by
 default.
-
-A post's gas was not measured on chain. The realm stores 40,291 bytes at
-upload (`tools/deploy.test.sh --gnodev`); posts are written into a fixed ring of
-50, so the chat's storage stays bounded.
 
 ## Build a room
 
@@ -267,7 +236,7 @@ Press F in the game to open the Forge.
 The hub refuses a room whose map is already on the world, whose cell does not
 touch the map, or whose proof does not clear it. The 8 cells around the hub are
 kept for the hub admin's launch rooms. A room at the Forge's largest size locks
-about 3.5 GNOT in storage deposits (see [Gas and costs](#gas-and-costs)).
+about 3.5 GNOT in storage deposits (see [docs/costs.md](docs/costs.md)).
 
 ## Build on it
 
@@ -286,29 +255,10 @@ helper is documented in
 
 ## Deploy your own
 
-**Before you deploy, read this.** Packages cannot change once they are on chain.
-
-- **Host the web client first, at its final URL.** `--play-url` is baked into
-  the hub's and the descent's pages as the play link and cannot be changed
-  later. Build that client with the `VITE_TB_HUB` and `VITE_TB_TAVERN` the
-  script prints (a `--dry-run` prints the same ones, so you can build and host
-  before sending anything).
-- **Keep the admin key out of browsers.** The key that deploys the hub becomes
-  its admin (`SetHidden`, `TransferAdmin`). The web client refuses to make a
-  play key for the admin, but the admin should be a key that never signs into
-  a browser at all. If you deploy with a key you also play with, move the role
-  right after the deploy:
-
-  ```sh
-  # gas not measured for this call; 20M is generous for one small write
-  gnokey maketx call -pkgpath gno.land/r/<ns>/torchbeat/v1 -func TransferAdmin \
-    -args <cold address> -gas-fee 20000ugnot -gas-wanted 20000000 \
-    -broadcast -chainid onyx-1 -remote https://rpc.onyx.testnets.gno.land:443 mykey
-  ```
-
-The source uses placeholder namespaces: `tbdev` for the game and `tbother` for
-the tavern. `tools/deploy.sh` deploys everything under yours with your own
-gnokey key:
+Packages cannot change once they are on chain. Read
+[docs/deploy.md](docs/deploy.md) before you send anything: host the web client
+at its final URL first (`--play-url` is baked into the hub's pages), and keep
+the admin key out of browsers.
 
 ```sh
 # preview: builds, lints and prints every command, sends nothing
@@ -318,150 +268,25 @@ tools/deploy.sh --dry-run --ns g1youraddress... --play-url https://your.host/tor
 tools/deploy.sh --ns g1youraddress... --key mykey --play-url https://your.host/torchbeat
 ```
 
-What it does:
+The script deploys all 12 packages under your namespace, waits for each one to
+go live, publishes the six launch rooms and prints the settings for the web
+build. A rerun skips what is already live.
 
-1. Copies the 12 packages into a build directory without their test files,
-   rewrites `tbdev` and `tbother` (imports, `gnomod.toml` module lines, page
-   links) to `--ns` and `--tavern-ns`, sets the hub's and the descent's play
-   link to `--play-url`,
-   and runs `gno lint` on the result. The source tree is never changed. Tests
-   stay out of the upload because they cost gas there: on gnodev the engine's
-   addpkg took 132.4M gas with its tests and 53.1M without.
-2. Uploads them in dependency order (sim, commit, gen, hub, the six rooms,
-   descent, tavern)
-   with `gnokey maketx addpkg`, and after each one polls `vm/qpkgmeta_json` every
-   5 seconds until the package is live. On Onyx that wait is the approver
-   enabling it.
+## Costs
 
-   Gas comes from a fixed table sized for the packages even with their tests
-   in them (sim 160M, commit 15M, gen 380M, hub 220M, room 40M, descent 140M,
-   tavern 55M, Publish 50M). Against the test-free build on gnodev that is
-   1.5x to 1.7x for the rooms, the tavern and the largest `Publish` (30.6M), 2x
-   for the hub, 2.5x for commit and 3x for sim; addpkg under the inert policy
-   uses less. gen (125.8M on gnodev) and descent (69.2M) were measured on
-   gnodev only, so they get the factors of their kin: 3x for gen, a large pure
-   package like sim, and 2x for descent, a realm like the hub. With
-   `--estimate`, every
-   transaction is simulated first (`-simulate only`) and sent with the
-   simulated gas x1.2, rounded up to a multiple of 1000; the table is then the
-   fallback when a simulation fails.
-3. Calls each room's `Publish` in map order: cellar, leap, waltz, gallery, gate,
-   bridge. Each cell touches one published before it.
-4. Prints the settings for the web build (an Onyx build without
-   `VITE_TB_HUB` stays offline), for example:
+Measured on gno v1.8.0-rc.1 (gnodev and `gno test`). Onyx's gas price is 1
+ugnot per 1000 gas, and storage locks 100 ugnot per byte until it is freed.
 
-   ```
-   VITE_TB_NETWORK=onyx
-   VITE_TB_HUB=gno.land/r/g1youraddress.../torchbeat/v1
-   VITE_TB_TAVERN=gno.land/r/g1youraddress.../tavern
-   ```
+| What | Gas | GNOT |
+|---|---:|---:|
+| One room clear: `Commit` + `Reveal` (Cellar Door) | 7.9M + 16.3M | about 1.03, mostly deposits |
+| Engine replay, worst measured room (budget 100M) | 98.1M | |
+| Daily Descent `Reveal`, one floor of a full attempt | 22.7M to 36.7M | |
+| A full ten-floor descent (21 transactions) | | about 1.07 |
+| A Forge room at the editor's limits: addpkg + `Publish` | 26.9M + 75.7M | about 3.5 |
+| Deploying everything (12 packages, six rooms) | | about 49.0 deposits + 1.5 fees |
 
-   The client finds the descent beside the hub
-   (`gno.land/r/<ns>/torchbeat/descent`).
-
-The key that deploys the hub becomes its admin. gnokey asks for your key's
-password itself, once per transaction (18 in all; 36 with `--estimate`, since
-gnokey signs each simulation too); the script never reads key material. Fees
-are gas_wanted / 1000 ugnot, rounded up (Onyx's gas price, checked
-2026-11-26). If a step fails or a wait times out,
-run the same command again: live packages (checked file by file against the
-build) and rooms already on the map are skipped. A package that is live with
-different files stops the run, since packages cannot change; pick a new `--ns`.
-
-To put the tavern in a second namespace, as the design intends, add
-`--tavern-ns <its namespace> --tavern-key <its key>`. `tools/deploy.sh --help`
-lists every option.
-
-`tools/deploy.test.sh` checks the script without sending anything (arguments,
-the rewritten tree, `gno lint`, the printed commands).
-`tools/deploy.test.sh --gnodev` also deploys for real to a throwaway gnodev
-node, under the deployer's address with the tavern under a second key, checks
-the result, and runs the deploy a second time to check that it sends nothing.
-
-## Gas and costs
-
-Measured locally with gno v1.8.0-rc.1: `gno test` for the engine and the pages,
-gnodev for transactions.
-
-**The engine** (filetest goldens in `gno/p/tbdev/torchbeat/sim/filetests/`,
-pinned so any change fails the tests):
-
-| Replay | Gas |
-|---|---:|
-| worst monster room: 16 monsters, constant fire, 240 beats | 95,163,384 |
-| worst gate room: every step toggles all 8 gates | 98,122,481 |
-| typical room: 6 monsters, 90 beats | 25,738,475 |
-
-The engine's budget is 100M gas per replay. Queries such as `Verify` run under
-the node's 3B query ceiling.
-
-**Playing** (`tools/e2e.sh` and `npm run e2e:chain`):
-
-| Transaction | Gas |
-|---|---:|
-| `Commit` | 7,931,842 |
-| `Reveal`, Cellar Door (22 beats) | 16,300,613 |
-
-The Daily Descent's costs are in [Daily Descent](#daily-descent).
-
-One clear spent 1,032,400 ugnot (about 1.03 GNOT) from the session account,
-mostly storage deposits. The 50 GNOT session covers about 48 clears.
-
-**Pages** (`render_gas_test.gno` probes, `gno test -print-runtime-metrics`):
-
-| Render | Gas |
-|---|---:|
-| the largest room page: 20x14, 16 monsters, its 240-beat best run animated | 255,615,077 |
-| the home page with 20 rooms | 9,789,190 |
-| the home page with 34 rooms, all hidden (32 listed) | 19,638,314 |
-
-**Deploying** the test-free build `tools/deploy.sh` uploads. The gnodev column
-and the storage come from `tools/deploy.test.sh --gnodev` (under a 40-character
-address namespace). The inert columns come from gno's integration test chain at
-v1.8.0-rc.1 with `code_submission_policy` set to `inert`, as on Onyx: there,
-addpkg only parks the package, and the approver's enable runs the rest. They
-were measured on 2026-11-27 on the same test-free build (`tools/deploy.sh
---dry-run`), one addpkg and one enable per package, each read from the
-broadcast transaction's `GAS USED`. A calibration against three real Onyx
-enables put Onyx about 0.4M above the local enable figures.
-
-| Package | addpkg, gnodev | addpkg, inert | enable, inert | Stored |
-|---|---:|---:|---:|---:|
-| sim | 54,757,144 | 48,325,922 | 10,251,279 | 26,625 bytes |
-| commit | 6,064,764 | 4,359,663 | 4,472,047 | 5,086 bytes |
-| gen | 125,798,624 | 111,451,866 | 19,500,246 | 43,577 bytes |
-| hub | 108,294,337 | 77,982,020 | 34,475,425 | 101,735 bytes |
-| each room | 26.0M to 26.4M | 6,177,600 (cellar) | 22,283,024 (cellar) | 12,320 to 12,628 bytes |
-| descent | 69,236,789 | 45,204,073 | 26,827,089 | 65,315 bytes |
-| tavern | 33,311,531 | 9,549,834 | 26,347,998 | 40,291 bytes |
-
-The gnodev column is from `tools/deploy.test.sh --gnodev` on 2026-11-27. For
-the other five rooms only the gnodev figures are new; an earlier inert run put
-their addpkg at 6.2M to 6.6M and their enable at 22.3M.
-
-How Onyx's approver pays for an enable, as observed on 2026-11-27 from 1,370
-real enable transactions: it simulates the enable and sends it with 1.2x the
-simulated gas as gas wanted, and pays a fee by gas price, 2 ugnot per 1000 gas
-wanted. No flat-fee cap was in effect: the fee grows with the gas, and the
-largest recent enable used 61.7M gas. The only hard ceiling seen is the
-block's `MaxGas` of 3B. The approver's source (gno's `contribs/gpao`) defaults
-to a flat 100,000 ugnot fee instead, which would cap gas wanted at 100M at 1
-ugnot per 1000 gas, or 50M at 2 per 1000; the largest enable above (the hub,
-34.5M used, 41.4M wanted) fits under either. `Publish`,
-cellar to bridge, used 18,014,766 to 30,657,392 gas and stored 18,747 to
-22,754 bytes.
-
-Storage locks 100 ugnot per byte (on gnodev, 26,625 bytes cost 2,662,500
-ugnot). A full deploy stores 489,693 bytes, about 49.0 GNOT in deposits, plus
-fees of 1.51 GNOT from the gas table (0.83 GNOT with `--estimate` on gnodev's
-figures, less under the inert policy, where addpkg costs less). Of the
-deposits, the tavern's key pays about 4.0 GNOT. Onyx takes no per-upload charge
-today; a chain that did would add it 12 times (see
-[What has been checked](#what-has-been-checked)).
-
-**A Forge room** at the editor's limits (20x14, 16 monsters, a 240-beat proof):
-addpkg 26,894,244 gas and 12,943 bytes (about 1.3 GNOT), `Publish` 75,703,191
-gas and 22,333 bytes (about 2.2 GNOT).
+Every figure, its source and how it was measured: [docs/costs.md](docs/costs.md).
 
 ## Limits
 
@@ -505,7 +330,7 @@ On a local gnodev v1.8.0-rc.1 node:
   deployed and published) and `npm run e2e:chain` (session-signed Commit and
   Reveal, a full ten-floor descent sent in the background, a Tavern post).
 
-On Onyx, by read-only queries on 2026-11-26 (nothing deployed):
+On Onyx, by read-only queries on 2026-11-26:
 
 - `r/sys/names` enforces namespaces: it refused a foreign address;
 - `code_submission_policy` is `inert` and `inert_submission_charge` is empty,
@@ -514,13 +339,22 @@ On Onyx, by read-only queries on 2026-11-26 (nothing deployed):
   `params.go` in gno.land's `pkg/sdk/vm`);
 - block `MaxGas` is 3B gas and the gas price 1 ugnot per 1000 gas.
 
+On Onyx with a real Adena wallet (v1.22.5) on 2026-11-27, through the client's
+own wallet and session code (`web/src/chain/`) against a small test realm:
+signing in (one approval creates the play key), session-signed calls with no
+popup, renewing the play key (the old key's revoke and the new key bundled in
+one approval) and claiming a name through `r/sys/namereg/v0`. That test found
+two problems, both fixed: Adena's default fee is below Onyx's minimum, so the
+client now sets gas and fee itself from a simulation at the live gas price; and
+Adena can report a transaction as rejected after broadcasting it, so the client
+checks the chain before it trusts the wallet's answer.
+
 Not checked yet:
 
-- a deploy to Onyx, including the approver enabling the packages (the enable
-  gas above was measured locally, not on Onyx);
-- Adena with a real wallet (sign-in, the play key revoke at sign-out, and the
-  Forge's `Publish`);
-- the audio, by ear.
+- the game deployed on Onyx, including the approver enabling its packages (the
+  enable gas in [docs/costs.md](docs/costs.md) was measured locally);
+- the play key revoke at sign-out, and the Forge's `Publish`, with a real
+  Adena wallet.
 
 ## FAQ
 
