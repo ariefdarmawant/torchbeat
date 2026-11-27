@@ -13,7 +13,7 @@
 //   installBeat(page)                      once per page, before the first goto
 //   pressOnBeat(page, code, beatsAhead=1)  one key (or a chord: an array) on the next beat, or the one after
 //   driveLog(page, log, { stopAfter })     a whole log, one action per beat, from the first judged beat
-//   offBeat(page, code)                    one press as far from a beat as it goes: a stumble
+//   offBeat(page, code, presses=1)         presses between two beats: one is ignored, two (mashing) stumble the next beat
 //   autoWait(page, on)                     presses Z on every beat until switched off
 
 const PAGE_JS = `
@@ -108,14 +108,19 @@ const PAGE_JS = `
       tap(chord(c));
       await grew(before, 4 * window.tb.beatInfo().period);
     },
-    offBeat: async (code) => {
+    offBeat: async (code, presses = 1) => {
       await ready(15000);
-      // Half a period from the next step: 160 ms from both neighbours, outside the 110 ms window.
+      // Presses 40 ms apart, centred half a period from the next step: all outside both 110 ms windows.
+      const lead = (presses - 1) * 20;
       for (;;) {
         const i = window.tb.beatInfo();
         const d = i.nextAt - performance.now();
-        if (Math.abs(d - i.period / 2) <= 8) {
+        if (Math.abs(d - (i.period / 2 + lead)) <= 8) {
           tap([code]);
+          for (let k = 1; k < presses; k++) {
+            await tick(40);
+            tap([k % 2 ? 'ArrowUp' : code]);
+          }
           return { toNext: d, period: i.period };
         }
         await tick(3);
@@ -186,9 +191,9 @@ export function driveLog(page, log, { stopAfter = log.length } = {}) {
   );
 }
 
-/** One press half a beat from the nearest beats (outside the window). Returns how far it was from the next step, in ms. */
-export function offBeat(page, code) {
-  return page.evaluate((c) => window.__tbBeat.offBeat(c), code);
+/** One press (or `presses` of them, 40 ms apart) half a beat from the nearest beats, outside the window. Returns how far the first was from the next step, in ms. */
+export function offBeat(page, code, presses = 1) {
+  return page.evaluate((c, n) => window.__tbBeat.offBeat(c, n), code, presses);
 }
 
 /** Presses Z on every beat until switched off. */

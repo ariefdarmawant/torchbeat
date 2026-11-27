@@ -37,16 +37,43 @@ describe('judging a press', () => {
     expect(j.take(3, E)).toEqual({ action: 2, verdict: 'hit' });
   });
 
-  it('a press just past the edge is a miss that stumbles the next beat, even if a press follows on it', () => {
+  it('one gap press is ignored: the next beat takes its in-window press as a hit', () => {
     expect(j.down(E, t(3) + 111, 3)).toBeNull();
-    j.down(E, t(4), 3);
+    j.down(W, t(4) - 20, 3);
+    expect(j.take(4, E)).toEqual({ action: 4, verdict: 'hit' });
+  });
+
+  it('one gap press just before a window costs nothing', () => {
+    j.down(E, t(3) - 111, 2);
+    expect(j.take(3, E)).toEqual({ action: 0, verdict: 'none' });
+  });
+
+  it('two gap presses stumble the next beat, and an in-window press for it is ignored', () => {
+    j.down(E, t(3) + 120, 3);
+    j.down(W, t(3) + 200, 3);
+    expect(j.down(N, t(4), 3)).toBeNull();
     expect(j.take(4, E)).toEqual({ action: 0, verdict: 'miss' });
     expect(j.take(5, E)).toEqual({ action: 0, verdict: 'none' });
   });
 
-  it('a press in the gap before a beat stumbles that beat', () => {
-    j.down(E, t(3) - 111, 2);
-    expect(j.take(3, E)).toEqual({ action: 0, verdict: 'miss' });
+  it('two same-key gap presses more than the bounce time apart stumble the next beat', () => {
+    j.down(E, t(3) + 120, 3);
+    j.down(E, t(3) + 120 + BOUNCE_MS + 1, 3);
+    expect(j.take(4, E)).toEqual({ action: 0, verdict: 'miss' });
+  });
+
+  it('a gap press and a bounce of it is still one press', () => {
+    j.down(E, t(3) + 120, 3);
+    j.down(E, t(3) + 120 + BOUNCE_MS, 3);
+    expect(j.take(4, E)).toEqual({ action: 0, verdict: 'none' });
+  });
+
+  it('the count resets when a window opens: one gap press on each side of a beat is no stumble', () => {
+    j.down(E, t(3) + 120, 3);
+    j.down(E, t(4), 3);
+    j.down(E, t(4) + 120, 3);
+    expect(j.take(4, E)).toEqual({ action: 2, verdict: 'hit' });
+    expect(j.take(5, E)).toEqual({ action: 0, verdict: 'none' });
   });
 
   it('a second press in a window is ignored', () => {
@@ -68,17 +95,18 @@ describe('judging a press', () => {
 
   it('a stumbled beat takes no replay', () => {
     j.down(E, t(3) + 111, 3);
+    j.down(W, t(3) + 160, 3);
     expect(j.take(4, E).verdict).toBe('miss');
     expect(j.down(N, t(4) + 50, 4)).toBeNull();
   });
 });
 
 describe('bounce', () => {
-  it('a same-key press in a gap, 190 ms after a hit, is a miss', () => {
+  it('a same-key press in a gap, 190 ms after a hit, is one gap press: no stumble', () => {
     j.down(E, t(3) - 50, 2);
     j.down(E, t(3) + 140, 2);
     expect(j.take(3, E)).toEqual({ action: 2, verdict: 'hit' });
-    expect(j.take(4, E)).toEqual({ action: 0, verdict: 'miss' });
+    expect(j.take(4, E)).toEqual({ action: 0, verdict: 'none' });
   });
 
   it('a same-key press within the bounce time is ignored', () => {
@@ -88,14 +116,13 @@ describe('bounce', () => {
     expect(j.take(4, E)).toEqual({ action: 0, verdict: 'none' });
   });
 
-  it('a same-key press 30 ms after a gap press is not a second miss', () => {
+  it('a same-key press 30 ms after a gap press is not a second press', () => {
     j.down(E, t(3) + 140, 3);
     j.down(E, t(3) + 170, 3);
-    expect(j.take(4, E).verdict).toBe('miss');
-    expect(j.take(5, E)).toEqual({ action: 0, verdict: 'none' });
+    expect(j.take(4, E)).toEqual({ action: 0, verdict: 'none' });
   });
 
-  it('a different key within the bounce time is judged', () => {
+  it('a different key within the bounce time is judged as the second press', () => {
     j.down(E, t(3) + 140, 3);
     j.down(W, t(3) + 170, 3);
     expect(j.take(4, E).verdict).toBe('miss');
@@ -233,10 +260,10 @@ describe('offset', () => {
     expect(j.take(3, E)).toEqual({ action: 2, verdict: 'hit' });
   });
 
-  it('is a miss with no offset', () => {
+  it('is a gap press with no offset: ignored, no stumble', () => {
     j.down(E, t(3) + 200, 2);
     expect(j.take(3, E)).toEqual({ action: 0, verdict: 'none' });
-    expect(j.take(4, E)).toEqual({ action: 0, verdict: 'miss' });
+    expect(j.take(4, E)).toEqual({ action: 0, verdict: 'none' });
   });
 });
 

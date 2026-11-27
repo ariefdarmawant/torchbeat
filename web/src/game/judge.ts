@@ -4,7 +4,8 @@
 //
 // - A press within WINDOW_MS of a beat's due time counts for that beat. The
 //   first press decides it; a direction plus Shift in one window is a dash.
-// - A press outside every window is a miss: the next beat is a stumble (a wait).
+// - A single press outside every window does nothing. A second press between
+//   the same two windows (mashing) makes the next beat a stumble (a wait).
 // - A same-key press within BOUNCE_MS of the last one is key bounce: ignored.
 // - Held keys never repeat; there is no per-beat carry-over of any press.
 // Times given to down() are in the grid's clock domain, before offsetMs
@@ -104,6 +105,8 @@ export class BeatJudge {
   private readonly bounceMs: number;
   private wins = new Map<number, Win>();
   private stumbles = new Set<number>();
+  /** Off-window presses so far in each gap, keyed by the beat due after it; a window opening ends its gap. */
+  private gapPresses = new Map<number, number>();
   private lastDown = new Map<PressKey, number>();
   /** Dash keys (Shift, Space) currently down, by source id: idempotent, so a repeated down or up cannot stick it. */
   private dashHeld = new Set<string>();
@@ -152,7 +155,11 @@ export class BeatJudge {
     const nearest = Math.round((adj - beat0) / grid.period);
     if (Math.abs(adj - grid.beatTime(nearest)) > windowMs) {
       const stumble = Math.floor((adj - beat0) / grid.period) + 1; // first beat due after the press
-      if (stumble > stepped) this.stumbles.add(stumble);
+      if (stumble > stepped) {
+        const count = (this.gapPresses.get(stumble) ?? 0) + 1;
+        this.gapPresses.set(stumble, count);
+        if (count >= 2) this.stumbles.add(stumble);
+      }
       return null;
     }
     if (nearest < stepped || this.stumbles.has(nearest)) return null;
@@ -217,6 +224,7 @@ export class BeatJudge {
   clear(): void {
     this.wins.clear();
     this.stumbles.clear();
+    this.gapPresses.clear();
     this.lastDown.clear();
     this.taken = null;
     this.floor = 0;
@@ -245,6 +253,7 @@ export class BeatJudge {
   private prune(n: number): void {
     for (const k of this.wins.keys()) if (k < n) this.wins.delete(k);
     for (const k of this.stumbles) if (k < n) this.stumbles.delete(k);
+    for (const k of this.gapPresses.keys()) if (k < n) this.gapPresses.delete(k);
   }
 }
 

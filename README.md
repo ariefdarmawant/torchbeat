@@ -67,8 +67,10 @@ launch rooms also play offline until it answers.
 
 **Pressing on the beat.** A step happens only when the key goes down on the
 beat: the beat is an 8th note at 94 BPM (319 ms), and a press within 110 ms of
-it counts. A press that is off the beat costs a step: the next beat is a
-stumble (a wait), and the hero shows a "miss". Holding a key does not repeat, so
+it counts. One stray press between beats does nothing; press
+again on the beat and the hero moves. Mashing costs a step: a second press
+between the same two beats makes the next beat a stumble (a wait), and the hero
+shows a "miss". Holding a key does not repeat, so
 every step is its own press. Press Shift or Space together with a direction in
 one beat to dash. The ring at the hero's feet shows the beat, and a streak line
 counts on-beat presses in a row. For Bluetooth or other delayed audio, the

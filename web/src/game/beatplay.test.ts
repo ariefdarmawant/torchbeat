@@ -112,6 +112,31 @@ beforeEach(async () => {
 });
 
 describe('the beat loop', () => {
+  it('one early press does not cost a step', () => {
+    const g = new Game(new Run(sim, cellar, 0));
+    muted(g);
+    g.onBeat(2, COUNT_IN);
+    g.onBeat(4, COUNT_IN + 1, P / 2); // one stray press between two beats
+    g.onBeat(2, COUNT_IN + 2);
+    g.frames(g.at(COUNT_IN + 3) + 1);
+    expect([g.verdictOf(COUNT_IN + 1), g.verdictOf(COUNT_IN + 2)]).toEqual(['none', 'hit']);
+    expect(g.steps.some((s) => s.judged.verdict === 'miss')).toBe(false);
+    g.run.free();
+  });
+
+  it('mashing costs a step', () => {
+    const g = new Game(new Run(sim, cellar, 0));
+    muted(g);
+    g.onBeat(2, COUNT_IN);
+    g.onBeat(4, COUNT_IN + 1, P / 2);
+    g.onBeat(2, COUNT_IN + 1, P / 2 + 30);
+    g.onBeat(2, COUNT_IN + 2);
+    g.frames(g.at(COUNT_IN + 3) + 1);
+    expect(g.verdictOf(COUNT_IN + 2)).toBe('miss');
+    expect(g.run.log.text.slice(0, 2)).toBe('20');
+    g.run.free();
+  });
+
   it('a run with stumbles logs 0 on the stumbled beat, and the descent session accepts the floor log', async () => {
     const day = 20783;
     const m = new Map<string, string>();
@@ -125,8 +150,9 @@ describe('the beat loop', () => {
     let n = COUNT_IN;
     for (const [i, c] of [...plan].entries()) {
       if (i === 3) {
-        // Off the beat, halfway between two beats: the next beat stumbles, and a press on it is ignored.
+        // Two presses off the beat between two beats (mashing): the next beat stumbles, and a press on it is ignored.
         g.onBeat(4, n - 1, P / 2);
+        g.onBeat(2, n - 1, P / 2 + 30);
         g.onBeat(4, n);
         expect(g.verdictOf(n)).toBe(undefined); // not stepped yet: the press waits for the beat
         g.frames(g.at(n) + 1);
@@ -231,7 +257,8 @@ describe('the beat loop', () => {
     g.onBeat(2, COUNT_IN);
     g.onBeat(2, COUNT_IN + 1, 80);
     expect(g.loop.info()).toMatchObject({ streak: 2, lastVerdict: 'hit' });
-    g.onBeat(4, COUNT_IN + 2, P / 2); // off the beat
+    g.onBeat(4, COUNT_IN + 2, P / 2); // mashing between beats
+    g.onBeat(2, COUNT_IN + 2, P / 2 + 30);
     g.frames(g.at(COUNT_IN + 3) + 1);
     expect(g.loop.info()).toMatchObject({ streak: 0, lastVerdict: 'miss' });
     g.onBeat(4, COUNT_IN + 4);
@@ -431,17 +458,26 @@ describe('the timing offset moves the window and the step together', () => {
         g.run.free();
       });
     }
-    it(`offset ${off}: a press just outside the window, early or late, is a miss`, () => {
+    it(`offset ${off}: one press just outside the window costs nothing; a second stumbles the next beat`, () => {
       const early = new Game(new Run(sim, cellar, 0), off);
       muted(early);
       early.frames(early.at(n) - off - 126);
-      early.press(2, early.at(n) - off - 125);
+      early.press(2, early.at(n) - off - 200);
+      early.press(4, early.at(n) - off - 125);
       early.frames(early.at(n + 1) - off + 1);
       expect([early.verdictOf(n), early.run.state]).toEqual(['miss', 'armed']);
+      const single = new Game(new Run(sim, cellar, 0), off);
+      muted(single);
+      single.frames(single.at(n) - off - 126);
+      single.press(2, single.at(n) - off - 125);
+      single.frames(single.at(n + 1) - off + 1);
+      expect([single.verdictOf(n), single.run.state]).toEqual(['none', 'armed']);
+      single.run.free();
       const late = new Game(new Run(sim, cellar, 0), off);
       muted(late);
       late.frames(late.at(n) - off + 124);
       expect(late.press(2, late.at(n) - off + 125)).toBeNull();
+      late.press(4, late.at(n) - off + 190);
       late.frames(late.at(n + 1) - off + 1);
       expect([late.verdictOf(n), late.verdictOf(n + 1), late.run.state]).toEqual(['none', 'miss', 'armed']);
       early.run.free();
@@ -523,6 +559,7 @@ describe('the timing offset', () => {
     const g = new Game(new Run(sim, cellar, 0));
     muted(g);
     g.onBeat(2, COUNT_IN + 1); // judged 200 ms early: between beats
+    g.onBeat(4, COUNT_IN + 1, 70); // a second press in the same gap
     g.frames(g.at(COUNT_IN + 1) + 201); // the beat steps 200 ms after its grid time
     expect(g.verdictOf(COUNT_IN + 1)).toBe('miss');
     expect(g.run.state).toBe('armed');

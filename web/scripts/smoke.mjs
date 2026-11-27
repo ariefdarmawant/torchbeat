@@ -2,7 +2,7 @@
 // opens it in the system Chrome (puppeteer-core), plays Cellar Door with its
 // proof log with one key on every beat (a step happens only on the beat), and
 // checks that the CLEAR card shows the same log, that R restarts fast, that an
-// off-beat press stumbles with the "miss" mark, and that nothing logged a console
+// stray press does nothing and mashing stumbles with the "miss" mark, and that nothing logged a console
 // error. Then the
 // Daily Descent: D on the title card, floor 1 cleared on its witness, the
 // between-floor card, floor 2, R for a new attempt, the sign-in modal and the
@@ -153,24 +153,32 @@ async function main() {
 }
 
 /**
- * An off-beat press costs a step: a press on the beat starts the run, a second one half a beat away from
- * both neighbours is a stumble, so the beat after it logs '0' (not the move), the verdict is 'miss' and the
- * renderer shows the "miss" mark for that beat.
+ * One stray press between two beats does nothing: the beat after it logs '0' (an empty beat) with no stumble.
+ * A second press between the same two windows (mashing) is a stumble: the verdict is 'miss' and the renderer
+ * shows the "miss" mark for that beat.
  */
 async function stumble(page) {
+  const settle = (len) =>
+    page.evaluate(async (n) => {
+      const tb = window.tb;
+      const end = performance.now() + 2000;
+      while (tb.run.log.length < n && performance.now() < end) await new Promise((r) => setTimeout(r, 2));
+      return { log: tb.run.log.text, verdict: tb.beatInfo().lastVerdict, markAge: performance.now() - tb.renderer.missAt, state: tb.run.state };
+    }, len);
   await pressOnBeat(page, 'ArrowRight');
   await page.waitForFunction(() => window.tb.run.log.length >= 1, { timeout: 2000 });
-  const off = await offBeat(page, 'ArrowRight');
-  const got = await page.evaluate(async () => {
-    const tb = window.tb;
-    const end = performance.now() + 2000;
-    while (tb.run.log.length < 2 && performance.now() < end) await new Promise((r) => setTimeout(r, 2));
-    return { log: tb.run.log.text, verdict: tb.beatInfo().lastVerdict, markAge: performance.now() - tb.renderer.missAt, state: tb.run.state };
-  });
+  const stray = await offBeat(page, 'ArrowRight');
+  const one = await settle(2);
+  check(
+    one.log === '20' && one.verdict === 'none' && one.markAge > 1000 && one.state === 'playing',
+    `one stray press (${stray.toNext.toFixed(0)} ms before the next beat) does nothing: log ${one.log}, verdict ${one.verdict}`,
+  );
+  const mash = await offBeat(page, 'ArrowRight', 2);
+  const two = await settle(3);
   await page.screenshot({ path: OUT + 'smoke-miss.png' });
   check(
-    got.log === '20' && got.verdict === 'miss' && got.markAge >= 0 && got.markAge < 300 && got.state === 'playing',
-    `an off-beat press (${off.toNext.toFixed(0)} ms before the next beat) stumbles: log ${got.log}, verdict ${got.verdict}, miss mark ${got.markAge.toFixed(0)} ms old`,
+    two.log === '200' && two.verdict === 'miss' && two.markAge >= 0 && two.markAge < 300 && two.state === 'playing',
+    `two presses between beats (${mash.toNext.toFixed(0)} ms before the next) stumble: log ${two.log}, verdict ${two.verdict}, miss mark ${two.markAge.toFixed(0)} ms old`,
   );
 }
 
