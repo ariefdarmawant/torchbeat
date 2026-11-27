@@ -48,6 +48,11 @@ export function heardNow(s: AudioClockSample, perfNow: number): number {
   return (s.currentTime - s.latency) * 1000;
 }
 
+/** One step of the beat: an 8th note at `bpm`. */
+export function stepMs(bpm: number): number {
+  return 60000 / bpm / 2;
+}
+
 const RESUME_TIMEOUT_MS = 500;
 const MASTER = 0.8;
 
@@ -96,12 +101,12 @@ export class AudioEngine {
   }
 
   /**
-   * The beat: a 16th note at the manifest's BPM (159.57 ms at 94 BPM, the
-   * nominal 160 ms). The decoded loop is exactly 128 of them, so the clock and
-   * the music never drift apart.
+   * The beat: one step per 8th note at the manifest's BPM (319.15 ms at 94
+   * BPM). The decoded loop is exactly 64 of them, so the clock and the music
+   * never drift apart.
    */
   get beatMs(): number {
-    return 60000 / this.manifest.bpm / 4;
+    return stepMs(this.manifest.bpm);
   }
 
   /** Resumes the context. Call from a key handler. Resolves when every file is decoded. */

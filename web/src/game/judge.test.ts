@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it } from 'vitest';
-import { BeatJudge, BOUNCE_MS, WINDOW_MS, type Grid } from './judge';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BeatJudge, BOUNCE_MS, OFFSET_KEY, WINDOW_MS, eventTime, loadOffset, nudgeOffset, offsetLabel, saveOffset, type Grid } from './judge';
 import { E, N, S, W } from './input';
 
 const grid: Grid = { beatTime: (n) => 1000 + n * 320, period: 320 };
@@ -14,6 +14,10 @@ describe('constants', () => {
   it('uses the designed window and bounce', () => {
     expect(WINDOW_MS).toBe(110);
     expect(BOUNCE_MS).toBe(60);
+  });
+
+  it('directions are the sim actions N E S W = 1-4 (a dash adds 4)', () => {
+    expect([N, E, S, W]).toEqual([1, 2, 3, 4]);
   });
 });
 
@@ -266,5 +270,95 @@ describe('determinism and memory', () => {
     }
     expect(j.take(2000, E)).toEqual({ action: 0, verdict: 'none' });
     expect(j.pending).toBeLessThanOrEqual(3);
+  });
+});
+
+describe('eventTime', () => {
+  it('moves a key event back by how late its handler ran, into the clock domain', () => {
+    // Clock in heard time (5000 ahead of perf); the handler runs 80 ms after the event.
+    expect(eventTime(6000, 1080, 1000)).toBe(5920);
+  });
+
+  it('is clock now when the handler ran at once', () => {
+    expect(eventTime(6000, 1000, 1000)).toBe(6000);
+  });
+
+  it('never moves a press into the future: a stamp after perf now, or no stamp, is now', () => {
+    expect(eventTime(6000, 1000, 1030)).toBe(6000);
+    expect(eventTime(6000, 1000, Number.NaN)).toBe(6000);
+  });
+});
+
+describe('the saved timing offset', () => {
+  let store: Map<string, string>;
+  beforeEach(() => {
+    store = new Map();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+    });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('is 0 when nothing is saved', () => {
+    expect(loadOffset()).toBe(0);
+  });
+
+  it('round-trips through its key', () => {
+    saveOffset(-200);
+    expect(store.get(OFFSET_KEY)).toBe('-200');
+    expect(OFFSET_KEY).toBe('torchbeat.offsetMs');
+    expect(loadOffset()).toBe(-200);
+  });
+
+  it('is clamped to -300..300 in 10 ms steps, saved and loaded', () => {
+    saveOffset(1000);
+    expect(loadOffset()).toBe(300);
+    saveOffset(-1000);
+    expect(loadOffset()).toBe(-300);
+    saveOffset(24);
+    expect(loadOffset()).toBe(20);
+    store.set(OFFSET_KEY, '-37');
+    expect(loadOffset()).toBe(-40);
+    store.set(OFFSET_KEY, 'loud');
+    expect(loadOffset()).toBe(0);
+  });
+
+  it('works without storage: loads 0 and saving does not throw', () => {
+    vi.stubGlobal('localStorage', {
+      getItem: () => {
+        throw new Error('blocked');
+      },
+      setItem: () => {
+        throw new Error('blocked');
+      },
+    });
+    expect(loadOffset()).toBe(0);
+    expect(() => saveOffset(50)).not.toThrow();
+  });
+});
+
+describe('the timing control', () => {
+  it('Later moves the window later: offsetMs goes down, so a later press is on the beat', () => {
+    const later = nudgeOffset(0, 'later');
+    expect(later).toBe(-10);
+    j.offsetMs = nudgeOffset(nudgeOffset(later, 'later'), 'later'); // -40
+    j.down(E, t(3) + 140, 2);
+    expect(j.take(3, E)).toEqual({ action: 2, verdict: 'hit' });
+  });
+
+  it('Earlier moves the window earlier, and both stop at the range', () => {
+    expect(nudgeOffset(0, 'earlier')).toBe(10);
+    expect(nudgeOffset(300, 'earlier')).toBe(300);
+    expect(nudgeOffset(-300, 'later')).toBe(-300);
+  });
+
+  it('labels the window shift: later is plus', () => {
+    expect(offsetLabel(-20)).toBe('Timing +20 ms');
+    expect(offsetLabel(30)).toBe('Timing -30 ms');
+    expect(offsetLabel(0)).toBe('Timing 0 ms');
   });
 });

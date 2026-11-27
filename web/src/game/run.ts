@@ -3,7 +3,7 @@
 
 import type { Room } from './rooms';
 import { EV, SimGame, type SimApi, type Snapshot } from './simbridge';
-import type { Taken } from './input';
+import type { Judged } from './judge';
 
 /** The sim's log cap (map.gno MaxBeats). */
 export const MAX_BEATS = 240;
@@ -24,7 +24,7 @@ export class RunLog {
     this.chars.push(actionChar(action));
   }
 
-  /** Rewrites the last beat's char (late grace). */
+  /** Rewrites the last beat's char (a late in-window press replayed it). */
   fixLast(action: number): void {
     if (this.done) throw new Error('log ended');
     if (this.chars.length === 0) throw new Error('log empty');
@@ -64,8 +64,9 @@ export type EndReason = '' | 'dead' | 'fall' | 'time';
 export interface BeatResult {
   prev: Snapshot;
   snap: Snapshot;
-  taken: Taken;
-  /** Re-played by late grace, replacing a wait. */
+  /** The judged press (or its absence) the beat stepped with. */
+  taken: Judged;
+  /** Replayed by a press late in the beat's window. */
   late: boolean;
 }
 
@@ -78,8 +79,9 @@ export interface RunOpts {
 }
 
 /**
- * A run starts armed: beats pass without stepping until the first action, so
- * the log (and the beat count against par) starts with the player's first move.
+ * A run starts armed: beats pass without stepping until the first on-beat
+ * press (a hit), so the log (and the beat count against par) starts with the
+ * player's first move. A stumble or an empty beat keeps it armed.
  */
 export class Run {
   state: RunState = 'armed';
@@ -88,8 +90,8 @@ export class Run {
   /** history[0] is the spawn; history[n] is the state after beat n. */
   history: Snapshot[];
   private game: SimGame;
-  /** What the last clock beat did: only a wait or an armed beat can take late grace. */
-  private lastKind: 'armed' | 'wait' | 'other' = 'other';
+  /** What the last clock beat did: passed armed, stepped with this press, or nothing a late press may replay. */
+  private lastBeat: 'armed' | Judged | null = null;
 
   constructor(
     private readonly sim: SimApi,
@@ -106,39 +108,46 @@ export class Run {
     return this.history[this.history.length - 1]!;
   }
 
-  /** Called on every clock beat with that beat's input. Returns null when nothing stepped. */
-  beat(taken: Taken): BeatResult | null {
+  /** Called on every clock beat with that beat's judged press. Returns null when nothing stepped. */
+  beat(judged: Judged): BeatResult | null {
     if (this.state === 'won' || this.state === 'dead') {
-      this.lastKind = 'other';
+      this.lastBeat = null;
       return null;
     }
     if (this.state === 'armed') {
-      // Only a key starts the run; the wait key counts (it logs '0').
-      if (taken.source === 'none') {
-        this.lastKind = 'armed';
+      // Only an on-beat press starts the run; the wait key counts (it logs '0').
+      if (judged.verdict !== 'hit') {
+        this.lastBeat = 'armed';
         return null;
       }
       this.state = 'playing';
     }
-    this.lastKind = taken.action === 0 ? 'wait' : 'other';
-    return this.apply(taken, false);
+    this.lastBeat = judged;
+    return this.apply(judged, false);
   }
 
-  /** Late grace: a key just after a beat that waited (or passed while armed) re-plays that beat. */
-  late(taken: Taken): BeatResult | null {
-    if (this.lastKind === 'armed' && this.state === 'armed') {
+  /**
+   * A press late in the last beat's window replays that beat (the judge decides
+   * the window). It starts an armed run on that beat, or replaces what the beat
+   * stepped when the press adds to it: an empty beat gains an action, a dash the
+   * facing way turns into a dash the pressed way, or a step turns into a dash
+   * the same way. A stumble, a wait on purpose, a step turned into another
+   * step and a won run are never replayed.
+   */
+  late(judged: Judged): BeatResult | null {
+    if (judged.verdict !== 'hit') return null;
+    const last = this.lastBeat;
+    if (last === 'armed' && this.state === 'armed') {
       this.state = 'playing';
-      this.lastKind = 'other';
-      return this.apply(taken, true);
+      this.lastBeat = judged;
+      return this.apply(judged, true);
     }
-    // Replacing a wait with a wait changes nothing.
-    if (taken.action === 0 || this.lastKind !== 'wait' || !this.game.undo()) return null;
-    this.lastKind = 'other';
+    if (last === null || last === 'armed' || this.state === 'won' || !replaces(last, judged.action) || !this.game.undo()) return null;
+    this.lastBeat = judged;
     this.history.pop();
     this.state = 'playing';
     this.endReason = '';
-    const res = this.apply(taken, true, true);
-    return res;
+    return this.apply(judged, true, true);
   }
 
   /** Back to the spawn, armed. */
@@ -149,14 +158,14 @@ export class Run {
     this.log = new RunLog(this.opts.maxBeats);
     this.state = 'armed';
     this.endReason = '';
-    this.lastKind = 'other';
+    this.lastBeat = null;
   }
 
   free(): void {
     this.game.free();
   }
 
-  private apply(taken: Taken, late: boolean, replace = false): BeatResult {
+  private apply(taken: Judged, late: boolean, replace = false): BeatResult {
     const prev = this.snap;
     const snap = this.game.step(taken.action);
     this.history.push(snap);
@@ -176,9 +185,11 @@ export class Run {
   }
 }
 
-/** Holding into a wall bumps once: repeats from the same held key stay silent. */
-export function bumpAudible(prev: BeatResult | null, cur: BeatResult): boolean {
-  if (!(cur.snap.ev & EV.Bump)) return false;
-  if (cur.taken.source !== 'held' || prev === null) return true;
-  return !(prev.taken.action === cur.taken.action && prev.snap.ev & EV.Bump);
+/** A late press may turn the beat `was` into `action`: it only ever adds to what the beat did. */
+function replaces(was: Judged, action: number): boolean {
+  if (action === was.action) return false;
+  if (was.verdict === 'none') return true; // an empty beat gains an action
+  if (was.verdict !== 'hit' || was.action === 0) return false; // a stumble, or a wait on purpose
+  if (was.action > 4) return action > 4; // a facing dash turns into a dash the pressed way
+  return action === was.action + 4; // a step turns into a dash the same way
 }

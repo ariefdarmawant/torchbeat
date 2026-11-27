@@ -1,26 +1,29 @@
 // Torchbeat client: boots the sim, art and audio, then runs the play loop.
 // Flow: the page opens on Cellar Door behind a title card; the first key starts
-// the audio and the run. R restarts, death rewinds the last two seconds then
-// restarts, a clear shows the CLEAR stamp, stars and "Next room". M opens the
-// world map (src/ui/shell.ts owns the map, races, dares, sign-in and saves)
-// and F the Forge, the room editor (src/forge). D on the title card (or its
-// button, or the map's) starts the Daily Descent, which the shell runs: a
-// death there ends the attempt on a card instead of rewinding. The sign-in modal
-// and a text field with the keyboard pause a run in play (src/game/hold.ts).
+// the audio and the beat, and after a short count-in the first press on the
+// beat starts the run (src/game/beatloop.ts judges every press). R restarts,
+// death rewinds the last two seconds then restarts, a clear shows the CLEAR
+// stamp, stars and "Next room". M opens the world map (src/ui/shell.ts owns
+// the map, races, dares, sign-in and saves) and F the Forge, the room editor
+// (src/forge). D on the title card (or its button, or the map's) starts the
+// Daily Descent, which the shell runs: a death there ends the attempt on a card
+// instead of rewinding. The sign-in modal and a text field with the keyboard
+// pause a run in play (src/game/hold.ts).
 
 import '@fontsource/pixelify-sans/latin-400.css';
 import './style.css';
 import { Clock, perfTime } from './game/clock';
-import { InputBuffer, E, GRACE_MS, type Dir, type Hold, type Taken } from './game/input';
+import { nudgeOffset, offsetLabel, type PressKey } from './game/judge';
+import { BeatLoop, type BeatInfo, type Stepped } from './game/beatloop';
 import { ROOMS } from './game/rooms';
-import { Run, bumpAudible, type BeatResult, type EndReason, type RunOpts } from './game/run';
+import { Run, type BeatResult, type EndReason, type RunOpts } from './game/run';
 import { FrameLoop } from './game/loop';
 import { BeatHold, holdReason, isTextEntry, type HoldReason } from './game/hold';
 import { EV, T, loadSim, type SimApi, type Snapshot } from './game/simbridge';
 import { Atlas } from './render/atlas';
 import { Renderer } from './render/renderer';
 import { spikeState } from './render/scene';
-import { AudioEngine, type Sfx } from './audio/audio';
+import { AudioEngine, stepMs, type Sfx } from './audio/audio';
 import { Split, raceVerdict, type GhostPath } from './game/ghost';
 import type { Room } from './game/rooms';
 import type { SkinId } from './game/progress';
@@ -33,8 +36,8 @@ const DEATH_HOLD_MS = 380;
 const REWIND_MS = 1200;
 const REWIND_SPAN_MS = 2000;
 const CLEAR_DELAY_MS = 200;
-/** Fallback beat before the audio manifest is known: a 16th note at 94 BPM. */
-const DEFAULT_BEAT_MS = 60000 / 94 / 4;
+/** Fallback beat when the audio manifest is missing: an 8th note at 94 BPM. */
+const DEFAULT_BEAT_MS = stepMs(94);
 
 /** over: a run that ended for good (a descent death) shows the shell's card; R or Enter go on from there. */
 type Mode = 'title' | 'play' | 'dying' | 'rewind' | 'clear' | 'over' | 'menu';
@@ -62,7 +65,7 @@ export interface AppHooks {
   descentView(): DescentView | null;
 }
 
-const KEYS: Record<string, Hold | 'dash'> = {
+const KEYS: Record<string, PressKey> = {
   KeyZ: 'wait',
   Period: 'wait',
   ArrowUp: 1,
@@ -101,12 +104,13 @@ export class App {
   private warnings: LaneWarning[] = [];
   /** The clock beat the lane last showed (NaN: redraw it on the next frame). */
   private laneBeat = NaN;
-  private readonly input = new InputBuffer();
   private readonly clock: Clock;
+  /** Judges presses against the beat and steps the run (facing, streak, count-in). */
+  private readonly beats: BeatLoop;
   private locked = false;
   private audioStallSince = -1;
-  private facing: Dir = E;
-  private last: BeatResult | null = null;
+  /** The count-in line on the board as last shown (null: show it again). */
+  private countText: string | null = null;
   private deathAt = 0;
   private rewindAt = 0;
   private rewindFrames: Snapshot[] = [];
@@ -126,6 +130,7 @@ export class App {
     private readonly audio: AudioEngine | null,
   ) {
     this.clock = new Clock(audio?.beatMs ?? DEFAULT_BEAT_MS, perfTime);
+    this.beats = new BeatLoop(this.clock, () => this.run);
     // ?room=<slug> opens another launch room (handy for testing a room).
     const slug = new URLSearchParams(location.search).get('room');
     this.run = new Run(sim, ROOMS[Math.max(0, ROOMS.findIndex((r) => r.slug === slug))]!, 0);
@@ -154,7 +159,7 @@ export class App {
     const g = this.loop.guard.bind(this.loop);
     addEventListener('keydown', (e) => g(() => this.onKeyDown(e)));
     addEventListener('keyup', (e) => g(() => this.onKeyUp(e)));
-    addEventListener('blur', () => this.input.releaseAll());
+    addEventListener('blur', () => this.beats.releaseKeys());
     addEventListener('resize', () =>
       g(() => this.layoutDom()),
     );
@@ -170,6 +175,18 @@ export class App {
     $('#title [data-act="descent"]').addEventListener('click', () => g(() => this.startDescent()));
     $('#descent-btn').addEventListener('click', () => g(() => this.startDescent()));
     $('#forge-btn').addEventListener('click', () => g(() => this.hooks.forge()));
+    const timing = $('#title .timing');
+    timing.addEventListener('click', (e) =>
+      g(() => {
+        const act = (e.target as HTMLElement).closest('button')?.dataset.act;
+        if (act === 'earlier' || act === 'later') this.nudgeTiming(act);
+      }),
+    );
+    // The timing buttons do not keep the focus after a click, so the next key still starts the game.
+    timing.addEventListener('mousedown', (e) => {
+      if ((e.target as HTMLElement).closest('button')) e.preventDefault();
+    });
+    this.showTiming();
     // Header and panel buttons do not keep the focus after a click, so Space and Enter stay game keys.
     $('#app').addEventListener('mousedown', (e) => {
       if ((e.target as HTMLElement).closest('button')) e.preventDefault();
@@ -232,18 +249,16 @@ export class App {
         return;
     }
     if (key === undefined) return;
-    const late = this.input.down(key, this.clock.now());
-    if (this.trace) this.trace.push(['key', e.code, Math.round(performance.now()), Math.round(this.clock.now()), !!late]);
-    if (late && (this.mode === 'play' || (this.mode === 'dying' && performance.now() - this.deathAt <= GRACE_MS))) {
-      this.applyLate(late);
-    }
-    // The very first key lands on beat 0 right away instead of on the next frame.
-    if (this.mode === 'play') this.tick();
+    // Judged at the key event's own time, so a handler that runs late still lands on its beat.
+    // A late press may replay the beat the run just took, also the beat that killed it.
+    const late = this.beats.press(key, e.timeStamp, this.mode === 'play' || this.mode === 'dying', e.code);
+    if (this.trace) this.trace.push(['key', e.code, Math.round(e.timeStamp), Math.round(performance.now()), Math.round(this.clock.now()), late?.beat ?? null]);
+    if (late) this.applyLate(late);
   }
 
   private onKeyUp(e: KeyboardEvent): void {
     const key = KEYS[e.code];
-    if (key !== undefined && key !== 'dash') this.input.up(key);
+    if (key !== undefined) this.beats.release(key, e.code);
   }
 
   // ----- flow -----
@@ -253,7 +268,20 @@ export class App {
     this.setState('play');
     this.mode = 'play';
     this.clock.start();
-    void this.audio?.unlock().then(() => this.syncMusic());
+    const au = this.audio;
+    if (!au?.ctx) {
+      // Silent: count in on the perf grid.
+      this.beats.countIn();
+      return;
+    }
+    // The music locks the grid first, so it never shifts under a waiting player.
+    this.beats.awaitLock();
+    void au.unlock().then(() =>
+      this.loop.guard(() => {
+        this.syncMusic();
+        if (!this.locked && !au.hasMusic) this.beats.lockFailed();
+      }),
+    );
   }
 
   private startDescent(): void {
@@ -268,10 +296,8 @@ export class App {
 
   private restart(): void {
     this.run.restart();
-    this.input.clearPresses();
+    this.beats.reset();
     this.renderer.reset(this.run.snap);
-    this.last = null;
-    this.facing = E;
     this.split?.reset();
     this.showSplit();
     this.mode = 'play';
@@ -319,7 +345,8 @@ export class App {
   showCard(over: boolean): void {
     this.mode = over ? 'over' : 'clear';
     this.clearAt = 0;
-    this.input.releaseAll();
+    this.beats.releaseKeys();
+    this.beats.clearPresses();
     $('#clear').hidden = false;
     this.setState(this.mode);
   }
@@ -355,7 +382,8 @@ export class App {
       if (this.mode === 'title') this.start();
       this.run.restart();
       this.renderer.reset(this.run.snap);
-      this.input.releaseAll();
+      this.beats.releaseKeys();
+      this.beats.clearPresses();
       $('#clear').hidden = true;
       this.mode = 'menu';
       this.setState('menu');
@@ -377,6 +405,34 @@ export class App {
     this.audio?.blip(freq, dur);
   }
 
+  /**
+   * The beat for the visuals and the smoke helper: the period, the next beat
+   * and when it falls due (performance.now() time), the last beat's verdict,
+   * the on-beat streak, and the count-in.
+   */
+  beatInfo(): BeatInfo {
+    return this.beats.info();
+  }
+
+  /** The timing offset as the control shows it ("Timing +20 ms": the window 20 ms later). */
+  get timingLabel(): string {
+    return offsetLabel(this.beats.offsetMs);
+  }
+
+  /** Earlier or Later on a timing control: moves the beat window 10 ms and saves it for this browser. */
+  nudgeTiming(way: 'earlier' | 'later'): void {
+    this.beats.offsetMs = nudgeOffset(this.beats.offsetMs, way);
+    this.showTiming();
+  }
+
+  /** Every timing control on the page (the title card's, the map's) shows the current offset. */
+  private showTiming(): void {
+    const label = this.timingLabel;
+    document.querySelectorAll<HTMLElement>('.timing-value').forEach((el) => {
+      el.textContent = label;
+    });
+  }
+
   /** The live split against the ghost, above the board. */
   private showSplit(): void {
     const el = $('#race .split');
@@ -388,6 +444,7 @@ export class App {
 
   private onVisibility(): void {
     if (document.hidden) {
+      this.beats.releaseKeys(); // keyups for keys let go while hidden never arrive
       if (!this.clock.running) return;
       this.clock.setHidden(true);
       this.pause();
@@ -404,6 +461,7 @@ export class App {
   private pause(hold: HoldReason | null = null): void {
     this.pauseSeq++;
     this.paused = true;
+    this.countText = null; // the count-in shows again after the resume
     this.audio?.suspend();
     if (hold) {
       const held = $('#held');
@@ -431,18 +489,20 @@ export class App {
   /**
    * Resumes on a key. The clock waits for the audio context to run again: its
    * heard time stood still while suspended, and reading it before the context
-   * restarts would misplace the beat grid.
+   * restarts would misplace the beat grid. Judging restarts after a two-beat
+   * count-in, so the resume is never a miss.
    */
   private unpause(): void {
     this.paused = false;
     $('#paused').hidden = true;
     $('#held').hidden = true;
     delete document.body.dataset.paused;
-    this.input.releaseAll();
+    this.beats.releaseKeys();
     const seq = this.pauseSeq;
     const go = () => {
       if (this.paused || seq !== this.pauseSeq) return;
       this.clock.resume();
+      this.beats.countIn();
       this.audioStallSince = -1;
     };
     if (this.audio) void this.audio.resume().then(() => this.loop.guard(go));
@@ -460,6 +520,7 @@ export class App {
       this.sequences(now);
     }
     if (!this.locked) this.syncMusic();
+    this.syncCountIn();
     this.syncLane();
     this.draw(now);
   }
@@ -473,47 +534,41 @@ export class App {
       this.pause();
       return;
     }
-    // A long frame may leave up to four beats due: step them all, in order.
-    // Only the first reads buffered presses; the rest take held keys.
-    for (const [i, b] of due.entries()) {
+    // A long frame may leave up to four beats due: each is judged like any beat, in order.
+    for (const b of due) {
       this.trace?.push(['beat', b, Math.round(performance.now()), Math.round(this.clock.beatTime(b)), Math.round(this.clock.now())]);
-      if (this.mode !== 'play') continue;
-      const taken = this.input.take(this.clock.beatTime(b), this.facing, i > 0);
-      const res = this.run.beat(taken);
-      if (res) this.present(res, null);
+      const s = this.beats.beat(b, this.mode === 'play');
+      if (!s) continue;
+      if (s.judged.verdict === 'miss') this.audio?.play('bump');
+      if (s.res) this.present(s.res, null);
     }
   }
 
-  private applyLate(taken: Taken): void {
-    const undone = this.last;
-    const res = this.run.late(taken);
-    if (!res) return;
+  /** A press late in the window replayed the beat the run just took. */
+  private applyLate(s: Stepped): void {
+    if (!s.res) return;
     this.mode = 'play';
     this.setState('play');
-    this.present(res, undone);
+    this.present(s.res, s.undone);
   }
 
   private present(res: BeatResult, undone: BeatResult | null): void {
     const now = performance.now();
-    const a = res.taken.action;
-    if (a > 0) this.facing = (((a - 1) & 3) + 1) as Dir;
-    const bumpQuiet = !!(res.snap.ev & EV.Bump) && !bumpAudible(undone ?? this.last, res);
-    this.renderer.beat(res, now, bumpQuiet);
+    this.renderer.beat(res, now);
     if (this.race) {
       const t = this.run.log.length;
       this.renderer.ghostBeat(t, now);
       this.split!.update(t, res.snap.hx, res.snap.hy);
       this.showSplit();
     }
-    this.sounds(res, undone, bumpQuiet);
+    this.sounds(res, undone);
     this.stepAt = now;
     if (res.snap.dashCd === 0 && res.prev.dashCd > 0) this.dashReadyAt = now;
-    this.last = res;
     this.syncRun(res.snap);
     if (this.run.state === 'won') {
       this.mode = 'clear';
       this.clearAt = now + CLEAR_DELAY_MS;
-      this.input.clearPresses();
+      this.beats.clearPresses();
     } else if (this.run.state === 'dead') {
       this.mode = 'dying';
       this.deathAt = now;
@@ -525,7 +580,7 @@ export class App {
   private sequences(now: number): void {
     if (this.mode === 'dying' && now - this.deathAt > DEATH_HOLD_MS && this.hooks.over(this.run.endReason)) {
       this.mode = 'over';
-      this.input.clearPresses();
+      this.beats.clearPresses();
       this.setState('over');
       return;
     }
@@ -629,7 +684,7 @@ export class App {
 
   // ----- audio -----
 
-  private sounds(res: BeatResult, undone: BeatResult | null, bumpQuiet: boolean): void {
+  private sounds(res: BeatResult, undone: BeatResult | null): void {
     const au = this.audio;
     if (!au) return;
     // A late re-play only sounds what the undone beat did not already sound.
@@ -637,7 +692,7 @@ export class App {
     if (ev & EV.Shove) au.play('shove');
     else if (ev & EV.Dash) au.play('dash');
     else if (ev & EV.Move) au.play('step');
-    if (ev & EV.Bump && !bumpQuiet) au.play('bump');
+    if (ev & EV.Bump) au.play('bump');
     if (ev & EV.Kill) au.play('kill');
     else if (ev & EV.Hit) au.play('hit');
     if (ev & EV.Hurt) au.play('hurt');
@@ -666,15 +721,16 @@ export class App {
   }
 
   /**
-   * Starts the music on a quarter-note beat far enough ahead to schedule, and
-   * locks the clock to the audio output from there on.
+   * Starts the music on a quarter-note beat (every other 8th) far enough ahead
+   * to schedule, and locks the clock to the audio output from there on. A
+   * waiting count-in judges from that beat on.
    */
   private syncMusic(): void {
     const au = this.audio;
     if (!au || this.locked || !au.clockReady || !au.hasMusic || !this.clock.running || this.clock.paused) return;
     const horizon = au.scheduleHorizon * 1000;
     let n = this.clock.lastBeat + 1;
-    while (n % 4 !== 0 || au.heardAt(this.clock.beatTime(n)) < horizon) n++;
+    while (n % 2 !== 0 || au.heardAt(this.clock.beatTime(n)) < horizon) n++;
     const at = au.heardAt(this.clock.beatTime(n));
     au.startMusic(at);
     if (this.trace) {
@@ -683,6 +739,7 @@ export class App {
     }
     this.clock.lockTo(au.timeSource(), at, n);
     this.locked = true;
+    this.beats.locked(n);
   }
 
   /** If the audio stalls while visible (device change, OS interruption), fall back to the perf clock. */
@@ -761,6 +818,22 @@ export class App {
     this.panels.update({ run: { hp: snap.hp, maxHp: snap.maxHp, dashCd: snap.dashCd, dashMax: snap.dashMax, relic: this.run.relic }, beats: snap.beat });
     this.warnings = laneWarnings(snap, snap.beat, this.run.room.grid.indexOf('\n'));
     this.laneBeat = NaN;
+  }
+
+  /**
+   * The count-in on the board: "Ready" while the music locks the grid, then
+   * the beats left before presses are judged. Hidden while a pause or a hold
+   * shows its own line there.
+   */
+  private syncCountIn(): void {
+    if (this.paused) return;
+    const i = this.beats.info();
+    const text = this.mode !== 'play' || !this.clock.running ? '' : i.locking ? 'Ready' : i.countIn > 0 ? String(i.countIn) : '';
+    if (text === this.countText) return;
+    this.countText = text;
+    const held = $('#held');
+    held.textContent = text;
+    held.hidden = !text;
   }
 
   /** The lane moves once per clock beat (and when the warnings change), never per frame. */

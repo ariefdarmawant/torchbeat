@@ -2,8 +2,8 @@
 // current time source's domain. Before the music runs the source is
 // performance.now(); once it runs, the clock locks to the audio output time so
 // beats stay on the music. poll() is called every frame. A long frame that
-// leaves up to MAX_CATCH_UP beats due returns them all, to be stepped in order
-// (the caller feeds held input only); more than that is a stall, which pauses
+// leaves up to MAX_CATCH_UP beats due returns them all, to be judged and stepped
+// in order like any beat; more than that is a stall, which pauses
 // the clock and drops the backlog like a hidden tab does. A paused clock emits
 // nothing and drops what fell due while paused.
 

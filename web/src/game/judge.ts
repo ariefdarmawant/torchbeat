@@ -7,12 +7,71 @@
 // - A press outside every window is a miss: the next beat is a stumble (a wait).
 // - A same-key press within BOUNCE_MS of the last one is key bounce: ignored.
 // - Held keys never repeat; there is no per-beat carry-over of any press.
-// Times given to down() are in the grid's clock domain, before offsetMs.
+// Times given to down() are in the grid's clock domain, before offsetMs
+// (eventTime converts a key event's stamp). The saved manual offset is read and
+// written by loadOffset and saveOffset, the only functions here that touch storage.
 
 import type { Dir } from './input';
 
 export const WINDOW_MS = 110;
 export const BOUNCE_MS = 60;
+
+/**
+ * A key event's time in the clock's domain: clock now, minus how long ago the
+ * event happened (perf now minus its stamp, both performance.now() time). A
+ * handler that ran late (a long frame, a GC pause) still judges the press when
+ * it happened. A stamp from the future, or none, counts as now.
+ */
+export function eventTime(clockNow: number, perfNow: number, eventStamp: number): number {
+  const lag = perfNow - eventStamp;
+  return Number.isFinite(lag) && lag > 0 ? clockNow - lag : clockNow;
+}
+
+/** localStorage key of the manual timing offset (ms, added to press times). */
+export const OFFSET_KEY = 'torchbeat.offsetMs';
+export const OFFSET_MAX_MS = 300;
+export const OFFSET_STEP_MS = 10;
+
+/** An offset on the 10 ms steps within -300..300; anything unreadable is 0. */
+export function clampOffset(ms: number): number {
+  if (!Number.isFinite(ms)) return 0;
+  const stepped = Math.round(ms / OFFSET_STEP_MS) * OFFSET_STEP_MS;
+  return Math.max(-OFFSET_MAX_MS, Math.min(OFFSET_MAX_MS, stepped)) || 0; // never -0
+}
+
+/** The saved offset, or 0 when nothing (or nothing readable) is saved or storage is blocked. */
+export function loadOffset(): number {
+  try {
+    const v = globalThis.localStorage?.getItem(OFFSET_KEY);
+    return v == null || v === '' ? 0 : clampOffset(Number(v));
+  } catch {
+    return 0;
+  }
+}
+
+/** Saves the offset (clamped) for this browser; blocked storage keeps it for the page only. */
+export function saveOffset(ms: number): void {
+  try {
+    globalThis.localStorage?.setItem(OFFSET_KEY, String(clampOffset(ms)));
+  } catch {
+    // storage blocked: the offset lasts until the page closes
+  }
+}
+
+/**
+ * The Earlier and Later buttons. Later is for a beat heard late (Bluetooth
+ * headphones): presses come later, so the window moves later, which lowers
+ * offsetMs (it is added to press times).
+ */
+export function nudgeOffset(ms: number, way: 'earlier' | 'later'): number {
+  return clampOffset(ms + (way === 'earlier' ? OFFSET_STEP_MS : -OFFSET_STEP_MS));
+}
+
+/** The offset as the shift of the window: "Timing +20 ms" is a window 20 ms later (offsetMs -20). */
+export function offsetLabel(ms: number): string {
+  const shift = -clampOffset(ms) || 0;
+  return `Timing ${shift > 0 ? '+' : ''}${shift} ms`;
+}
 
 /** The beat grid the judge reads; the Clock satisfies it. */
 export interface Grid {

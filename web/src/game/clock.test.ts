@@ -122,7 +122,20 @@ describe('Clock', () => {
     expect(one(clock)).toBe(32);
   });
 
-  it('reports the time since the last emitted beat for late grace', () => {
+  it('a pause never moves the grid: beatTime(n) is the same before and after hold and resume', () => {
+    const time = new FakeTime(0);
+    const clock = new Clock(319.15, time);
+    clock.start();
+    run(clock, time, 1000);
+    const before = [10, 50, 200].map((n) => clock.beatTime(n));
+    clock.hold();
+    time.t = 9000;
+    clock.resume();
+    expect([10, 50, 200].map((n) => clock.beatTime(n))).toEqual(before);
+    expect(clock.lastBeat).toBe(Math.floor(9000 / 319.15)); // the beat just past, not a burst
+  });
+
+  it('reports the time since the last emitted beat, from the grid time', () => {
     const time = new FakeTime(0);
     const clock = new Clock(160, time);
     clock.start();
