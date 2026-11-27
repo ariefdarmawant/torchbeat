@@ -24,6 +24,9 @@ export function panelMode(w: number, h: number): PanelMode {
   return w >= WIDE_MIN_W && h >= WIDE_MIN_H ? 'wide' : 'compact';
 }
 
+/** The last beats of a beat limit, shown in red. */
+const LIMIT_WARN = 40;
+
 export interface RunView {
   hp: number;
   maxHp: number;
@@ -39,6 +42,8 @@ export interface RoomView {
   author: string | null;
   /** 0: no par (a descent floor, a Forge test-play). */
   par: number;
+  /** Beats before the run is out of time, shown when there is no par (a descent floor); 0 or absent: none shown. */
+  limit?: number;
   objective: Objective;
   kind: 'room' | 'descent' | 'test';
   /** Your best clear of the room (this device and the signed-in account), stars as hub bits: 1 clear, 2 flawless, 4 par. */
@@ -262,12 +267,15 @@ export class Panels {
   }
 
   private renderCount(): void {
-    const { par } = this.state.room;
+    const { par, limit = 0 } = this.state.room;
     const n = this.state.beats;
-    this.count.replaceChildren('Beat ', this.h('b', par > 0 && n > par ? 'over' : '', String(n)), ...(par > 0 ? [` / par ${par}`] : []));
-    this.bar.hidden = par <= 0;
-    this.bar.classList.toggle('over', par > 0 && n > par);
-    this.barFill.style.width = par > 0 ? `${Math.min(100, (n / par) * 100)}%` : '0%';
+    // A par to beat, else a limit to stay under: red past par, or in the limit's last LIMIT_WARN beats.
+    const target = par > 0 ? par : limit;
+    const over = par > 0 ? n > par : limit > 0 && n > limit - LIMIT_WARN;
+    this.count.replaceChildren('Beat ', this.h('b', over ? 'over' : '', String(n)), ...(par > 0 ? [` / par ${par}`] : limit > 0 ? [` / ${limit}`] : []));
+    this.bar.hidden = target <= 0;
+    this.bar.classList.toggle('over', over);
+    this.barFill.style.width = target > 0 ? `${Math.min(100, (n / target) * 100)}%` : '0%';
   }
 
   private renderRoom(): void {

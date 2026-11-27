@@ -160,7 +160,8 @@ The rules:
   on even days, Ironheart on odd days. Taking it sets your maximum hearts
   (Featherboots 2, Ironheart 4) and cuts any hearts above the new maximum.
   Relics from the dungeon do not carry into the descent.
-- A floor allows 160 beats. Past that the floor ends out of time, and so does
+- A floor allows 240 beats, about 38 seconds; the side panel counts them and
+  turns red for the last 40. Past that the floor ends out of time, and so does
   the attempt.
 - The day's board ranks each player's best attempt: more floors first, then
   fewer beats, then less damage, then the earlier commit.

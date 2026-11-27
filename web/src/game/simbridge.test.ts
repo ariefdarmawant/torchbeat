@@ -97,7 +97,7 @@ describe('descent floors from the real wasm', () => {
     expect(() => descentFloor(sim, dayD, 11)).toThrow(/error:floor/);
     expect(() => descentFloor(sim, -1, 1)).toThrow(/error:day/);
     expect(() => descentFloor(sim, 2.5, 1)).toThrow(/error:day/);
-    expect(sim.tbDescentMaxBeats()).toBe(160);
+    expect(sim.tbDescentMaxBeats()).toBe(240);
     expect(sim.tbDescentFloors()).toBe(10);
   });
 

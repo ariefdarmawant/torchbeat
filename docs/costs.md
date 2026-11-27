@@ -97,7 +97,7 @@ Measured on gno v1.8.0-rc.1:
 | `Commit` | 9,150,048 | `tools/e2e.sh`, gnodev |
 | `Reveal`, floor 1 (18 beats) | 22,335,606 | `tools/e2e.sh`, gnodev |
 | `Reveal`, floors 1 to 10 of one full attempt | 22.7M to 36.7M | `npm run e2e:chain`, gnodev |
-| `Reveal`, worst measured: one adversarial 160-beat log on the heaviest-`Layout` floor, full 50-row board | 73,518,602 (about 74.75M with package loading) | `z_gas_full_cap` filetests in the descent realm, the reveal's share |
+| `Reveal`, worst measured: one adversarial 240-beat log on the heaviest-`Layout` floor, full 50-row board | 83,180,105 (about 84.4M with package loading) | `z_gas_full_cap` filetests in the descent realm, the reveal's share |
 
 The gnodev figures include the transaction's own overhead (signature, package
 loading); the filetest figure is the realm's work alone. The worst measured

@@ -65,7 +65,7 @@ describe('DescentReader', () => {
   it('drops a floor best that a ghost or a dare could not replay', async () => {
     const bad = (o: Record<string, unknown>) =>
       JSON.stringify({ owner: ME, beats: 2, damage: 0, height: 1, log: '22', relic: 0, hp: 3, ...o });
-    const cases = [bad({ log: '29' }), bad({ log: '' }), bad({ log: '1'.repeat(161) }), bad({ relic: 3 }), bad({ hp: 0 }), bad({ hp: 4 }), bad({ beats: -1 }), '{"owner":1}'];
+    const cases = [bad({ log: '29' }), bad({ log: '' }), bad({ log: '1'.repeat(241) }), bad({ relic: 3 }), bad({ hp: 0 }), bad({ hp: 4 }), bad({ beats: -1 }), '{"owner":1}'];
     const table: Record<string, string> = {};
     cases.forEach((c, i) => (table[`${D}.FloorBest(20784, ${i + 1})`] = c));
     const r = new DescentReader(fakeQuery(table), cfg);

@@ -5,7 +5,7 @@ package gen
 // the costliest replay stays under the realm's budget (pinned by the descent
 // realm's gas filetests). Every witness is at most 120 beats, so every proven
 // floor stays clearable. Clients share it to end a floor run "out of time".
-const DescentMaxBeats = 160
+const DescentMaxBeats = 240
 
 // ChestRelic is the relic a day's descent chest holds: 1 (Featherboots) on
 // even days, 2 (Ironheart) on odd days. It draws nothing from the floor PRNG,

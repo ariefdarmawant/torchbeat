@@ -769,7 +769,7 @@ export class App {
     const room = this.run.room;
     const kind = room.id.startsWith('descent') ? 'descent' : room.id === 'forge:draft' ? 'test' : 'room';
     const descent = this.hooks.descentView();
-    this.panels.update({ room: { name: room.name, par: room.par, objective: room.objective, kind, ...this.hooks.roomInfo(room) }, ...(descent ? { descent } : {}) });
+    this.panels.update({ room: { name: room.name, par: room.par, limit: this.run.opts.maxBeats ?? 0, objective: room.objective, kind, ...this.hooks.roomInfo(room) }, ...(descent ? { descent } : {}) });
     this.syncRun(this.run.snap);
   }
 

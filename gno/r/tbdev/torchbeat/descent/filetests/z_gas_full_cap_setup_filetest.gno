@@ -31,8 +31,8 @@ var witnesses = []string{
 	"1200222112221111222222273333323",
 }
 
-// measured is z_gas_worst_cap_filetest.gno's 160-beat floor 10 log.
-const measured = "2320022211112222236222121324132413241324132413241324132413241324132413241324132413241324132413241324132413241324132413241324132413241324132413241324225214414415"
+// measured is z_gas_worst_cap_filetest.gno's 240-beat floor 10 log.
+const measured = "232002221111222223622212132413241324132413241324132413241324132413241324132413241324132413241324132413241324132413241324132413241324132413241324132413241324132413241324132413241324132413241324132413241324132413241324132413241324225214414415"
 
 // clearFloor commits and reveals log for floor n of u's first attempt.
 func clearFloor(cur realm, u address, n uint8, log string) {
@@ -54,7 +54,7 @@ func nine(cur realm, u address) {
 
 // The worst-cap Reveal on a full board: 50 players clear floors 1-9 and fill
 // the board; the measured player does the same, too late to rank (equal
-// totals, later commit), then reveals floor 10 with the 160-beat log. That
+// totals, later commit), then reveals floor 10 with the 240-beat log. That
 // Reveal reads all 50 packed rows, enters first, drops the last row, and
 // writes the day's first floor 10 best. This file stops before that
 // Reveal; the Reveal's cost is z_gas_full_cap_filetest.gno minus this file.
@@ -79,7 +79,7 @@ func main(cur realm) {
 // 50 [{"owner":"g1wqc97h6lta047h6lta047h6lta047h6lzqf762","floors
 
 // Gas:
-// 8433125922
+// 8433139155
 
 // Storage:
 // gno.land/r/alice/player: 0

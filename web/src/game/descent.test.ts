@@ -39,7 +39,7 @@ const wE3 = '1144841440433333444333';
 const cwE4 = '1144444433033334441122211118444440333300444333';
 const wE5 = '23222122222222111122221';
 
-const RULES: DescentRules = { floors: 10, maxBeats: 160 };
+const RULES: DescentRules = { floors: 10, maxBeats: 240 };
 
 /** Replays log on the attempt's current floor from its HP and relic, as the realm's Reveal does, and applies it. */
 function play(sim: SimApi, run: DescentRun, log: string): ReturnType<DescentRun['next']> {

@@ -135,6 +135,15 @@ describe('Panels', () => {
     // A descent floor has no par: beats only, no best line.
     panels.update({ room: { name: 'Descent floor 2/10', author: null, par: 0, objective: 'SLAY', kind: 'descent', best: null }, beats: 3 });
     expect(room.byClass('count')[0]!.textContent).toBe('Beat 3');
+    // A descent floor with a beat limit counts against it, with the bar.
+    panels.update({ room: { name: 'Descent floor 2/10', author: null, par: 0, limit: 240, objective: 'SLAY', kind: 'descent', best: null }, beats: 60 });
+    expect(room.byClass('count')[0]!.textContent).toBe('Beat 60 / 240');
+    expect(room.byClass('bar')[0]!.hidden).toBe(false);
+    expect(room.byClass('bar')[0]!.classList.contains('over')).toBe(false);
+    // The last 40 beats turn the count and the bar red.
+    panels.update({ beats: 201 });
+    expect(room.byClass('bar')[0]!.classList.contains('over')).toBe(true);
+    expect(room.byClass('count')[0]!.byClass('over')).toHaveLength(1);
     expect(room.byClass('best')).toEqual([]);
     expect(room.textContent).toContain('Slay every foe to open the exit');
   });

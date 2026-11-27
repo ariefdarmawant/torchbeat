@@ -18,8 +18,8 @@ func TestChestRelic(t *testing.T) {
 
 // Every witness fits the descent's log cap, which sits under the engine's.
 func TestDescentMaxBeats(t *testing.T) {
-	if DescentMaxBeats != 160 {
-		t.Fatalf("DescentMaxBeats = %d, want 160", DescentMaxBeats)
+	if DescentMaxBeats != 240 {
+		t.Fatalf("DescentMaxBeats = %d, want 240", DescentMaxBeats)
 	}
 	s := floors(t)
 	for d := 0; d < testDays; d++ {

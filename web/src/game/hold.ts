@@ -1,6 +1,6 @@
 // The page holds the beats while the player is busy elsewhere on it: the
 // sign-in modal is open, or a text field (the Tavern chat, the name claim) has
-// the keyboard. A beat is about 160 ms, so a floor's 160-beat cap is about 26 s,
+// the keyboard. A beat is about 160 ms, so a floor's 240-beat cap is about 38 s,
 // shorter than an Adena sign-in; a run in play pauses instead of losing beats
 // it cannot answer, and goes on from the same beat when the hold lifts.
 

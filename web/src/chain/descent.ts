@@ -103,7 +103,7 @@ export class DescentReader {
     private readonly rpc: HubQuery,
     readonly cfg: ChainConfig,
     /** The longest floor log the realm replays (gen.DescentMaxBeats; the sim states it). */
-    private readonly maxBeats = 160,
+    private readonly maxBeats = 240,
   ) {}
 
   private read(expr: string): Promise<unknown> {

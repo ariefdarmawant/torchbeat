@@ -188,7 +188,7 @@ What the fields mean:
 `Witness`, the zero-damage route the generator laid the floor around. `Make`
 runs the engine many times, so call it through `vm/qeval`, not in a
 transaction. `gen.ChestRelic(day)` is the day's chest relic, `gen.RoomID`
-names a floor in commit preimages, and `gen.DescentMaxBeats` (160) is the
+names a floor in commit preimages, and `gen.DescentMaxBeats` (240) is the
 longest log a reveal replays.
 
 ```sh
@@ -241,7 +241,7 @@ afterwards.
 - `Commit`: `caller`, `hash`, `no attempt`, `done` (the attempt has ended),
   `old day` (it started before today: `Start` again), `pending` (a commit is
   still revealable: reveal or `Cancel` it first).
-- `Reveal`: `caller`, `salt`, `log`, `too long` (more than 160 beats), `no
+- `Reveal`: `caller`, `salt`, `log`, `too long` (more than 240 beats), `no
   attempt`, `done`, `none`, `early`, `expired`, `mismatch`, or `run:` plus the
   engine's reason for a run that neither clears nor dies (the commit is kept).
 - `Cancel`: `caller`.
