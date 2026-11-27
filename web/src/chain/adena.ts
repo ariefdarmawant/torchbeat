@@ -7,7 +7,7 @@
 import { requireHub, type ChainConfig } from './config';
 import { adenaFee, type AdenaFee, type FeeRpc } from './fee';
 import type { HubCall, HubSigner } from './queue';
-import { NetError, chainError, toBase64Hash, type Rpc, type SessionError, type TxError } from './rpc';
+import { NetError, SessionError, TxError, chainError, toBase64Hash, type Rpc } from './rpc';
 
 interface AdenaResponse<T = Record<string, unknown>> {
   code: number;
@@ -124,6 +124,69 @@ export async function adenaContract(adena: AdenaApi | null, messages: AdenaMessa
   }
   if (r.type === 'NETWORK_TIMEOUT') throw new NetError(r.message || 'Adena network timeout');
   throw fail(r);
+}
+
+/**
+ * How to tell from the chain whether a request Adena reported as failed went
+ * through anyway. Adena v1.22.5 can answer TRANSACTION_REJECTED for a tx it
+ * broadcast (onyx-1, 2026-11-27: block 1448983 held the revoke + create it
+ * reported as rejected), so its error alone never decides the outcome.
+ */
+export interface LandedCheck {
+  /** Whether the chain shows the request's effect (a session listed or gone, a name registered). */
+  landed(): Promise<boolean>;
+  /** The chain height, to wait about two blocks past the failure. */
+  height(): Promise<number>;
+  pollMs?: number;
+  /** The longest the check waits (default LANDED_WAIT_MS). */
+  timeoutMs?: number;
+}
+
+/** A tx broadcast before Adena answered is in one of the next two blocks; Onyx makes a block every few seconds. */
+export const LANDED_WAIT_MS = 12_000;
+const LANDED_BLOCKS = 2;
+
+/**
+ * Polls `c.landed` (about once a second) until it says yes, or the chain is
+ * two blocks past the first height read, or LANDED_WAIT_MS passes. A read that
+ * fails counts as "not seen yet".
+ */
+export async function awaitLanded(c: LandedCheck): Promise<boolean> {
+  const pollMs = c.pollMs ?? 1000;
+  const deadline = Date.now() + (c.timeoutMs ?? LANDED_WAIT_MS);
+  let target: number | null = null;
+  for (;;) {
+    const h = await c.height().catch(() => null);
+    if (h !== null) target ??= h + LANDED_BLOCKS;
+    if (await c.landed().catch(() => false)) return true;
+    if ((h !== null && h >= target!) || Date.now() >= deadline) return false;
+    await new Promise((r) => setTimeout(r, pollMs));
+  }
+}
+
+/**
+ * adenaContract, with the chain as the judge of a failure: when Adena reports
+ * one (any WalletError, a network error or timeout, or a DoContract that
+ * throws), the chain is checked for the request's effect first. If it is
+ * there, the request succeeded: resolves null (the hash is unknown). Otherwise
+ * the failure is thrown as Adena reported it. Not checked: no Adena (nothing
+ * was asked) and the chain's own refusal (TxError, SessionError from CheckTx).
+ */
+export async function adenaContractChecked(
+  adena: AdenaApi | null,
+  messages: AdenaMessage[],
+  fee: AdenaFee,
+  memo: string,
+  check: LandedCheck,
+): Promise<string | null> {
+  try {
+    return await adenaContract(adena, messages, fee, memo);
+  } catch (e) {
+    if (e instanceof TxError || e instanceof SessionError || (e instanceof WalletError && e.kind === 'missing')) throw e;
+    if (!(await awaitLanded(check))) throw e;
+    console.info(`torchbeat: Adena reported ${e instanceof Error ? e.name : 'a failure'}, but the chain shows the request landed`);
+    return null;
+  }
 }
 
 function txFailure(log: string, error: string): TxError | SessionError {

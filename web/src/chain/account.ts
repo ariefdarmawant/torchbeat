@@ -12,7 +12,7 @@ import { AdenaHubSigner, adenaConnect, ensureNetwork, getAdena, type AdenaApi } 
 import type { ChainConfig } from './config';
 import { QUEUE_EVENTS, SubmitQueue, hubChain, queueKey, type Clear, type HubSigner, type QueueItem, type SignMode } from './queue';
 import { Rpc } from './rpc';
-import { claimName, registerPrice } from './names';
+import { claimName, registerPrice, registeredName } from './names';
 import { DescentReader } from './descent';
 import { DescentSubmitter, descentChain, descentKey, type DescentChain, type LocalAttempt, type SubmitState } from './descentq';
 import type { DescentRules } from '../game/descent';
@@ -274,6 +274,8 @@ export class Account {
         caller: this.master,
         price: () => registerPrice(this.d.rpc),
         waitTx: (hash) => this.d.rpc.waitTx(hash, { timeoutMs: 60_000, pollMs: 1000 }),
+        nameOf: (addr) => registeredName(this.d.rpc, addr),
+        height: () => this.d.rpc.height(),
       },
       name,
     );

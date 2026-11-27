@@ -3,7 +3,7 @@ import { MsgCall, PUB_KEY_SECP256K1_TYPE_URL } from '@gnolang/gno-js-client';
 import { PubKeySecp256k1, ResponseDeliverTx, Tx, Wallet, type Provider } from '@gnolang/tm2-js-client';
 import { WalletError, type AdenaApi } from './adena';
 import { chainConfig, requireHub } from './config';
-import { GasPriceError, NetError, Rpc, TxError, base64ToBytes, bytesToBase64 } from './rpc';
+import { GasPriceError, NetError, Rpc, SessionError, TxError, base64ToBytes, bytesToBase64 } from './rpc';
 import { meetsPrice } from '../test/feenode';
 import {
   AdminSessionError,
@@ -21,7 +21,10 @@ import {
   sessionTerms,
   signDocMessages,
   signOut,
+  UNCONFIRMED_KEEP_S,
+  dryRunCall,
 } from './session';
+import { SIMULATE_GAS } from './fee';
 
 const cfg = chainConfig({ network: 'onyx', hub: 'gno.land/r/tbdev/torchbeat/v1' });
 const MASTER = 'g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5';
@@ -50,6 +53,12 @@ interface Session {
   allow_paths?: string[];
 }
 
+/** A StorageDepositEvent as gnodev encodes it: 1 bytes delta, 2 the deposit as a coin string, 3 the realm. */
+function depositEvent(ugnot: number) {
+  const str = (field: number, v: string) => [(field << 3) | 2, v.length, ...new TextEncoder().encode(v)];
+  return { type_url: '/tm.StorageDepositEvent', value: new Uint8Array([0x08, 0x10, ...str(2, `${ugnot}ugnot`), ...str(3, 'gno.land/r/x')]) };
+}
+
 /**
  * A node stub: answers session lookups from `sessions` and account lookups (the master's public key on chain unless
  * `pubKey` is false), simulates at `gasUsed`, prices gas at `price` (or fails the read), records simulations and broadcasts.
@@ -61,10 +70,15 @@ function fakeNode(
     txHeight?: number;
     admin?: string;
     pubKey?: boolean;
-    price?: { gas: string; price: string } | 'unreadable';
+    price?: { gas: string; price: string } | 'unreadable' | (() => { gas: string; price: string });
     broadcastError?: (n: number) => { error: unknown; log: string } | null;
+    /** A simulation's refusal, by the simulated tx (e.g. out of gas under a low gas_wanted). */
+    simError?: (tx: Tx) => { error: unknown; log: string } | null;
+    /** ugnot each simulation locks as a storage deposit (a StorageDepositEvent). */
+    deposit?: number;
   } = {},
 ) {
+  let height = 100;
   const broadcasts: string[] = [];
   const simulated: Tx[] = [];
   const calls: string[] = [];
@@ -76,38 +90,42 @@ function fakeNode(
     calls.push(b.method === 'abci_query' ? b.params.path : b.method);
     if (b.method === 'abci_query') {
       const path: string = b.params.path;
+      const render = (master: string, s: Session) => ({
+        BaseSessionAccount: {
+          BaseAccount: { address: s.address, account_number: s.account_number ?? '47', sequence: s.sequence ?? '5', public_key: null },
+          master_address: master,
+          expires_at: String(s.expires_at ?? nowS() + 86400),
+          spend_limit: s.spend_limit ?? SESSION_SPEND_LIMIT,
+          spend_used: s.spend_used ?? '',
+          spend_period: String(s.spend_period ?? 0),
+        },
+        allow_paths: s.allow_paths ?? [`vm/exec:${cfg.hubPath}`],
+      });
       const m = /^auth\/accounts\/(\w+)\/session\/(\w+)$/.exec(path);
       if (m) {
         const s = opts.sessions?.find((x) => x.address === m[2]);
         if (!s) return abci(b.id, null, { '@type': '/std.SessionNotFoundError' }, 'session not found');
-        return abci(
-          b.id,
-          JSON.stringify({
-            BaseSessionAccount: {
-              BaseAccount: { address: s.address, account_number: s.account_number ?? '47', sequence: s.sequence ?? '5', public_key: null },
-              master_address: m[1],
-              expires_at: String(s.expires_at ?? nowS() + 86400),
-              spend_limit: s.spend_limit ?? SESSION_SPEND_LIMIT,
-              spend_used: s.spend_used ?? '',
-              spend_period: String(s.spend_period ?? 0),
-            },
-            allow_paths: s.allow_paths ?? [`vm/exec:${cfg.hubPath}`],
-          }),
-        );
+        return abci(b.id, JSON.stringify(render(m[1]!, s)));
       }
+      const list = /^auth\/accounts\/(\w+)\/sessions$/.exec(path);
+      if (list) return abci(b.id, opts.sessions?.length ? JSON.stringify(opts.sessions.map((x) => render(list[1]!, x))) : 'null');
       const acct = /^auth\/accounts\/(\w+)$/.exec(path);
       if (acct) {
         const pub = opts.pubKey === false ? null : { '@type': '/tm.PubKeySecp256k1', value: 'A'.repeat(44) };
         return abci(b.id, JSON.stringify({ BaseAccount: { address: acct[1], account_number: '3', sequence: '9', public_key: pub, coins: '' } }));
       }
       if (path === '.app/simulate') {
-        simulated.push(Tx.decode(base64ToBytes(b.params.data)));
-        const res = ResponseDeliverTx.fromPartial({ gas_used: opts.gasUsed ?? 1_000_000n, gas_wanted: 0n });
+        const tx = Tx.decode(base64ToBytes(b.params.data));
+        simulated.push(tx);
+        const refused = opts.simError?.(tx);
+        if (refused) return abci(b.id, null, refused.error, refused.log);
+        const events = opts.deposit ? [depositEvent(opts.deposit)] : [];
+        const res = ResponseDeliverTx.fromPartial({ gas_used: opts.gasUsed ?? 1_000_000n, gas_wanted: 0n, response_base: { events } });
         return abci(b.id, null, null, '', bytesToBase64(ResponseDeliverTx.encode(res).finish()));
       }
       if (path === 'auth/gasprice') {
         if (opts.price === 'unreadable') return abci(b.id, null);
-        return abci(b.id, JSON.stringify(opts.price ?? { gas: '1000', price: '1ugnot' }));
+        return abci(b.id, JSON.stringify((typeof opts.price === 'function' ? opts.price() : opts.price) ?? { gas: '1000', price: '1ugnot' }));
       }
       if (path === 'vm/qeval' && atob(b.params.data) === `${cfg.hubPath}.Admin()`) return abci(b.id, `("${opts.admin ?? ADMIN}" string)`);
       throw new Error(`unexpected query ${path}`);
@@ -118,11 +136,44 @@ function fakeNode(
       if (refused) return ok(b.id, { ...refused, hash: 'h' });
       return ok(b.id, { error: null, log: '', hash: 'h' });
     }
+    if (b.method === 'status') return ok(b.id, { node_info: { network: cfg.chainId }, sync_info: { latest_block_height: String(height++) } });
     if (b.method === 'tx') return ok(b.id, { height: String(opts.txHeight ?? 9), tx_result: { ResponseBase: { Error: null, Log: '' } } });
     throw new Error(`unexpected ${b.method}`);
   }) as typeof globalThis.fetch;
   return { rpc: new Rpc(cfg.rpcUrl, { fetch, sleep: async () => {} }), broadcasts, calls, simulated };
 }
+
+const sessionOf = (a: string, expiresAt = nowS() + 3600) => ({
+  address: a, master: MASTER, accountNumber: '1', sequence: '0', hasPubKey: true, expiresAt,
+  spendLimit: SESSION_SPEND_LIMIT, spendUsed: '', spendPeriod: 0, allowPaths: [] as string[],
+});
+
+/** Makes rpc's session reads (one address, and the account's list) answer from the addresses `held()` names. */
+function holding(rpc: Rpc, held: () => Iterable<string>, expiresAt?: number): Rpc {
+  rpc.session = async (_m, a) => ([...held()].includes(a) ? sessionOf(a, expiresAt) : null);
+  rpc.sessions = async () => [...held()].map((a) => sessionOf(a, expiresAt));
+  return rpc;
+}
+
+/** The newest key this browser asked Adena to create for MASTER: the record's own while it is pending, else its last unconfirmed one. */
+function askedKey(store: SessionStore): string | undefined {
+  const r = store.get(MASTER);
+  return r?.unconfirmed?.at(-1)?.address ?? (r?.askedAt !== undefined ? r.address : undefined);
+}
+
+/** A fake Adena whose successful requests land: the key the request creates joins `live`. */
+function landing<T extends { adena: AdenaApi }>(f: T, store: SessionStore, live: Set<string>): T {
+  const doContract = f.adena.DoContract.bind(f.adena);
+  f.adena.DoContract = async (p) => {
+    const asked = askedKey(store);
+    const r = await doContract(p);
+    if (r.status === 'success' && asked) live.add(asked);
+    return r;
+  };
+  return f;
+}
+
+const hexKey = (b: Uint8Array) => Buffer.from(b).toString('hex');
 
 describe('signDocMessages', () => {
   it('drops the zero fields the chain omits, only for create_session', () => {
@@ -293,6 +344,120 @@ describe('KeyHubSigner in session mode', () => {
     expect(third.mine).toEqual(third.at);
   });
 
+  it('simulates under the full simulation gas, so a call that outgrows the fixed fee table is still priced and signed', async () => {
+    const sess = await newSessionKey();
+    // Commit measured 9.48M on a fresh gnodev and grows with the realm's data: here it needs 12M.
+    const n = fakeNode({
+      sessions: [{ address: sess.address }],
+      gasUsed: 12_000_000n,
+      simError: (tx) => (tx.fee!.gas_wanted < 12_000_000n ? { error: { '@type': '/std.OutOfGasError' }, log: 'out of gas' } : null),
+    });
+    const signer = new KeyHubSigner({ rpc: n.rpc, cfg, master: MASTER, privateKey: sess.privateKey, session: true });
+    await signer.send({ func: 'Commit', args: ['r', 'h'] });
+    expect(n.simulated[0]!.fee!.gas_wanted).toBe(BigInt(SIMULATE_GAS));
+    expect(n.broadcasts).toHaveLength(1);
+    expect(Tx.decode(base64ToBytes(n.broadcasts[0]!)).fee!.gas_wanted).toBe(15_600_000n); // 12M x1.3
+    // The dry run the queue uses is simulated the same way.
+    expect(await dryRunCall(n.rpc, cfg, MASTER, { func: 'Reveal', args: ['r', '22', '0', 's'] })).toBe('');
+    expect(n.simulated.at(-1)!.fee!.gas_wanted).toBe(BigInt(SIMULATE_GAS));
+  });
+
+  it('re-prices once at the live gas price when the node refuses the fee, and sends that one call again', async () => {
+    const sess = await newSessionKey();
+    let price = '1ugnot';
+    const fee = { error: { '@type': '/std.InsufficientFeeError' }, log: 'insufficient fees; got: 1300ugnot required: 2600ugnot as block gas price' };
+    const n = fakeNode({
+      sessions: [{ address: sess.address, sequence: '5' }],
+      price: () => ({ gas: '1000', price }),
+      broadcastError: (i) => (i === 1 ? ((price = '2ugnot'), fee) : null),
+    });
+    const signer = new KeyHubSigner({ rpc: n.rpc, cfg, master: MASTER, privateKey: sess.privateKey, session: true });
+    const signed: string[] = [];
+    const { hash } = await signer.send({ func: 'Commit', args: ['r', 'h'] }, (x) => void signed.push(x.hash));
+    expect(n.broadcasts).toHaveLength(2);
+    const [first, second] = n.broadcasts.map((b) => Tx.decode(base64ToBytes(b)));
+    expect(first!.fee!.gas_fee).toBe('1300ugnot');
+    expect(second!.fee!.gas_fee).toBe('2600ugnot');
+    const sig = await sigAt(sess.privateKey, n.broadcasts[1]!, '5'); // same sequence: the first never entered the mempool
+    expect(sig.mine).toEqual(sig.at);
+    expect(signed).toHaveLength(2);
+    expect(hash).toBe(signed[1]);
+
+    // Refused again: the refusal is thrown, never a third try.
+    const m = fakeNode({ sessions: [{ address: sess.address }], broadcastError: () => fee });
+    const again = new KeyHubSigner({ rpc: m.rpc, cfg, master: MASTER, privateKey: sess.privateKey, session: true });
+    await expect(again.send({ func: 'Commit', args: ['r', 'h'] })).rejects.toMatchObject({ code: 'std.InsufficientFeeError' });
+    expect(m.broadcasts).toHaveLength(2);
+  });
+
+  it('reports a fee over the allowance left as a session error before broadcasting, so the queue falls back', async () => {
+    const sess = await newSessionKey();
+    // Simulated 1M gas prices at 1300ugnot; 1000ugnot of limit leaves too little.
+    const n = fakeNode({ sessions: [{ address: sess.address, spend_limit: '1000ugnot' }] });
+    const signer = new KeyHubSigner({ rpc: n.rpc, cfg, master: MASTER, privateKey: sess.privateKey, session: true });
+    const signed: string[] = [];
+    const e = await signer.send({ func: 'Commit', args: ['r', 'h'] }, (x) => void signed.push(x.hash)).catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(SessionError);
+    expect(String((e as Error).message)).toMatch(/spend limit exceeded/);
+    expect(n.broadcasts).toEqual([]);
+    expect(signed).toEqual([]);
+
+    // Spend already used counts: 2000 - 800 leaves 1200, still short of 1300.
+    const used = fakeNode({ sessions: [{ address: sess.address, spend_limit: '2000ugnot', spend_used: '800ugnot' }] });
+    const s2 = new KeyHubSigner({ rpc: used.rpc, cfg, master: MASTER, privateKey: sess.privateKey, session: true });
+    await expect(s2.send({ func: 'Commit', args: ['r', 'h'] })).rejects.toBeInstanceOf(SessionError);
+    expect(used.broadcasts).toEqual([]);
+
+    // Exactly the fee left: sent.
+    const exact = fakeNode({ sessions: [{ address: sess.address, spend_limit: '2000ugnot', spend_used: '700ugnot' }] });
+    const s3 = new KeyHubSigner({ rpc: exact.rpc, cfg, master: MASTER, privateKey: sess.privateKey, session: true });
+    await s3.send({ func: 'Commit', args: ['r', 'h'] });
+    expect(exact.broadcasts).toHaveLength(1);
+
+    // A limit that renews each period is left to the chain: the read does not say when the period started.
+    const periodic = fakeNode({ sessions: [{ address: sess.address, spend_limit: '1000ugnot', spend_used: '1000ugnot', spend_period: 3600 }] });
+    const s4 = new KeyHubSigner({ rpc: periodic.rpc, cfg, master: MASTER, privateKey: sess.privateKey, session: true });
+    await s4.send({ func: 'Commit', args: ['r', 'h'] });
+    expect(periodic.broadcasts).toHaveLength(1);
+  });
+
+  it('counts the storage deposit the simulation locks with the fee, so a tx that would fail after inclusion is not sent', async () => {
+    const sess = await newSessionKey();
+    // Fee 1300ugnot fits 2000ugnot; fee + a 760700ugnot deposit does not.
+    const n = fakeNode({ sessions: [{ address: sess.address, spend_limit: '2000ugnot' }], deposit: 760_700 });
+    const signer = new KeyHubSigner({ rpc: n.rpc, cfg, master: MASTER, privateKey: sess.privateKey, session: true });
+    await expect(signer.send({ func: 'Commit', args: ['r', 'h'] })).rejects.toThrow(/spend limit exceeded.*deposit/);
+    expect(n.broadcasts).toEqual([]);
+
+    // Exactly fee + deposit left: sent.
+    const exact = fakeNode({ sessions: [{ address: sess.address, spend_limit: '762000ugnot' }], deposit: 760_700 });
+    const s2 = new KeyHubSigner({ rpc: exact.rpc, cfg, master: MASTER, privateKey: sess.privateKey, session: true });
+    await s2.send({ func: 'Commit', args: ['r', 'h'] });
+    expect(exact.broadcasts).toHaveLength(1);
+  });
+
+  it('re-checks the allowance at the new price when the node refuses the fee', async () => {
+    const sess = await newSessionKey();
+    let price = '1ugnot';
+    const fee = { error: { '@type': '/std.InsufficientFeeError' }, log: 'insufficient fees; got: 1300ugnot required: 2600ugnot as block gas price' };
+    const n = fakeNode({
+      sessions: [{ address: sess.address, spend_limit: '2000ugnot' }],
+      price: () => ({ gas: '1000', price }),
+      broadcastError: (i) => (i === 1 ? ((price = '2ugnot'), fee) : null),
+    });
+    const signer = new KeyHubSigner({ rpc: n.rpc, cfg, master: MASTER, privateKey: sess.privateKey, session: true });
+    await expect(signer.send({ func: 'Commit', args: ['r', 'h'] })).rejects.toThrow(/spend limit exceeded/);
+    expect(n.broadcasts).toHaveLength(1); // the 2600ugnot re-price is never sent
+  });
+
+  it('does not check an allowance in direct mode', async () => {
+    const key = await newSessionKey();
+    const n = fakeNode();
+    const signer = new KeyHubSigner({ rpc: n.rpc, cfg, master: MASTER, privateKey: key.privateKey, session: false });
+    await signer.send({ func: 'Commit', args: ['r', 'h'] });
+    expect(n.broadcasts).toHaveLength(1);
+  });
+
   it('reports a missing session as a session error before signing', async () => {
     const sess = await newSessionKey();
     const n = fakeNode();
@@ -352,11 +517,7 @@ describe('createSessionWithAdena', () => {
     adena.DoContract = (p) => (statusAtRequest.push(store.get(MASTER)?.status), doContract(p));
     // The node has whatever session was just created.
     const { rpc } = fakeNode();
-    rpc.session = async (_m, a) =>
-      a === store.get(MASTER)?.address
-        ? { address: a, master: MASTER, accountNumber: '1', sequence: '0', hasPubKey: true, expiresAt: nowS() + SESSION_TTL_S,
-            spendLimit: SESSION_SPEND_LIMIT, spendUsed: '', spendPeriod: 0, allowPaths: [] }
-        : null;
+    holding(rpc, () => [store.get(MASTER)?.address ?? ''].filter((a) => a && store.get(MASTER)?.status !== undefined && statusAtRequest.length > 0), nowS() + SESSION_TTL_S);
     const before = nowS();
     const signer = await createSessionWithAdena(adena, rpc, cfg, MASTER, store, { pollMs: 1, timeoutMs: 1000 });
     const created = store.get(MASTER)!.address;
@@ -385,13 +546,10 @@ describe('createSessionWithAdena', () => {
     const store = new SessionStore(memStorage(), cfg.chainId);
     const oldRec = { master: MASTER, address: old.address, privateKey: Buffer.from(old.privateKey).toString('hex'), expiresAt: nowS() + 3600, status: 'active' as const };
     store.put(oldRec);
-    const { adena, requests } = fakeAdena({ code: 0, status: 'success', type: 'TRANSACTION_SUCCESS', message: '', data: { hash: 'ab'.repeat(32) } });
-    const { rpc } = fakeNode();
     const live = new Set([old.address]);
-    rpc.session = async (_m, a) =>
-      live.has(a) || a === store.get(MASTER)?.address
-        ? { address: a, master: MASTER, accountNumber: '1', sequence: '0', hasPubKey: true, expiresAt: nowS() + 60, spendLimit: SESSION_SPEND_LIMIT, spendUsed: '', spendPeriod: 0, allowPaths: [] }
-        : null;
+    const { adena, requests } = landing(fakeAdena({ code: 0, status: 'success', type: 'TRANSACTION_SUCCESS', message: '', data: { hash: 'ab'.repeat(32) } }), store, live);
+    const { rpc } = fakeNode();
+    holding(rpc, () => live);
     await createSessionWithAdena(adena, rpc, cfg, MASTER, store, { pollMs: 1, timeoutMs: 1000 });
     const msgs = requests[0]!.messages;
     // Revoke first: an account at tm2's 16-session cap can still renew.
@@ -403,10 +561,9 @@ describe('createSessionWithAdena', () => {
     const dead = await newSessionKey();
     const store2 = new SessionStore(memStorage(), cfg.chainId);
     store2.put({ ...oldRec, address: dead.address, privateKey: Buffer.from(dead.privateKey).toString('hex') });
-    rpc.session = async (_m, a) =>
-      a !== dead.address && a === store2.get(MASTER)?.address
-        ? { address: a, master: MASTER, accountNumber: '1', sequence: '0', hasPubKey: true, expiresAt: nowS() + 60, spendLimit: SESSION_SPEND_LIMIT, spendUsed: '', spendPeriod: 0, allowPaths: [] }
-        : null;
+    const live2 = new Set<string>();
+    landing({ adena }, store2, live2);
+    holding(rpc, () => live2);
     await createSessionWithAdena(adena, rpc, cfg, MASTER, store2, { pollMs: 1, timeoutMs: 1000 });
     expect(requests[1]!.messages.map((m) => m.type)).toEqual(['/auth.m_create_session']);
   });
@@ -415,12 +572,10 @@ describe('createSessionWithAdena', () => {
     const old = await newSessionKey();
     const store = new SessionStore(memStorage(), cfg.chainId);
     store.put({ master: MASTER, address: old.address, privateKey: '', publicKey: Buffer.from(old.publicKey).toString('hex'), expiresAt: nowS() - 86400, status: 'dead' });
-    const { adena, requests } = fakeAdena({ code: 0, status: 'success', type: 'TRANSACTION_SUCCESS', message: '', data: { hash: 'ab'.repeat(32) } });
+    const live = new Set([old.address]);
+    const { adena, requests } = landing(fakeAdena({ code: 0, status: 'success', type: 'TRANSACTION_SUCCESS', message: '', data: { hash: 'ab'.repeat(32) } }), store, live);
     const { rpc } = fakeNode();
-    rpc.session = async (_m, a) =>
-      a === old.address || a === store.get(MASTER)?.address
-        ? { address: a, master: MASTER, accountNumber: '1', sequence: '0', hasPubKey: true, expiresAt: nowS() - 86400, spendLimit: SESSION_SPEND_LIMIT, spendUsed: '', spendPeriod: 0, allowPaths: [] }
-        : null;
+    holding(rpc, () => live);
     await createSessionWithAdena(adena, rpc, cfg, MASTER, store, { pollMs: 1, timeoutMs: 1000 });
     const msgs = requests[0]!.messages;
     expect(msgs.map((m) => m.type)).toEqual(['/auth.m_revoke_session', '/auth.m_create_session']);
@@ -428,7 +583,7 @@ describe('createSessionWithAdena', () => {
     expect(store.get(MASTER)).toMatchObject({ status: 'active' });
   });
 
-  it('keeps the key it replaces until the new one is seen on chain, so a renewal lost in the network still revokes it next time', async () => {
+  it('keeps the key it replaces, and the new one beside it, until the chain shows the new one, so a renewal lost in the network still revokes it next time', async () => {
     const old = await newSessionKey();
     const store = new SessionStore(memStorage(), cfg.chainId);
     const oldRec = { master: MASTER, address: old.address, privateKey: '', publicKey: Buffer.from(old.publicKey).toString('hex'), expiresAt: 1, status: 'dead' as const };
@@ -439,7 +594,9 @@ describe('createSessionWithAdena', () => {
       throw new NetError('tx not included in time');
     };
     await expect(createSessionWithAdena(adena, rpc, cfg, MASTER, store, { pollMs: 1, timeoutMs: 1 })).rejects.toBeInstanceOf(NetError);
-    expect(store.get(MASTER)).toMatchObject({ status: 'pending', replaces: [oldRec] });
+    // The old key stays the stored one; the new key waits beside it, with its private key, until the chain shows it.
+    expect(store.get(MASTER)).toMatchObject({ ...oldRec, unconfirmed: [expect.objectContaining({ status: 'pending', askedAt: expect.any(Number) })] });
+    expect(store.get(MASTER)!.unconfirmed![0]!.privateKey).toMatch(/^[0-9a-f]{64}$/);
     // The renewal never landed; the next one still revokes the old key (the pending key is not on chain: not named).
     await expect(createSessionWithAdena(adena, rpc, cfg, MASTER, store, { pollMs: 1, timeoutMs: 1 })).rejects.toBeInstanceOf(NetError);
     expect(requests[1]!.messages.map((m) => m.type)).toEqual(['/auth.m_revoke_session', '/auth.m_create_session']);
@@ -453,8 +610,9 @@ describe('createSessionWithAdena', () => {
     store.put(oldRec);
     const { adena } = fakeAdena({ code: 4000, status: 'failure', type: 'TRANSACTION_REJECTED', message: 'rejected' });
     const { rpc } = fakeNode({ sessions: [{ address: old.address }] });
-    await expect(createSessionWithAdena(adena, rpc, cfg, MASTER, store)).rejects.toMatchObject({ name: 'WalletError' });
-    expect(store.get(MASTER)).toEqual(oldRec);
+    await expect(createSessionWithAdena(adena, rpc, cfg, MASTER, store, { pollMs: 1 })).rejects.toMatchObject({ name: 'WalletError' });
+    expect(store.get(MASTER)).toMatchObject(oldRec);
+    expect(store.get(MASTER)!.unconfirmed).toHaveLength(1);
   });
 
   describe('when Adena refuses a renewal that bundles revokes (F1)', () => {
@@ -473,14 +631,10 @@ describe('createSessionWithAdena', () => {
       const oldRec = { master: MASTER, address: old.address, privateKey: Buffer.from(old.privateKey).toString('hex'), expiresAt: nowS() + 3600, status: 'active' as const };
       store.put(oldRec);
       const { rpc } = fakeNode();
+      // A key is on chain once a successful DoContract created it (landing).
       const live = new Set([old.address]);
-      rpc.session = async (_m, a) =>
-        live.has(a) || (a === store.get(MASTER)?.address && store.get(MASTER)?.status !== 'dead' && created.has(a))
-          ? { address: a, master: MASTER, accountNumber: '1', sequence: '0', hasPubKey: true, expiresAt: nowS() + 60, spendLimit: SESSION_SPEND_LIMIT, spendUsed: '', spendPeriod: 0, allowPaths: [] }
-          : null;
-      // A key is on chain once a successful DoContract created it.
-      const created = new Set<string>();
-      return { old, oldRec, store, rpc, live, created };
+      holding(rpc, () => live);
+      return { old, oldRec, store, rpc, live };
     }
     const types = (r: Parameters<AdenaApi['DoContract']>[0]) => r.messages.map((m) => m.type);
 
@@ -488,14 +642,8 @@ describe('createSessionWithAdena', () => {
       ['an unknown message type', { code: 9000, status: 'failure', type: 'UNSUPPORTED_TYPE', message: 'unsupported message', data: {} }],
       ['a CheckTx refusal', { code: 4001, status: 'failure', type: 'TRANSACTION_FAILED', message: 'failed', data: { hash: 'cd'.repeat(32), error: 'UnauthorizedError: unauthorized', log: 'unknown msg' } }],
     ])('retries once with the create alone after %s, and keeps the old key for a later revoke', async (_what, refusal) => {
-      const { old, store, rpc, live, created } = await renewing();
-      const { adena, requests } = scriptedAdena(refusal, OK, OK);
-      const doContract = adena.DoContract.bind(adena);
-      adena.DoContract = async (p) => {
-        const r = await doContract(p);
-        if (r.status === 'success') created.add(store.get(MASTER)!.address);
-        return r;
-      };
+      const { old, store, rpc, live } = await renewing();
+      const { adena, requests } = landing(scriptedAdena(refusal, OK, OK), store, live);
       const signer = await createSessionWithAdena(adena, rpc, cfg, MASTER, store, { pollMs: 1, timeoutMs: 1000 });
       expect(requests.map(types)).toEqual([
         ['/auth.m_revoke_session', '/auth.m_create_session'],
@@ -507,7 +655,6 @@ describe('createSessionWithAdena', () => {
       expect(rec.unrevoked).toEqual([expect.objectContaining({ address: old.address, privateKey: '', status: 'dead' })]);
 
       // The next renewal names it again.
-      live.add(rec.address);
       await createSessionWithAdena(adena, rpc, cfg, MASTER, store, { pollMs: 1, timeoutMs: 1000 });
       expect(types(requests[2]!)).toEqual(['/auth.m_revoke_session', '/auth.m_revoke_session', '/auth.m_create_session']);
       const named = requests[2]!.messages.slice(0, 2).map((m) => PubKeySecp256k1.decode(base64ToBytes((m.value as { session_key: { value: string } }).session_key.value)).key);
@@ -515,12 +662,29 @@ describe('createSessionWithAdena', () => {
       expect(store.get(MASTER)!.unrevoked).toBeUndefined(); // revoked with it
     });
 
+    it('asks the chain before reporting a create-only retry whose tx result reads as failed', async () => {
+      const refusal = { code: 4001, status: 'failure', type: 'TRANSACTION_FAILED', message: 'failed', data: { hash: 'cd'.repeat(32), error: 'UnauthorizedError: unauthorized', log: 'unknown msg' } };
+      // The key is listed: the create landed, whatever the result read says.
+      const landed = await renewing();
+      const a = landing(scriptedAdena(refusal, OK), landed.store, landed.live);
+      landed.rpc.waitTx = async () => ({ height: 9, error: new TxError('std.InternalError', false) });
+      const signer = await createSessionWithAdena(a.adena, landed.rpc, cfg, MASTER, landed.store, { pollMs: 1, timeoutMs: 1000 });
+      expect(a.requests).toHaveLength(2);
+      expect(landed.store.get(MASTER)).toMatchObject({ status: 'active', address: await signer.address() });
+
+      // Not listed: the failure stands.
+      const lost = await renewing();
+      const b = scriptedAdena(refusal, OK);
+      lost.rpc.waitTx = async () => ({ height: 9, error: new TxError('std.InternalError', false) });
+      await expect(createSessionWithAdena(b.adena, lost.rpc, cfg, MASTER, lost.store, { pollMs: 1, timeoutMs: 1000 })).rejects.toMatchObject({ code: 'std.InternalError' });
+    });
+
     it('does not retry when the player rejected the popup, and keeps the old key', async () => {
       const { oldRec, store, rpc } = await renewing();
       const { adena, requests } = scriptedAdena({ code: 4000, status: 'failure', type: 'TRANSACTION_REJECTED', message: 'rejected', data: {} }, OK);
-      await expect(createSessionWithAdena(adena, rpc, cfg, MASTER, store)).rejects.toMatchObject({ kind: 'cancelled' });
+      await expect(createSessionWithAdena(adena, rpc, cfg, MASTER, store, { pollMs: 1 })).rejects.toMatchObject({ kind: 'cancelled' });
       expect(requests).toHaveLength(1);
-      expect(store.get(MASTER)).toEqual(oldRec);
+      expect(store.get(MASTER)).toMatchObject(oldRec);
     });
 
     it.each([
@@ -529,15 +693,15 @@ describe('createSessionWithAdena', () => {
     ])('does not retry when the wallet is %s (the create alone would fail the same way)', async (_kind, refusal) => {
       const { oldRec, store, rpc } = await renewing();
       const { adena, requests } = scriptedAdena(refusal, OK);
-      await expect(createSessionWithAdena(adena, rpc, cfg, MASTER, store)).rejects.toBeInstanceOf(WalletError);
+      await expect(createSessionWithAdena(adena, rpc, cfg, MASTER, store, { pollMs: 1 })).rejects.toBeInstanceOf(WalletError);
       expect(requests).toHaveLength(1);
-      expect(store.get(MASTER)).toEqual(oldRec);
+      expect(store.get(MASTER)).toMatchObject(oldRec);
     });
 
     it('does not retry on a network error', async () => {
       const { store, rpc } = await renewing();
       const { adena, requests } = scriptedAdena({ code: 0, status: 'failure', type: 'NETWORK_TIMEOUT', message: 'timeout', data: {} }, OK);
-      await expect(createSessionWithAdena(adena, rpc, cfg, MASTER, store)).rejects.toBeInstanceOf(NetError);
+      await expect(createSessionWithAdena(adena, rpc, cfg, MASTER, store, { pollMs: 1 })).rejects.toBeInstanceOf(NetError);
       expect(requests).toHaveLength(1);
     });
 
@@ -547,20 +711,15 @@ describe('createSessionWithAdena', () => {
         { code: 9000, status: 'failure', type: 'UNSUPPORTED_TYPE', message: 'unsupported', data: {} },
         { code: 4000, status: 'failure', type: 'TRANSACTION_REJECTED', message: 'rejected', data: {} },
       );
-      await expect(createSessionWithAdena(adena, rpc, cfg, MASTER, store)).rejects.toMatchObject({ kind: 'cancelled' });
+      await expect(createSessionWithAdena(adena, rpc, cfg, MASTER, store, { pollMs: 1 })).rejects.toMatchObject({ kind: 'cancelled' });
       expect(requests).toHaveLength(2);
-      expect(store.get(MASTER)).toEqual(oldRec);
+      expect(store.get(MASTER)).toMatchObject(oldRec);
+      expect(store.get(MASTER)!.unconfirmed).toHaveLength(1); // one new key, asked twice
     });
 
     it('sign-out revokes the kept old keys with the current one', async () => {
-      const { old, store, rpc, created } = await renewing();
-      const { adena, requests } = scriptedAdena({ code: 9000, status: 'failure', type: 'UNSUPPORTED_TYPE', message: 'unsupported', data: {} }, OK, OK);
-      const doContract = adena.DoContract.bind(adena);
-      adena.DoContract = async (p) => {
-        const r = await doContract(p);
-        if (r.status === 'success') created.add(store.get(MASTER)!.address);
-        return r;
-      };
+      const { old, store, rpc, live } = await renewing();
+      const { adena, requests } = landing(scriptedAdena({ code: 9000, status: 'failure', type: 'UNSUPPORTED_TYPE', message: 'unsupported', data: {} }, OK, OK), store, live);
       await createSessionWithAdena(adena, rpc, cfg, MASTER, store, { pollMs: 1, timeoutMs: 1000 });
       expect(await signOut(adena, rpc, store, MASTER, null, { pollMs: 1, timeoutMs: 1000 })).toBe('revoked');
       expect(types(requests[2]!)).toEqual(['/auth.m_revoke_session', '/auth.m_revoke_session']);
@@ -568,21 +727,119 @@ describe('createSessionWithAdena', () => {
     });
   });
 
+  describe('when Adena reports a failure for a renewal the chain took (onyx-1, 2026-11-27)', () => {
+    const REJECTED = { code: 4000, status: 'failure', type: 'TRANSACTION_REJECTED', message: 'The transaction has been rejected by the user.', data: {} };
+    const OK = { code: 0, status: 'success', type: 'TRANSACTION_SUCCESS', message: '', data: { hash: 'ab'.repeat(32) } };
+    const opts = { pollMs: 1, timeoutMs: 1000 };
+    const revoked = (r: Parameters<AdenaApi['DoContract']>[0]) =>
+      r.messages.filter((m) => m.type === '/auth.m_revoke_session').map((m) => hexKey(PubKeySecp256k1.decode(base64ToBytes((m.value as { session_key: { value: string } }).session_key.value)).key));
+
+    async function renewal() {
+      const old = await newSessionKey();
+      const store = new SessionStore(memStorage(), cfg.chainId);
+      const oldRec = { master: MASTER, address: old.address, privateKey: hexKey(old.privateKey), expiresAt: nowS() + 3600, status: 'active' as const };
+      store.put(oldRec);
+      const live = new Set([old.address]);
+      const rpc = holding(fakeNode().rpc, () => live);
+      const requests: Parameters<AdenaApi['DoContract']>[0][] = [];
+      /** Adena answering each request in turn: `land` broadcasts it first (the bundle revokes the old key and creates the new one). */
+      const adena = (...script: { land: boolean; reply: Record<string, unknown> }[]) =>
+        ({
+          DoContract: async (p: Parameters<AdenaApi['DoContract']>[0]) => {
+            const step = script[requests.length] ?? { land: true, reply: OK };
+            requests.push(p);
+            if (step.land) {
+              if (revoked(p).includes(hexKey(old.publicKey))) live.delete(old.address);
+              live.add(askedKey(store)!);
+            }
+            return step.reply;
+          },
+        }) as unknown as AdenaApi;
+      return { old, oldRec, store, live, rpc, requests, adena };
+    }
+
+    it.each([
+      ['TRANSACTION_REJECTED', REJECTED],
+      ['NETWORK_TIMEOUT', { code: 4001, status: 'failure', type: 'NETWORK_TIMEOUT', message: 'timeout', data: {} }],
+      ['a bundle refusal (no fallback when the bundle landed)', { code: 9000, status: 'failure', type: 'UNSUPPORTED_TYPE', message: 'unsupported', data: {} }],
+    ])('ends in success with no second create when Adena answered %s for a bundle it broadcast', async (_what, reply) => {
+      const t = await renewal();
+      const signer = await createSessionWithAdena(t.adena({ land: true, reply }), t.rpc, cfg, MASTER, t.store, opts);
+      expect(t.requests).toHaveLength(1);
+      const rec = t.store.get(MASTER)!;
+      expect(rec).toMatchObject({ status: 'active', address: await signer.address() });
+      expect(rec.askedAt).toBeUndefined();
+      expect(rec.unconfirmed).toBeUndefined();
+      expect(rec.unrevoked).toBeUndefined();
+      expect([...t.live]).toEqual([rec.address]);
+    });
+
+    it('reports a cancel when nothing landed, keeping the old key in use and the new one aside', async () => {
+      const t = await renewal();
+      await expect(createSessionWithAdena(t.adena({ land: false, reply: REJECTED }), t.rpc, cfg, MASTER, t.store, opts)).rejects.toMatchObject({ kind: 'cancelled' });
+      expect(t.requests).toHaveLength(1);
+      const rec = t.store.get(MASTER)!;
+      expect(rec).toMatchObject(t.oldRec);
+      expect(rec.unconfirmed).toEqual([expect.objectContaining({ status: 'pending', privateKey: expect.stringMatching(/^[0-9a-f]{64}$/) })]);
+      expect((await sessionSigner(t.rpc, cfg, MASTER, t.store))!.master).toBe(MASTER); // the old key still signs
+      expect(await (await sessionSigner(t.rpc, cfg, MASTER, t.store))!.address()).toBe(t.old.address);
+    });
+
+    it('adopts a key whose bundle landed after the check gave up: the old key is gone, the new one becomes the play key', async () => {
+      const t = await renewal();
+      await expect(createSessionWithAdena(t.adena({ land: false, reply: REJECTED }), t.rpc, cfg, MASTER, t.store, opts)).rejects.toMatchObject({ kind: 'cancelled' });
+      const late = t.store.get(MASTER)!.unconfirmed![0]!;
+      t.live.delete(t.old.address);
+      t.live.add(late.address); // the tx lands a block later
+      const signer = await sessionSigner(t.rpc, cfg, MASTER, t.store);
+      expect(await signer!.address()).toBe(late.address);
+      const rec = t.store.get(MASTER)!;
+      expect(rec).toMatchObject({ address: late.address, status: 'active', privateKey: late.privateKey });
+      expect(rec.unconfirmed).toBeUndefined();
+    });
+
+    it('revokes an orphan this browser made at the next renewal, and never a session it did not make', async () => {
+      const t = await renewal();
+      await expect(createSessionWithAdena(t.adena({ land: false, reply: REJECTED }), t.rpc, cfg, MASTER, t.store, opts)).rejects.toMatchObject({ kind: 'cancelled' });
+      const orphan = t.store.get(MASTER)!.unconfirmed![0]!;
+      const orphanPub = hexKey(await (await Wallet.fromPrivateKey(Buffer.from(orphan.privateKey, 'hex'))).getSigner().getPublicKey());
+      const foreign = await newSessionKey(); // another device's play key on the same account
+      t.live.add(orphan.address); // its create landed late, while the old key stayed
+      t.live.add(foreign.address);
+      // Sign-in keeps the stored key while it works: the orphan is not adopted.
+      expect(await (await sessionSigner(t.rpc, cfg, MASTER, t.store))!.address()).toBe(t.old.address);
+      // The next renewal revokes the old key and the orphan with the create, and leaves the other device's key alone.
+      await createSessionWithAdena(t.adena(), t.rpc, cfg, MASTER, t.store, opts);
+      const bundle = t.requests[1]!;
+      expect(bundle.messages.map((m) => m.type)).toEqual(['/auth.m_revoke_session', '/auth.m_revoke_session', '/auth.m_create_session']);
+      expect(revoked(bundle).sort()).toEqual([hexKey(t.old.publicKey), orphanPub].sort());
+      expect(revoked(bundle)).not.toContain(hexKey(foreign.publicKey));
+      expect(t.store.get(MASTER)).toMatchObject({ status: 'active' });
+      expect(t.store.get(MASTER)!.unconfirmed).toBeUndefined();
+    });
+
+    it('stops keeping a key the chain never showed once UNCONFIRMED_KEEP_S has passed', async () => {
+      const t = await renewal();
+      const stale = await newSessionKey();
+      t.store.put({ ...t.oldRec, unconfirmed: [{ master: MASTER, address: stale.address, privateKey: hexKey(stale.privateKey), expiresAt: nowS() + 3600, status: 'pending', askedAt: nowS() - UNCONFIRMED_KEEP_S - 1 }] });
+      await createSessionWithAdena(t.adena(), t.rpc, cfg, MASTER, t.store, opts);
+      expect(t.store.get(MASTER)!.unconfirmed).toBeUndefined();
+    });
+  });
+
   describe('gas and fee (Adena is never left to guess them)', () => {
     const OK = { code: 0, status: 'success', type: 'TRANSACTION_SUCCESS', message: '', data: { hash: 'ab'.repeat(32) } };
     /** The node shows each key once a request created it. */
-    function landing(node: ReturnType<typeof fakeNode>, store: SessionStore, live = new Set<string>()) {
-      node.rpc.session = async (_m, a) =>
-        live.has(a) || a === store.get(MASTER)?.address
-          ? { address: a, master: MASTER, accountNumber: '1', sequence: '0', hasPubKey: true, expiresAt: nowS() + 60, spendLimit: SESSION_SPEND_LIMIT, spendUsed: '', spendPeriod: 0, allowPaths: [] }
-          : null;
+    function holds(node: ReturnType<typeof fakeNode>, store: SessionStore, live = new Set<string>()) {
+      // The node shows the stored keys and any key a request was made for (the fee tests do not need it to land first).
+      holding(node.rpc, () => [...live, ...[store.get(MASTER)?.address, askedKey(store)].filter((a): a is string => !!a)]);
       return node;
     }
 
     it('a first create (no public key on chain to simulate with) carries the create budget at the live price', async () => {
       const store = new SessionStore(memStorage(), cfg.chainId);
       const { adena, requests } = fakeAdena(OK);
-      const node = landing(fakeNode({ pubKey: false, price: { gas: '1000', price: '3ugnot' } }), store);
+      const node = holds(fakeNode({ pubKey: false, price: { gas: '1000', price: '3ugnot' } }), store);
       await createSessionWithAdena(adena, node.rpc, cfg, MASTER, store, { pollMs: 1, timeoutMs: 1000 });
       expect(node.simulated).toHaveLength(0);
       expect(requests[0]).toMatchObject({ gasWanted: SESSION_CREATE_GAS, gasFee: (SESSION_CREATE_GAS * 3) / 1000 });
@@ -597,7 +854,7 @@ describe('createSessionWithAdena', () => {
       const store = new SessionStore(memStorage(), cfg.chainId);
       store.put({ master: MASTER, address: old.address, privateKey: Buffer.from(old.privateKey).toString('hex'), expiresAt: nowS() + 3600, status: 'active' });
       const { adena, requests } = fakeAdena(OK);
-      const node = landing(fakeNode({ gasUsed: 1_674_250n }), store, new Set([old.address]));
+      const node = holds(fakeNode({ gasUsed: 1_674_250n }), store, new Set([old.address]));
       await createSessionWithAdena(adena, node.rpc, cfg, MASTER, store, { pollMs: 1, timeoutMs: 1000 });
       expect(node.simulated).toHaveLength(1);
       expect(node.simulated[0]!.messages.map((m) => m.type_url)).toEqual(['/auth.m_revoke_session', '/auth.m_create_session']);
@@ -611,7 +868,7 @@ describe('createSessionWithAdena', () => {
       const store = new SessionStore(memStorage(), cfg.chainId);
       store.put({ master: MASTER, address: old.address, privateKey: Buffer.from(old.privateKey).toString('hex'), expiresAt: nowS() + 3600, status: 'active' });
       const { adena, requests } = fakeAdena(OK);
-      const node = landing(fakeNode({ pubKey: false }), store, new Set([old.address]));
+      const node = holds(fakeNode({ pubKey: false }), store, new Set([old.address]));
       await createSessionWithAdena(adena, node.rpc, cfg, MASTER, store, { pollMs: 1, timeoutMs: 1000 });
       expect(requests[0]).toMatchObject({ gasWanted: SESSION_REVOKE_GAS + SESSION_CREATE_GAS, gasFee: (SESSION_REVOKE_GAS + SESSION_CREATE_GAS) / 1000 });
     });
@@ -621,11 +878,11 @@ describe('createSessionWithAdena', () => {
       const key = await newSessionKey();
       store.put({ master: MASTER, address: key.address, privateKey: Buffer.from(key.privateKey).toString('hex'), expiresAt: nowS() + 99, status: 'active' });
       const { adena, requests } = fakeAdena(OK);
-      expect(await signOut(adena, fakeNode({ gasUsed: 935_798n }).rpc, store, MASTER, null, { pollMs: 1, timeoutMs: 1000 })).toBe('revoked');
+      expect(await signOut(adena, fakeNode({ gasUsed: 935_798n, sessions: [{ address: key.address }] }).rpc, store, MASTER, null, { pollMs: 1, timeoutMs: 1000 })).toBe('revoked');
       expect(requests[0]).toMatchObject({ gasWanted: 1_216_538, gasFee: 1217 });
       const fresh = fakeAdena(OK);
       store.put({ master: MASTER, address: key.address, privateKey: Buffer.from(key.privateKey).toString('hex'), expiresAt: nowS() + 99, status: 'active' });
-      await signOut(fresh.adena, fakeNode({ pubKey: false }).rpc, store, MASTER, null, { pollMs: 1, timeoutMs: 1000 });
+      await signOut(fresh.adena, fakeNode({ pubKey: false, sessions: [{ address: key.address }] }).rpc, store, MASTER, null, { pollMs: 1, timeoutMs: 1000 });
       expect(fresh.requests[0]).toMatchObject({ gasWanted: SESSION_REVOKE_GAS, gasFee: SESSION_REVOKE_GAS / 1000 });
     });
 
@@ -635,25 +892,27 @@ describe('createSessionWithAdena', () => {
       const oldRec = { master: MASTER, address: old.address, privateKey: Buffer.from(old.privateKey).toString('hex'), expiresAt: nowS() + 3600, status: 'active' as const };
       store.put(oldRec);
       const { adena, requests } = fakeAdena(OK);
-      const node = landing(fakeNode({ price: 'unreadable' }), store, new Set([old.address]));
+      const node = holds(fakeNode({ price: 'unreadable' }), store, new Set([old.address]));
       const err = await createSessionWithAdena(adena, node.rpc, cfg, MASTER, store, { pollMs: 1, timeoutMs: 1000 }).catch((e) => e);
       expect(err).toBeInstanceOf(GasPriceError);
       expect(err.message).toMatch(/gas price/);
       expect(requests).toHaveLength(0);
       expect(store.get(MASTER)).toEqual(oldRec);
 
-      // Sign-out likewise sends nothing it cannot price, and forgets the key.
+      // Sign-out likewise sends nothing it cannot price; the key stops signing but is kept (dead) for the next sign-in to revoke.
       expect(await signOut(adena, node.rpc, store, MASTER, null, { pollMs: 1, timeoutMs: 1000 })).toBe('forgotten');
       expect(requests).toHaveLength(0);
+      expect(store.get(MASTER)).toMatchObject({ address: old.address, privateKey: '', status: 'dead', publicKey: hexKey(old.publicKey) });
     });
 
-    it('keeps the old key when the price read fails on the create-only retry (nothing reached Adena)', async () => {
+    it('keeps the old key when the price read fails on the create-only retry (the retry never reached Adena)', async () => {
       const old = await newSessionKey();
       const store = new SessionStore(memStorage(), cfg.chainId);
       const oldRec = { master: MASTER, address: old.address, privateKey: Buffer.from(old.privateKey).toString('hex'), expiresAt: nowS() + 3600, status: 'active' as const };
       store.put(oldRec);
       const requests: unknown[] = [];
-      const node = landing(fakeNode(), store, new Set([old.address]));
+      const node = fakeNode();
+      holding(node.rpc, () => [old.address]); // nothing lands
       const adena = {
         DoContract: async (p: unknown) => {
           requests.push(p);
@@ -664,7 +923,9 @@ describe('createSessionWithAdena', () => {
       } as unknown as AdenaApi;
       await expect(createSessionWithAdena(adena, node.rpc, cfg, MASTER, store, { pollMs: 1, timeoutMs: 1000 })).rejects.toBeInstanceOf(GasPriceError);
       expect(requests).toHaveLength(1);
-      expect(store.get(MASTER)).toEqual(oldRec);
+      // The bundle did reach Adena, so its key is kept until the chain shows what became of it.
+      expect(store.get(MASTER)).toMatchObject(oldRec);
+      expect(store.get(MASTER)!.unconfirmed).toHaveLength(1);
     });
   });
 
@@ -697,13 +958,13 @@ describe('createSessionWithAdena', () => {
     [2000, 'WALLET_LOCKED', 'locked'],
     [1001, 'UNRESOLVED_TRANSACTION_EXISTS', 'busy'],
     [1000, 'NOT_CONNECTED', 'not-connected'],
-  ])('maps Adena code %i (%s) to a %s WalletError and forgets the key', async (code, type, kind) => {
+  ])('maps Adena code %i (%s) to a %s WalletError, and keeps the key pending in case the chain shows it later', async (code, type, kind) => {
     const { adena } = fakeAdena({ code, status: 'failure', type, message: type, data: {} });
     const store = new SessionStore(memStorage(), cfg.chainId);
-    const err = await createSessionWithAdena(adena, fakeNode().rpc, cfg, MASTER, store).catch((e) => e);
+    const err = await createSessionWithAdena(adena, fakeNode().rpc, cfg, MASTER, store, { pollMs: 1 }).catch((e) => e);
     expect(err).toBeInstanceOf(WalletError);
     expect(err).toMatchObject({ kind, code });
-    expect(store.get(MASTER)).toBeNull();
+    expect(store.get(MASTER)).toMatchObject({ status: 'pending', askedAt: expect.any(Number) });
   });
 });
 
@@ -727,7 +988,7 @@ describe('signOut', () => {
     const { store, key } = await stored();
     const { adena, requests } = adenaReplying(OK);
     const signers: unknown[] = [];
-    const out = await signOut(adena, fakeNode().rpc, store, MASTER, { setSigner: (s) => void signers.push(s) }, opts);
+    const out = await signOut(adena, fakeNode({ sessions: [{ address: key.address }] }).rpc, store, MASTER, { setSigner: (s) => void signers.push(s) }, opts);
     expect(out).toBe('revoked');
     expect(signers).toEqual([null]);
     expect(store.get(MASTER)).toBeNull();
@@ -740,17 +1001,38 @@ describe('signOut', () => {
     expect(PubKeySecp256k1.decode(base64ToBytes(v.session_key.value)).key).toEqual(key.publicKey);
   });
 
-  it('forgets the key even when the revoke is declined, and says it may stay valid', async () => {
-    const { store } = await stored();
+  it('stops signing with the key when the revoke is declined, and keeps it (dead) for the next sign-in to revoke', async () => {
+    const { store, key } = await stored();
     const { adena } = adenaReplying({ code: 4000, status: 'failure', type: 'TRANSACTION_REJECTED', message: 'rejected', data: {} });
-    expect(await signOut(adena, fakeNode().rpc, store, MASTER, null, opts)).toBe('forgotten');
+    expect(await signOut(adena, fakeNode({ sessions: [{ address: key.address }] }).rpc, store, MASTER, null, opts)).toBe('forgotten');
+    expect(store.get(MASTER)).toMatchObject({ address: key.address, privateKey: '', status: 'dead', publicKey: hexKey(key.publicKey) });
+  });
+
+  it('without Adena, keeps the key (dead) for the next sign-in to revoke', async () => {
+    const { store, key } = await stored();
+    expect(await signOut(null, fakeNode({ sessions: [{ address: key.address }] }).rpc, store, MASTER, null, opts)).toBe('forgotten');
+    expect(store.get(MASTER)).toMatchObject({ address: key.address, privateKey: '', status: 'dead' });
+  });
+
+  it('reports the key revoked when Adena says the revoke failed but the chain no longer holds it', async () => {
+    const { store, key } = await stored();
+    const live = new Set([key.address]);
+    const { adena, requests } = adenaReplying({ code: 4000, status: 'failure', type: 'TRANSACTION_REJECTED', message: 'rejected', data: {} });
+    const doContract = adena.DoContract.bind(adena);
+    adena.DoContract = async (p) => (live.clear(), doContract(p)); // broadcast, then "rejected"
+    expect(await signOut(adena, holding(fakeNode().rpc, () => live), store, MASTER, null, opts)).toBe('revoked');
+    expect(requests).toHaveLength(1);
     expect(store.get(MASTER)).toBeNull();
   });
 
-  it('forgets the key without Adena', async () => {
-    const { store } = await stored();
-    expect(await signOut(null, fakeNode().rpc, store, MASTER, null, opts)).toBe('forgotten');
-    expect(store.get(MASTER)).toBeNull();
+  it('keeps the keys (dead) when the chain cannot be read, sending nothing', async () => {
+    const { store, key } = await stored();
+    const { adena, requests } = adenaReplying(OK);
+    const { rpc } = fakeNode();
+    rpc.sessions = () => Promise.reject(new NetError('down'));
+    expect(await signOut(adena, rpc, store, MASTER, null, opts)).toBe('forgotten');
+    expect(requests).toHaveLength(0);
+    expect(store.get(MASTER)).toMatchObject({ address: key.address, privateKey: '', status: 'dead' });
   });
 
   it('revokes a dead play key the chain still holds at sign-out, by its public key (it counts toward the cap)', async () => {

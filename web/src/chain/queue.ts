@@ -118,8 +118,8 @@ export interface QueueItem extends Clear {
   damage?: number;
   /** The committed hash: the commit's identity. Changes on a re-commit. */
   commitHash?: string;
-  /** The Commit tx in flight for commitHash. */
-  commitSent?: SentTx & { commitHash: string };
+  /** The Commit tx in flight for commitHash, and who signed it. */
+  commitSent?: SentTx & { commitHash: string; via?: SignMode };
   commit?: { txHash: string; height: number };
   /** When the wait for the block after the commit began (ms). */
   waitingSince?: number;
@@ -354,9 +354,26 @@ export class SubmitQueue {
       const found = await chain.findTx(prev.txHash);
       if (found) return this.committed(item, prev.txHash, found);
     }
+    // A wallet Commit whose hash never came back (Adena reported a failure, or the page died during the popup): if a
+    // reveal of this run would pass now, this commit is the pending one, so it is adopted rather than sent again.
+    if (prev?.commitHash === item.commitHash && !prev.txHash && prev.via === 'wallet') {
+      const dry = () =>
+        chain.dryRunReveal(item).catch((e: unknown) => {
+          // tm2 refused the simulation itself (a never-used account has no public key on chain): this Commit never landed.
+          if (e instanceof TxError && !e.vm) return 'none';
+          throw e;
+        });
+      let code = await dry();
+      // The realm answers "early" before it compares hashes, so it proves nothing about this commit: ask after a block.
+      if (code === 'early') {
+        await this.blockAfter(await chain.height());
+        code = await dry();
+      }
+      if (code === '') return this.committed(item, '', { height: await chain.height() });
+    }
     // Otherwise send (again): the same hash only restarts the window.
     await this.settle();
-    const sent: NonNullable<QueueItem['commitSent']> = { commitHash: item.commitHash, sentAt: await chain.height() };
+    const sent: NonNullable<QueueItem['commitSent']> = { commitHash: item.commitHash, sentAt: await chain.height(), via: signer.mode };
     item.commitSent = sent;
     this.save(item);
     this.setMeta({ lastCommitSentAt: sent.sentAt });
@@ -523,9 +540,9 @@ export class SubmitQueue {
       return 'next';
     }
     if (e instanceof WalletError && e.kind !== 'busy') {
-      // Refused before broadcast: nothing went out.
-      if (item.reveal?.via === 'wallet' && !item.reveal.txHash) delete item.reveal;
-      if (item.commitSent && !item.commitSent.txHash) delete item.commitSent;
+      // Adena's answer is not the chain's: it can report a failure for a tx it broadcast (onyx-1, 2026-11-27). The
+      // wallet Commit or Reveal stays recorded, so the next attempt asks the chain before sending again: a dry run of
+      // the reveal for a Commit (commit), settleReveal for a Reveal.
       if (e.kind === 'cancelled' || e.kind === 'failed') {
         this.park(item, e.kind === 'cancelled' ? 'cancelled' : e.message);
         return e.kind === 'cancelled' ? 'stop' : 'next';

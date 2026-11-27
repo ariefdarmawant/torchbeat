@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { MsgCall, MsgCreateSession, MsgRevokeSession } from '@gnolang/gno-js-client';
 import { ResponseDeliverTx, Tx } from '@gnolang/tm2-js-client';
 import type { AdenaMessage } from './adena';
-import { SIMULATE_GAS, adenaFee, adenaMessageAny, type FeeRpc } from './fee';
+import { SIMULATE_GAS, adenaFee, adenaMessageAny, simulate, storageDeposit, type FeeRpc } from './fee';
 import { GasPriceError, NetError, TxError, base64ToBytes, bytesToBase64, type AccountInfo } from './rpc';
 
 const MASTER = 'g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5';
@@ -33,6 +33,27 @@ function node(o: { pubKey?: boolean; account?: AccountInfo | null; gasUsed?: num
   };
   return { rpc, simulated };
 }
+
+// Verbatim from a gnodev simulation of a session-signed Commit, then of a Reveal: the realm's storage deposit events
+// (field 1 bytes delta, field 2 the deposit as a coin string, field 3 the realm) and an ordinary realm event.
+const hex = (h: string) => new Uint8Array(Buffer.from(h, 'hex'));
+const COMMIT_DEPOSIT = { type_url: '/tm.StorageDepositEvent', value: hex('08ee76120b37363037303075676e6f741a1d676e6f2e6c616e642f722f74626465762f746f726368626561742f7631') };
+const REVEAL_DEPOSIT = { type_url: '/tm.StorageDepositEvent', value: hex('08c025120b32343030303075676e6f741a1d676e6f2e6c616e642f722f74626465762f746f726368626561742f7631') };
+const REALM_EVENT = { type_url: '/tm.Event', value: hex('0a05436c656172') };
+
+describe('storageDeposit', () => {
+  it('sums the ugnot the simulation locks as storage deposits, and ignores other events', () => {
+    expect(storageDeposit([COMMIT_DEPOSIT])).toBe(760_700n);
+    expect(storageDeposit([REALM_EVENT, COMMIT_DEPOSIT, REVEAL_DEPOSIT])).toBe(1_000_700n);
+    expect(storageDeposit([])).toBe(0n);
+  });
+
+  it('is returned by simulate', async () => {
+    const res = ResponseDeliverTx.fromPartial({ gas_used: 5n, response_base: { events: [REALM_EVENT, COMMIT_DEPOSIT] } });
+    const rpc = { abciBytes: async () => ({ data: null, value: bytesToBase64(ResponseDeliverTx.encode(res).finish()) }) };
+    expect(await simulate(rpc, Tx.fromPartial({}))).toEqual({ gasUsed: 5, deposit: 760_700n });
+  });
+});
 
 describe('adenaMessageAny', () => {
   it('encodes each message Adena is sent as the proto Any the chain takes', () => {

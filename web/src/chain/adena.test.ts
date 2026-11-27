@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { AdenaHubSigner, WALLET_CALL_GAS, WalletError, adenaConnect, adenaContract, ensureNetwork, type AdenaApi } from './adena';
+import { AdenaHubSigner, WALLET_CALL_GAS, WalletError, adenaConnect, adenaContract, adenaContractChecked, awaitLanded, ensureNetwork, type AdenaApi } from './adena';
 import { chainConfig } from './config';
-import { GasPriceError, NetError } from './rpc';
+import { GasPriceError, NetError, TxError } from './rpc';
 import { feeNode, meetsPrice } from '../test/feenode';
 
 const cfg = chainConfig({ network: 'onyx', hub: 'gno.land/r/tbdev/torchbeat/v1' });
@@ -111,6 +111,69 @@ describe('adena', () => {
     await expect(adenaContract(api, [], FEE)).rejects.toEqual(expect.objectContaining({ code: 'locked', vm: true }));
     expect(await adenaContract(api, [], FEE)).toMatch(/=$/);
     await expect(adenaContract(api, [], FEE)).rejects.toBeInstanceOf(NetError);
+  });
+});
+
+describe('the chain decides after Adena reports a failure (onyx-1, 2026-11-27: TRANSACTION_REJECTED for a tx it broadcast)', () => {
+  /** A chain whose height goes up by one per read and whose effect shows from read `landsAt` on (never when null). */
+  function chain(landsAt: number | null) {
+    let h = 100;
+    let reads = 0;
+    return {
+      check: {
+        height: async () => h++,
+        landed: async () => ++reads >= (landsAt ?? Infinity),
+        pollMs: 1,
+      },
+      reads: () => reads,
+    };
+  }
+
+  it.each([
+    ['TRANSACTION_REJECTED', no(4000, 'TRANSACTION_REJECTED')],
+    ['a failure with no type Adena maps', no(4999, 'SOMETHING_ELSE')],
+    ['NETWORK_TIMEOUT', no(4001, 'NETWORK_TIMEOUT')],
+  ])('treats %s as success, with no hash, when the chain shows the effect', async (_what, reply) => {
+    const { api } = fake({ DoContract: [reply] });
+    const c = chain(2);
+    expect(await adenaContractChecked(api, [], FEE, '', c.check)).toBeNull();
+    expect(c.reads()).toBe(2);
+  });
+
+  it('treats a DoContract that throws (the extension went away) like any failure: the chain decides', async () => {
+    const api = { DoContract: async () => Promise.reject(new Error('Extension context invalidated')) } as unknown as AdenaApi;
+    expect(await adenaContractChecked(api, [], FEE, '', chain(1).check)).toBeNull();
+    await expect(adenaContractChecked(api, [], FEE, '', chain(null).check)).rejects.toThrow(/Extension context invalidated/);
+  });
+
+  it('keeps the failure when nothing landed within about two blocks', async () => {
+    const { api } = fake({ DoContract: [no(4000, 'TRANSACTION_REJECTED'), no(4001, 'NETWORK_TIMEOUT')] });
+    await expect(adenaContractChecked(api, [], FEE, '', chain(null).check)).rejects.toMatchObject({ kind: 'cancelled' });
+    await expect(adenaContractChecked(api, [], FEE, '', chain(null).check)).rejects.toBeInstanceOf(NetError);
+  });
+
+  it('asks the chain nothing on success, on the chain\'s own refusal, or with no Adena', async () => {
+    const { api } = fake({
+      DoContract: [ok({ hash: 'ab'.repeat(32) }), no(4001, 'TRANSACTION_FAILED', { hash: 'ab'.repeat(32), error: 'InsufficientFeeError: x', log: 'insufficient fees' })],
+    });
+    const c = chain(1);
+    expect(await adenaContractChecked(api, [], FEE, '', c.check)).toMatch(/=$/);
+    await expect(adenaContractChecked(api, [], FEE, '', c.check)).rejects.toBeInstanceOf(TxError);
+    await expect(adenaContractChecked(null, [], FEE, '', c.check)).rejects.toMatchObject({ kind: 'missing' });
+    expect(c.reads()).toBe(0);
+  });
+
+  it('waits until the chain is two blocks past the failure, polling about once a second, at most about 12 s', async () => {
+    const c = chain(null);
+    expect(await awaitLanded(c.check)).toBe(false);
+    expect(c.reads()).toBe(3); // heights 100, 101, 102: the effect read after the second block is the last
+    // A chain that does not move (or cannot be read) is given the whole window, and no more.
+    const t0 = Date.now();
+    expect(await awaitLanded({ height: async () => 7, landed: async () => false, pollMs: 5, timeoutMs: 60 })).toBe(false);
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(55);
+    expect(Date.now() - t0).toBeLessThan(1000);
+    // A read that fails is "not seen yet", not a crash.
+    expect(await awaitLanded({ height: () => Promise.reject(new NetError('down')), landed: () => Promise.reject(new NetError('down')), pollMs: 1, timeoutMs: 20 })).toBe(false);
   });
 });
 

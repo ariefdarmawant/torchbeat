@@ -74,7 +74,56 @@ function signerOf(m: AdenaMessage): string {
 }
 
 /** Runs tx through .app/simulate (signatures are not checked there for these messages). */
-export async function simulate(rpc: Pick<Rpc, 'abciBytes'>, tx: Tx): Promise<{ gasUsed: number; error?: TxError | SessionError }> {
+/**
+ * The ugnot a simulation locks as storage deposits: field 2 (the deposit as a
+ * coin string, e.g. "760700ugnot") of each /tm.StorageDepositEvent, as gnodev
+ * encodes it. A session pays these out of its allowance, like the fee.
+ */
+export function storageDeposit(events: Any[]): bigint {
+  let sum = 0n;
+  for (const e of events) {
+    if (e.type_url !== '/tm.StorageDepositEvent') continue;
+    sum += BigInt(/^(\d+)ugnot$/.exec(protoString(e.value, 2) ?? '')?.[1] ?? '0');
+  }
+  return sum;
+}
+
+/** The first length-delimited `field` of a protobuf/amino message as text; undefined if absent or malformed. */
+function protoString(b: Uint8Array, field: number): string | undefined {
+  let i = 0;
+  const varint = (): number => {
+    let n = 0;
+    for (let shift = 0; ; shift += 7) {
+      const x = b[i++];
+      if (x === undefined || shift > 63) throw new RangeError('truncated varint');
+      n += (x & 0x7f) * 2 ** shift;
+      if (!(x & 0x80)) return n;
+    }
+  };
+  try {
+    while (i < b.length) {
+      const key = varint();
+      const wire = key % 8;
+      if (wire === 0) varint();
+      else if (wire === 1) i += 8;
+      else if (wire === 5) i += 4;
+      else if (wire === 2) {
+        const len = varint();
+        if (i + len > b.length) return undefined;
+        if (Math.floor(key / 8) === field) return new TextDecoder().decode(b.subarray(i, i + len));
+        i += len;
+      } else return undefined;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+export async function simulate(
+  rpc: Pick<Rpc, 'abciBytes'>,
+  tx: Tx,
+): Promise<{ gasUsed: number; deposit?: bigint; error?: TxError | SessionError }> {
   const r = await rpc.abciBytes('.app/simulate', Tx.encode(tx).finish());
   if (r.error) return { gasUsed: 0, error: r.error };
   if (!r.value) throw new NetError('simulate: empty response');
@@ -82,7 +131,7 @@ export async function simulate(rpc: Pick<Rpc, 'abciBytes'>, tx: Tx): Promise<{ g
   const base = res.response_base;
   const gasUsed = Number(res.gas_used);
   if (base?.error?.type_url) return { gasUsed, error: chainError({ '@type': base.error.type_url }, base.log ?? '') };
-  return { gasUsed };
+  return { gasUsed, deposit: storageDeposit(base?.events ?? []) };
 }
 
 /**

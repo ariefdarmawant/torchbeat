@@ -24,13 +24,13 @@ describe('sign-in steps', () => {
     expect(SESSION_SPEND_LIMIT).toBe('50000000ugnot');
   });
 
-  it('says what sign-out does to the play key, and that a key not revoked lives until it expires', () => {
+  it('says what sign-out does to the play key, and that a key not revoked is revoked at the next sign-in here or expires', () => {
     expect(SIGNOUT_LINE).toBe(
-      'Sign out asks Adena to revoke the play key. If you decline, it is forgotten here but stays valid on chain until it expires, up to 7 days.',
+      'Sign out asks Adena to revoke the play key. If you decline, this browser stops using it and revokes it the next time you make a play key here; otherwise it expires within 7 days.',
     );
     expect(signOutNotice('revoked')).toEqual({ text: 'Signed out. The play key is revoked on chain.', tone: 'info' });
     expect(signOutNotice('forgotten')).toEqual({
-      text: 'Signed out. The play key is forgotten in this browser, but it was not revoked: it stays valid on chain until it expires, up to 7 days.',
+      text: 'Signed out. The play key was not revoked: this browser no longer uses it and revokes it the next time you make a play key here; otherwise it expires within 7 days.',
       tone: 'bad',
     });
     expect(signOutNotice('none')).toEqual({ text: 'Signed out.', tone: 'info' });

@@ -24,11 +24,11 @@
 import './polyfills';
 import { MsgCall, MsgCreateSession, decodeTxMessages, secp256k1PubKeyToAny } from '@gnolang/gno-js-client';
 import { Tx, Wallet, type Any, type Provider, type TxFee } from '@gnolang/tm2-js-client';
-import { WalletError, adenaContract, type AdenaApi, type AdenaMessage } from './adena';
+import { WalletError, adenaContractChecked, type AdenaApi, type AdenaMessage, type LandedCheck } from './adena';
 import { requireHub, type ChainConfig } from './config';
-import { adenaFee, simulate } from './fee';
+import { SIMULATE_GAS, adenaFee, simulate } from './fee';
 import type { HubCall, HubSigner, Signed } from './queue';
-import { NetError, SequenceError, SessionError, TxError, bytesToBase64, type AccountInfo, type Rpc } from './rpc';
+import { NetError, SequenceError, SessionError, TxError, bytesToBase64, type AccountInfo, type Rpc, type SessionInfo } from './rpc';
 
 export { simulate };
 
@@ -38,9 +38,11 @@ export const SESSION_TTL_S = 7 * 24 * 60 * 60;
 export const SESSION_SPEND_PERIOD = 0;
 
 /**
- * The gas limit a call is simulated under, and its fee when simulation cannot
- * price it. Above the measured costs: a hub Reveal is up to ~98M, a descent
- * Reveal up to ~74M (the worst measured, a full board), Start, Commit and Cancel ~2.5M.
+ * A call's gas and fee when its simulation reports no gas used (it cannot be
+ * priced from it). Calls are simulated under SIMULATE_GAS, never these: a
+ * real Start, Commit or Cancel costs 6-10M (Commit 9.48M on a fresh gnodev,
+ * growing with the realm's data), a hub Reveal up to ~98M, a descent Reveal up
+ * to ~74M (the worst measured, a full board).
  */
 const FIXED_FEES: Record<HubCall['func'], { gas: number; ugnot: number }> = {
   Commit: { gas: 10_000_000, ugnot: 10_000 },
@@ -97,6 +99,12 @@ const fixedFee = (func: HubCall['func']): TxFee => ({
   gas_fee: `${FIXED_FEES[func].ugnot}ugnot`,
 });
 
+/** The fee a simulation runs under: room for any call (a simulation is metered, so a low limit fails it). */
+const SIM_FEE: TxFee = { gas_wanted: BigInt(SIMULATE_GAS), gas_fee: '1ugnot' };
+
+/** The node refused the fee as under the block gas price (it moves block to block). */
+const isInsufficientFee = (e: unknown) => e instanceof TxError && !e.vm && e.code === 'std.InsufficientFeeError';
+
 async function sha256(b: Uint8Array): Promise<Uint8Array> {
   return new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(b)));
 }
@@ -117,7 +125,7 @@ async function signWith(w: Wallet, tx: Tx, acct: AccountInfo, sessionAddr?: stri
  * succeed, else the realm's panic code. Non-VM errors throw.
  */
 export async function dryRunCall(rpc: Rpc, cfg: ChainConfig, caller: string, call: HubCall): Promise<string> {
-  const tx = txOf([callMsg(caller, cfg, call)], fixedFee(call.func));
+  const tx = txOf([callMsg(caller, cfg, call)], SIM_FEE);
   tx.signatures = [{ pub_key: undefined, signature: new Uint8Array(0), session_addr: '' }];
   const { error } = await simulate(rpc, tx);
   if (!error) return '';
@@ -177,7 +185,7 @@ export class KeyHubSigner implements HubSigner {
     return (await this.wallet).getAddress();
   }
 
-  private async account(): Promise<{ acct: AccountInfo; sessionAddr?: string }> {
+  private async account(): Promise<{ acct: AccountInfo; sessionAddr?: string; session?: SessionInfo }> {
     const { rpc, master } = this.o;
     if (!this.o.session) {
       const acct = await rpc.account(master);
@@ -188,7 +196,7 @@ export class KeyHubSigner implements HubSigner {
     const s = await rpc.session(master, sessionAddr);
     if (!s) throw new SessionError('unknown session');
     if (s.expiresAt && s.expiresAt <= this.now() + 30) throw new SessionError(`session expired at ${s.expiresAt}`);
-    return { acct: s, sessionAddr };
+    return { acct: s, sessionAddr, session: s };
   }
 
   send(call: HubCall, onSigned?: (s: Signed) => void): Promise<{ hash: string }> {
@@ -214,19 +222,33 @@ export class KeyHubSigner implements HubSigner {
     const w = await this.wallet;
     const read = await this.account();
     const acct = this.sequence(read.acct);
-    const { sessionAddr } = read;
+    const { sessionAddr, session } = read;
     const msgs = [callMsg(master, cfg, call)];
 
-    const sim = await simulate(rpc, await signWith(w, txOf(msgs, fixedFee(call.func)), acct, sessionAddr));
+    const sim = await simulate(rpc, await signWith(w, txOf(msgs, SIM_FEE), acct, sessionAddr));
     if (sim.error) throw sim.error;
-    const signed = await signWith(w, txOf(msgs, await priced(rpc, call.func, sim.gasUsed)), acct, sessionAddr);
-
-    const bytes = Tx.encode(signed).finish();
-    const raw = bytesToBase64(bytes);
-    const hash = bytesToBase64(await sha256(bytes));
-    onSigned?.({ hash, raw });
-    try {
+    const broadcast = async (): Promise<string> => {
+      // priced() reads the live gas price each time.
+      const fee = await priced(rpc, call.func, sim.gasUsed);
+      if (session) checkAllowance(session, fee, sim.deposit ?? 0n);
+      const signed = await signWith(w, txOf(msgs, fee), acct, sessionAddr);
+      const bytes = Tx.encode(signed).finish();
+      const raw = bytesToBase64(bytes);
+      const hash = bytesToBase64(await sha256(bytes));
+      onSigned?.({ hash, raw });
       await rpc.broadcastSync(raw);
+      return hash;
+    };
+    let hash: string;
+    try {
+      try {
+        hash = await broadcast();
+      } catch (e) {
+        // The price rose between the read and CheckTx. Refused at CheckTx, so nothing used the sequence: re-priced once
+        // at the new price, never with a blanket margin (the whole fee is charged).
+        if (!isInsufficientFee(e)) throw e;
+        hash = await broadcast();
+      }
     } catch (e) {
       if (e instanceof TxError && !e.vm && WRONG_SEQUENCE.test(e.log)) {
         // Not this call's fault and gone after a block: retryable, from the chain's number.
@@ -237,6 +259,23 @@ export class KeyHubSigner implements HubSigner {
     }
     this.used = { seq: BigInt(acct.sequence), at: Date.now() };
     return { hash };
+  }
+}
+
+/**
+ * Throws SessionError when a lifetime-capped session has less allowance left than
+ * the fee plus the storage deposit the simulation locked, before anything is
+ * signed: the chain would refuse the tx (or include it, fail it and keep the
+ * fee), and a SessionError is what sends the queue to its fallback signer. A
+ * limit that renews each period is left to the chain (the read does not say when
+ * the period started).
+ */
+function checkAllowance(s: SessionInfo, fee: TxFee, deposit: bigint): void {
+  if (s.spendPeriod !== 0) return;
+  const left = ugnot(s.spendLimit) - ugnot(s.spendUsed);
+  const cost = ugnot(fee.gas_fee);
+  if (cost + deposit > left) {
+    throw new SessionError(`spend limit exceeded: fee ${cost}ugnot + deposit ${deposit}ugnot, ${left > 0n ? left : 0n}ugnot left`);
   }
 }
 
@@ -361,11 +400,31 @@ export interface StoredSession {
   replaces?: StoredSession[];
   /**
    * Older keys the chain still holds that no tx revoked: Adena refused a
-   * renewal bundling their revokes, so the key was made alone. Kept as dead
-   * records and named again at the next renewal or sign-out.
+   * renewal bundling their revokes, so the key was made alone, or a sign-out's
+   * revoke did not land. Kept as dead records and named again at the next
+   * renewal or sign-out.
    */
   unrevoked?: StoredSession[];
+  /** When Adena was asked to create this key (s since epoch); set until the chain shows the key. */
+  askedAt?: number;
+  /**
+   * Keys this browser asked Adena to create, not yet seen on chain, while
+   * another key stayed the play key: the request is in flight, or Adena
+   * reported a failure and the chain did not show the key in time (Adena can
+   * report a failure for a tx it broadcast). Each keeps its private key. One
+   * the chain shows later is adopted if the play key is gone (sessionSigner),
+   * else revoked as an orphan by the next renewal or sign-out. Dropped once
+   * unseen for UNCONFIRMED_KEEP_S.
+   */
+  unconfirmed?: StoredSession[];
 }
+
+/**
+ * How long a key whose create the chain never showed is kept. A tx Adena
+ * broadcast lands within a few blocks or is dropped from the mempool; a day
+ * leaves ample room and keeps the record small.
+ */
+export const UNCONFIRMED_KEEP_S = 24 * 60 * 60;
 
 const hexOf = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
 const bytesOfHex = (h: string) => Uint8Array.from(h.match(/../g) ?? [], (x) => parseInt(x, 16));
@@ -413,9 +472,56 @@ async function deadRecord(rec: StoredSession): Promise<StoredSession> {
     publicKey: hexOf(await w.getSigner().getPublicKey()),
     expiresAt: rec.expiresAt,
     status: 'dead',
+    ...(rec.askedAt !== undefined ? { askedAt: rec.askedAt } : {}),
     ...(rec.replaces?.length ? { replaces: rec.replaces } : {}),
     ...(rec.unrevoked?.length ? { unrevoked: rec.unrevoked } : {}),
+    ...(rec.unconfirmed?.length ? { unconfirmed: rec.unconfirmed } : {}),
   };
+}
+
+/** One key's record, without the lists of other keys it carries. */
+function flat(r: StoredSession): StoredSession {
+  const { replaces: _r, unrevoked: _u, unconfirmed: _c, ...one } = r;
+  return one;
+}
+
+/** Every key a record knows (the play key and those it keeps to revoke or adopt), once each, flat. */
+function knownKeys(rec: StoredSession | null): StoredSession[] {
+  if (!rec) return [];
+  const out = new Map<string, StoredSession>();
+  for (const r of [rec, ...(rec.replaces ?? []), ...(rec.unrevoked ?? []), ...(rec.unconfirmed ?? [])]) {
+    if (!out.has(r.address)) out.set(r.address, flat(r));
+  }
+  return [...out.values()];
+}
+
+const nowSec = () => Math.floor(Date.now() / 1000);
+
+/** A key whose create the chain has not shown and may still show (a pending record from before askedAt existed counts). */
+const mayStillLand = (r: StoredSession, now: number) =>
+  r.askedAt !== undefined ? now - r.askedAt < UNCONFIRMED_KEEP_S : r.status === 'pending';
+
+/** The account's sessions by address: one read of auth/accounts/<master>/sessions. */
+async function listedSessions(rpc: Pick<Rpc, 'sessions'>, master: string): Promise<Map<string, SessionInfo>> {
+  return new Map((await rpc.sessions(master)).map((x) => [x.address, x]));
+}
+
+/**
+ * The record kept when no key of `keys` can sign: each the chain holds, as a
+ * dead record to revoke later, and each not shown yet that may still land
+ * (with its private key, to adopt it, unless `strip`); null when nothing is
+ * left. `listed` null: the chain could not be read, so every key is kept dead.
+ */
+async function holderOf(keys: StoredSession[], listed: Map<string, SessionInfo> | null, now: number, strip: boolean): Promise<StoredSession | null> {
+  const held = await Promise.all(keys.filter((r) => !listed || listed.has(r.address)).map(deadRecord));
+  const waiting = await Promise.all(
+    keys.filter((r) => listed && !listed.has(r.address) && mayStillLand(r, now)).map((r) => (strip ? deadRecord(r) : r)),
+  );
+  const [first, ...rest] = [...held, ...waiting];
+  if (!first) return null;
+  const unrevoked = rest.filter((r) => held.includes(r));
+  const unconfirmed = rest.filter((r) => waiting.includes(r));
+  return { ...first, ...(unrevoked.length ? { unrevoked } : {}), ...(unconfirmed.length ? { unconfirmed } : {}) };
 }
 
 /** A stored key's public key, from the record (dead) or its private key. */
@@ -447,11 +553,30 @@ export const SESSION_REVOKE_GAS = 2_000_000;
 const sessionTxGas = (messages: AdenaMessage[]) =>
   messages.reduce((g, m) => g + (m.type === '/auth.m_revoke_session' ? SESSION_REVOKE_GAS : SESSION_CREATE_GAS), 0);
 
-/** Prices `messages` and sends them through one Adena approval; `beforeAsk` runs once the fee is set, just before Adena is asked. */
-async function sendSessionTx(adena: AdenaApi | null, rpc: Rpc, messages: AdenaMessage[], memo: string, beforeAsk?: () => void): Promise<string> {
+/**
+ * Prices `messages` and sends them through one Adena approval; `beforeAsk`
+ * runs once the fee is set, just before Adena is asked. A failure Adena
+ * reports is checked against the chain with `check` (adenaContractChecked):
+ * resolves null when the chain shows the effect without a hash.
+ */
+async function sendSessionTx(
+  adena: AdenaApi | null,
+  rpc: Rpc,
+  messages: AdenaMessage[],
+  memo: string,
+  check: LandedCheck,
+  beforeAsk?: () => void,
+): Promise<string | null> {
   const fee = await adenaFee(rpc, messages, { budget: sessionTxGas(messages), memo });
   beforeAsk?.();
-  return adenaContract(adena, messages, fee, memo);
+  return adenaContractChecked(adena, messages, fee, memo, check);
+}
+
+export interface SessionTxOptions {
+  pollMs?: number;
+  timeoutMs?: number;
+  /** The longest the chain is checked after Adena reports a failure (default LANDED_WAIT_MS). */
+  landedMs?: number;
 }
 
 /** Shown when the hub admin asks for a play key. */
@@ -489,11 +614,22 @@ function refusedMessages(e: unknown): boolean {
  * Creates a session through one Adena approval and stores its key.
  * Refused for the hub admin (AdminSessionError), and when the admin cannot be
  * read, before any key is made.
- * The key is stored (pending) before the request, so an approval that lands
- * after a reload is not lost. A play key it replaces (one made before the
- * descent, or about to expire) is revoked in the same tx, if the chain still
- * has it; if the request is refused, that key is kept. If Adena or the chain
- * refuses the bundle for its messages (refusedMessages), the key is made alone
+ *
+ * One read of the account's sessions decides what the tx revokes: every key
+ * this browser recorded that the chain holds (the play key it replaces, keys a
+ * refused revoke or a failed sign-out left, orphans whose create landed after
+ * Adena reported a failure). Revoking a key the chain does not hold would fail
+ * the whole tx, so only listed ones are named, revokes first (an account at
+ * the 16-session cap can still renew). A listed session this browser has no
+ * record of is never named: it may be another device's.
+ *
+ * The chain, not Adena's answer, decides the outcome: a failure Adena reports
+ * is checked against the session list (about two blocks) and, if the new key
+ * is there, the renewal succeeded. Until the chain shows the new key, the
+ * stored play key stays in use and the new key waits beside it (unconfirmed),
+ * stored before Adena is asked, so a late landing is adopted or revoked, never
+ * lost. If Adena or the chain refuses the bundle for its messages
+ * (refusedMessages) and the chain does not show it, the same key is made alone
  * in a second approval and the old keys stay listed (unrevoked) for a later
  * revoke, so renewal works whatever Adena supports.
  */
@@ -503,51 +639,60 @@ export async function createSessionWithAdena(
   cfg: ChainConfig,
   master: string,
   store: SessionStore,
-  opts: { pollMs?: number; timeoutMs?: number } = {},
+  opts: SessionTxOptions = {},
 ): Promise<KeyHubSigner> {
   if ((await hubAdmin(rpc, cfg)) === master) throw new AdminSessionError();
   const key = await newSessionKey();
   const terms = sessionTerms(cfg);
   const prev = store.get(master);
-  const revokes: AdenaMessage[] = [];
-  // The stored key and any a lost renewal or a refused revoke left behind. Revoking a key the chain no longer
-  // has would fail the whole tx, so each is named only while the chain holds it (expired ones stay until revoked).
-  // Revoke first: an account at the 16-session cap can still renew.
-  const candidates = prev ? [prev, ...(prev.replaces ?? []), ...(prev.unrevoked ?? [])] : [];
+  const now = nowSec();
+  const listed = await listedSessions(rpc, master);
   const named: StoredSession[] = [];
-  for (const r of candidates) {
-    if (named.some((x) => x.address === r.address)) continue;
-    if (!(await rpc.session(master, r.address).catch(() => null))) continue;
-    revokes.push(revokeSessionMessage(master, await publicKeyOf(r)));
-    const { replaces: _, unrevoked: _u, ...flat } = r;
-    named.push(flat);
+  /** Keys the chain does not show yet that may still land: kept beside whatever key ends up in use. */
+  const carried: StoredSession[] = [];
+  for (const r of knownKeys(prev)) {
+    if (listed.has(r.address)) named.push(r);
+    else if (mayStillLand(r, now)) carried.push(r);
   }
+  const revokes = await Promise.all(named.map(async (r) => revokeSessionMessage(master, await publicKeyOf(r))));
   const create = createSessionMessage(master, key.publicKey, terms);
-  const pending: StoredSession = { master, address: key.address, privateKey: hexOf(key.privateKey), expiresAt: terms.expiresAt, status: 'pending' };
-  let sent = pending;
-  /** Whether the last attempt reached Adena: before that, nothing can land. */
+  const fresh: StoredSession = { master, address: key.address, privateKey: hexOf(key.privateKey), expiresAt: terms.expiresAt, status: 'pending', askedAt: now };
+  // What is stored while Adena is asked, and kept if the chain does not show the new key.
+  const waiting: StoredSession = prev
+    ? { ...prev, unconfirmed: [...(prev.unconfirmed ?? []).filter((r) => listed.has(r.address) || mayStillLand(r, now)), fresh] }
+    : fresh;
+  const check: LandedCheck = {
+    landed: async () => (await listedSessions(rpc, master)).has(key.address),
+    height: () => rpc.height(),
+    pollMs: opts.pollMs,
+    timeoutMs: opts.landedMs,
+  };
+  /** Whether any attempt reached Adena: before that, nothing can land. */
   let asked = false;
-  const send = async (rec: StoredSession, messages: AdenaMessage[]) => {
-    asked = false;
-    const hash = await sendSessionTx(adena, rpc, messages, 'torchbeat session', () => {
-      store.put((sent = rec));
+  const send = async (messages: AdenaMessage[], recheck = false) => {
+    const hash = await sendSessionTx(adena, rpc, messages, 'torchbeat session', check, () => {
+      store.put(waiting);
       asked = true;
     });
+    if (hash === null) return; // the chain already lists the new key
     const out = await rpc.waitTx(hash, { timeoutMs: opts.timeoutMs ?? 60_000, pollMs: opts.pollMs ?? 1000 });
-    if (out.error) throw out.error;
+    // The create alone: if the chain lists the key, it landed, whatever this result reads.
+    if (out.error && !(recheck && (await check.landed()))) throw out.error;
   };
+  let unrevoked: StoredSession[] = [];
   try {
     try {
-      await send(named.length ? { ...pending, replaces: named } : pending, [...revokes, create]);
+      await send([...revokes, create]);
     } catch (e) {
       if (!revokes.length || !refusedMessages(e)) throw e;
-      // The old keys still work and stay on chain: kept without their private keys, named again next time.
-      const unrevoked = await Promise.all(named.map(deadRecord));
-      await send({ ...pending, unrevoked }, [create]);
+      // The chain does not show the bundle either: the same key alone. The old keys still work and stay on chain,
+      // kept without their private keys and named again next time.
+      await send([create], true);
+      unrevoked = await Promise.all(named.map(deadRecord));
     }
   } catch (e) {
-    if (!(e instanceof NetError) || !asked) {
-      // Refused, or never sent (no fee could be set): the new key is useless; the one it would have replaced still works.
+    // Never sent (no fee could be set): the new key never left this page. Otherwise `waiting` stays stored.
+    if (!asked) {
       if (prev) store.put(prev);
       else store.remove(master);
     }
@@ -556,8 +701,9 @@ export async function createSessionWithAdena(
   if (!(await awaitSession(rpc, master, key.address, opts.timeoutMs ?? 15_000, opts.pollMs ?? 1000))) {
     throw new NetError('session not visible on chain yet');
   }
-  const { replaces: _done, ...active } = sent; // seen on chain: the keys its tx revoked went with it
-  store.put({ ...active, status: 'active' });
+  // Seen on chain: the keys its tx revoked went with it.
+  const { askedAt: _seen, ...active } = fresh;
+  store.put({ ...active, status: 'active', ...(unrevoked.length ? { unrevoked } : {}), ...(carried.length ? { unconfirmed: carried } : {}) });
   return new KeyHubSigner({ rpc, cfg, master, privateKey: key.privateKey, session: true, allowPaths: terms.allowPaths });
 }
 
@@ -568,33 +714,61 @@ const ugnot = (coins: string) => BigInt(/(?:^|,)(\d+)ugnot(?:,|$)/.exec(coins)?.
 
 /**
  * The stored session's signer if the chain still has it and it can still pay.
- * A key that is expired, revoked or out of allowance is dropped here, so it is
- * not tried again on every load; the player signs in again for a new one.
+ * A key that is expired, revoked or out of allowance cannot sign: it is kept as
+ * a dead record (to revoke it later) or dropped, so it is not tried again on
+ * every load. When the play key cannot sign, a key whose create landed after
+ * Adena reported a failure (unconfirmed) is adopted in its place. Otherwise
+ * null: the player signs in again for a new key.
  */
 export async function sessionSigner(rpc: Rpc, cfg: ChainConfig, master: string, store: SessionStore): Promise<KeyHubSigner | null> {
   const rec = store.get(master);
-  if (!rec || rec.status === 'dead') return null;
+  if (!rec) return null;
   const now = Date.now() / 1000;
-  if (rec.expiresAt <= now + 60) {
-    store.put(await deadRecord(rec));
+  const fresh = (r: StoredSession) => r.expiresAt > now + 60;
+  const live = rec.status !== 'dead' && fresh(rec);
+  const candidates = (rec.unconfirmed ?? []).filter((u) => !!u.privateKey && fresh(u));
+  if (!live && !candidates.length) {
+    if (rec.status !== 'dead') store.put(await deadRecord(rec)); // expired here: no need to ask the chain
     return null;
   }
-  const onChain = await rpc.session(master, rec.address);
-  if (!onChain) {
-    if (rec.status === 'active') store.remove(master); // revoked or pruned
-    return null; // a pending one may still land
+  const listed = await listedSessions(rpc, master);
+  const usable = (s: SessionInfo | undefined): s is SessionInfo =>
+    !!s && !(s.expiresAt > 0 && s.expiresAt <= now + 60) && !(s.spendPeriod === 0 && ugnot(s.spendLimit) - ugnot(s.spendUsed) < SESSION_MIN_SPEND);
+  const signerFor = (r: StoredSession, s: SessionInfo) =>
+    new KeyHubSigner({ rpc, cfg, master, privateKey: bytesOfHex(r.privateKey), session: true, allowPaths: s.allowPaths });
+
+  const own = live ? listed.get(rec.address) : undefined;
+  if (usable(own)) {
+    if (rec.status === 'pending') {
+      const { replaces: _done, askedAt: _seen, ...active } = rec; // seen on chain: the tx that made it revoked its predecessors
+      store.put({ ...active, status: 'active' });
+    }
+    return signerFor(rec, own);
   }
-  const expired = onChain.expiresAt > 0 && onChain.expiresAt <= now + 60;
-  const spent = onChain.spendPeriod === 0 && ugnot(onChain.spendLimit) - ugnot(onChain.spendUsed) < SESSION_MIN_SPEND;
-  if (expired || spent) {
-    store.put(await deadRecord(rec));
-    return null;
+
+  // The play key cannot sign: the newest key whose create landed late takes its place.
+  const adopt = candidates
+    .filter((u) => usable(listed.get(u.address)))
+    .sort((a, b) => (b.askedAt ?? 0) - (a.askedAt ?? 0))[0];
+  const nowS = Math.floor(now);
+  if (adopt) {
+    const others = knownKeys(rec).filter((r) => r.address !== adopt.address);
+    const unrevoked = await Promise.all(others.filter((r) => listed.has(r.address)).map(deadRecord));
+    const unconfirmed = others.filter((r) => !listed.has(r.address) && mayStillLand(r, nowS));
+    const { askedAt: _seen, ...active } = adopt;
+    store.put({ ...active, status: 'active', ...(unrevoked.length ? { unrevoked } : {}), ...(unconfirmed.length ? { unconfirmed } : {}) });
+    return signerFor(adopt, listed.get(adopt.address)!);
   }
-  if (rec.status === 'pending') {
-    const { replaces: _done, ...active } = rec; // seen on chain: the tx that made it revoked its predecessors
-    store.put({ ...active, status: 'active' });
-  }
-  return new KeyHubSigner({ rpc, cfg, master, privateKey: bytesOfHex(rec.privateKey), session: true, allowPaths: onChain.allowPaths });
+
+  // No key can sign. A pending play key the chain does not show yet may still land: kept as it is.
+  if (live && !own && rec.status === 'pending' && mayStillLand(rec, nowS)) return null;
+  // Expired or spent on chain, revoked, or never landed: keep what is left to revoke or may still land.
+  const keys = knownKeys(rec);
+  const gone = live && !own; // this key is not on chain
+  const holder = await holderOf(gone ? keys.filter((r) => r.address !== rec.address) : keys, listed, nowS, false);
+  if (holder) store.put(holder);
+  else store.remove(master);
+  return null;
 }
 
 /** MsgRevokeSession as Adena's DoContract takes it (session_key as in createSessionMessage). */
@@ -607,16 +781,20 @@ export function revokeSessionMessage(master: string, publicKey: Uint8Array) {
 }
 
 /**
- * What sign-out did with the play key: revoked on chain; only forgotten here
- * (still valid on chain until it expires, up to 7 days); or there was none.
+ * What sign-out did with the play key: revoked on chain; only stopped here
+ * (the revoke did not land: kept as a dead record, so the next sign-in or
+ * renewal in this browser revokes it, else it expires within 7 days); or
+ * there was none.
  */
 export type SignOutResult = 'revoked' | 'forgotten' | 'none';
 
 /**
- * Sign-out: stops the queue signing with the play key, asks Adena to revoke it
- * on chain (/auth.m_revoke_session, signed by the player: one approval), with
- * any older key a renewal could not revoke, and forgets them in this browser
- * whatever Adena answers.
+ * Sign-out: stops the queue signing with the play key and asks Adena to
+ * revoke, in one approval, every key this browser recorded that the chain
+ * holds (the play key, older keys a renewal could not revoke, orphans). The
+ * private keys are dropped whatever happens. A revoke the chain does not show
+ * (declined, wallet trouble, no price, a failed tx) leaves its keys recorded as
+ * dead, to be revoked at the next sign-in or renewal.
  */
 export async function signOut(
   adena: AdenaApi | null,
@@ -624,31 +802,53 @@ export async function signOut(
   store: SessionStore,
   master: string,
   queue?: { setSigner(s: null): void } | null,
-  opts: { pollMs?: number; timeoutMs?: number } = {},
+  opts: SessionTxOptions = {},
 ): Promise<SignOutResult> {
   queue?.setSigner(null);
   const rec = store.get(master);
   if (!rec) return 'none';
-  // A dead key, and any older key a renewal could not revoke, still counts toward the 16-session cap
-  // until revoked: same path, by its public key, named only while the chain holds it.
-  const keys: StoredSession[] = [];
-  for (const r of [rec, ...(rec.unrevoked ?? [])]) {
-    if (r === rec && rec.status !== 'dead') keys.push(r);
-    else if (await rpc.session(master, r.address).catch(() => null)) keys.push(r);
+  const keys = knownKeys(rec);
+  const now = nowSec();
+  /** Keeps what is left (dead) for a later revoke; forgets the account here when nothing is. */
+  const settle = async (listed: Map<string, SessionInfo> | null) => {
+    const holder = await holderOf(keys, listed, now, true);
+    if (holder) store.put(holder);
+    else store.remove(master);
+  };
+  let listed: Map<string, SessionInfo>;
+  try {
+    listed = await listedSessions(rpc, master);
+  } catch {
+    await settle(null); // the chain cannot be read: nothing is sent, every key is kept to revoke later
+    return 'forgotten';
   }
-  if (!keys.length) {
-    store.remove(master); // gone from the chain already: nothing to revoke
+  // A dead key still counts toward the 16-session cap until revoked: named by its public key while the chain holds it.
+  const named = keys.filter((r) => listed.has(r.address));
+  if (!named.length) {
+    await settle(listed); // gone from the chain already: nothing to revoke
     return 'none';
   }
-  try {
-    if (!adena) return 'forgotten';
-    const messages = await Promise.all(keys.map(async (r) => revokeSessionMessage(master, await publicKeyOf(r))));
-    const hash = await sendSessionTx(adena, rpc, messages, 'torchbeat sign-out');
-    const out = await rpc.waitTx(hash, { timeoutMs: opts.timeoutMs ?? 60_000, pollMs: opts.pollMs ?? 1000 });
-    return out.error ? 'forgotten' : 'revoked';
-  } catch {
-    return 'forgotten'; // declined, wallet trouble or a failed tx: the key may still be live on chain
-  } finally {
-    store.remove(master);
+  const revokedAll = async () => {
+    const left = await listedSessions(rpc, master);
+    return named.every((r) => !left.has(r.address));
+  };
+  let revoked = false;
+  if (adena) {
+    try {
+      const messages = await Promise.all(named.map(async (r) => revokeSessionMessage(master, await publicKeyOf(r))));
+      const check: LandedCheck = { landed: revokedAll, height: () => rpc.height(), pollMs: opts.pollMs, timeoutMs: opts.landedMs };
+      const hash = await sendSessionTx(adena, rpc, messages, 'torchbeat sign-out', check);
+      revoked = hash === null || !(await rpc.waitTx(hash, { timeoutMs: opts.timeoutMs ?? 60_000, pollMs: opts.pollMs ?? 1000 })).error;
+    } catch {
+      revoked = false; // declined, wallet trouble, no price, or not seen in time: the chain says below
+    }
   }
+  let after: Map<string, SessionInfo> | null;
+  try {
+    after = revoked ? new Map() : await listedSessions(rpc, master);
+  } catch {
+    after = null;
+  }
+  await settle(after);
+  return revoked || (after !== null && named.every((r) => !after!.has(r.address))) ? 'revoked' : 'forgotten';
 }

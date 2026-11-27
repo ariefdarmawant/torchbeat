@@ -68,6 +68,8 @@ export interface SessionInfo extends AccountInfo {
   spendUsed: string;
   spendPeriod: number;
   allowPaths: string[];
+  /** The session key's compressed public key (base64), when the chain shows it. */
+  pubKey?: string;
 }
 
 interface AbciError {
@@ -87,6 +89,13 @@ export function chainError(err: AbciError | null | undefined, log: string): TxEr
   const type = err?.['@type'] ?? '';
   if (SESSION_ERRORS.has(type) || (type === '/std.UnauthorizedError' && /session/i.test(log))) {
     return new SessionError(logMessage(log) || type.slice(1));
+  }
+  // tm2's SessionNotAllowedError, wrapped (e.g. in a StringError) rather than typed. A storage deposit is charged to
+  // the session's allowance: gnodev reports one that does not fit this way, from lockStorageDeposit.
+  if (/session not allowed error/.test(log)) {
+    return new SessionError(
+      /storage ?deposit/i.test(log) ? 'spend limit exceeded: the session cannot pay the storage deposit' : `session not allowed: ${logMessage(log)}`,
+    );
   }
   const panic = /VM panic: ([^\n]+)/.exec(log)?.[1]?.trim();
   if (panic) return new TxError(panic, true, log);
@@ -139,6 +148,26 @@ export function parseQevalString(out: string): string {
     else throw new Error(`bad escape \\${e}`);
   }
   return new TextDecoder().decode(new Uint8Array(bytes));
+}
+
+/** A session account as the chain renders it (one entry of the sessions list, or the single lookup). */
+function sessionInfo(j: any): SessionInfo {
+  const s = j.BaseSessionAccount ?? j;
+  const b = s.BaseAccount ?? {};
+  const pub = typeof b.public_key?.value === 'string' ? b.public_key.value : '';
+  return {
+    address: String(b.address),
+    master: String(s.master_address),
+    accountNumber: String(b.account_number),
+    sequence: String(b.sequence),
+    hasPubKey: !!b.public_key,
+    ...(pub ? { pubKey: pub } : {}),
+    expiresAt: Number(s.expires_at ?? 0),
+    spendLimit: String(s.spend_limit ?? ''),
+    spendUsed: String(s.spend_used ?? ''),
+    spendPeriod: Number(s.spend_period ?? 0),
+    allowPaths: (j.allow_paths ?? []).map(String),
+  };
 }
 
 // ----- client -----
@@ -273,22 +302,14 @@ export class Rpc {
       if (e instanceof SessionError) return null; // std.SessionNotFoundError
       throw e;
     }
-    if (!raw) return null;
-    const j = JSON.parse(raw);
-    const s = j.BaseSessionAccount ?? j;
-    const b = s.BaseAccount ?? {};
-    return {
-      address: String(b.address),
-      master: String(s.master_address),
-      accountNumber: String(b.account_number),
-      sequence: String(b.sequence),
-      hasPubKey: !!b.public_key,
-      expiresAt: Number(s.expires_at ?? 0),
-      spendLimit: String(s.spend_limit ?? ''),
-      spendUsed: String(s.spend_used ?? ''),
-      spendPeriod: Number(s.spend_period ?? 0),
-      allowPaths: (j.allow_paths ?? []).map(String),
-    };
+    return raw ? sessionInfo(JSON.parse(raw)) : null;
+  }
+
+  /** Every session account of `master` (auth/accounts/<master>/sessions), expired ones included; [] when it has none. */
+  async sessions(master: string): Promise<SessionInfo[]> {
+    const raw = await this.text(`auth/accounts/${master}/sessions`);
+    const list = raw ? (JSON.parse(raw) as unknown[] | null) : null;
+    return (list ?? []).map(sessionInfo);
   }
 
   /** The address's ugnot balance. */

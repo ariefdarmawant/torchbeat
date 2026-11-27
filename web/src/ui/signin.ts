@@ -22,14 +22,14 @@ export interface WalletFacts {
 export const SESSION_LINE = 'One signature creates a 7-day play key that can only send runs to Torchbeat and spend at most 50 test GNOT.';
 export const FALLBACK_LINE = 'Each save asks Adena.';
 export const SIGNOUT_LINE =
-  'Sign out asks Adena to revoke the play key. If you decline, it is forgotten here but stays valid on chain until it expires, up to 7 days.';
+  'Sign out asks Adena to revoke the play key. If you decline, this browser stops using it and revokes it the next time you make a play key here; otherwise it expires within 7 days.';
 
 /** The notice after sign-out, by what happened to the play key. */
 export function signOutNotice(r: SignOutResult): { text: string; tone: 'info' | 'bad' } {
   if (r === 'revoked') return { text: 'Signed out. The play key is revoked on chain.', tone: 'info' };
   if (r === 'forgotten') {
     return {
-      text: 'Signed out. The play key is forgotten in this browser, but it was not revoked: it stays valid on chain until it expires, up to 7 days.',
+      text: 'Signed out. The play key was not revoked: this browser no longer uses it and revokes it the next time you make a play key here; otherwise it expires within 7 days.',
       tone: 'bad',
     };
   }

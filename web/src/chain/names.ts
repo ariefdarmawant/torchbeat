@@ -9,12 +9,13 @@
 // r/sys/users' canonical form. Whether a name is free is the realm's call: a
 // taken name or a confusable twin is refused there and said in plain words.
 
-import { adenaContract, mCall, type AdenaApi } from './adena';
+import { adenaContractChecked, mCall, type AdenaApi } from './adena';
 import type { ChainConfig } from './config';
 import { adenaFee, type FeeRpc } from './fee';
-import { NetError, TxError, type TxOutcome } from './rpc';
+import { NetError, TxError, type Rpc, type TxOutcome } from './rpc';
 
 export const NAMEREG = 'gno.land/r/sys/namereg/v0';
+const USERS = 'gno.land/r/sys/users';
 
 /**
  * Gas for a Register that cannot be simulated (the account's first tx):
@@ -97,12 +98,34 @@ export interface ClaimDeps {
   /** The registry's current price (registerPrice); null sends nothing. */
   price(): Promise<bigint | null>;
   waitTx(hash: string): Promise<TxOutcome>;
+  /** The address's registered name, or null (registeredName): how a claim Adena reported as failed is checked. */
+  nameOf(addr: string): Promise<string | null>;
+  /** The chain height, for that check's wait of about two blocks. */
+  height(): Promise<number>;
+  pollMs?: number;
+  /** The longest that check waits (default LANDED_WAIT_MS). */
+  landedMs?: number;
+}
+
+/**
+ * addr's r/sys/users name, or null when it has none (the lookup panics on a
+ * nil record). A node that cannot be asked throws NetError.
+ */
+export async function registeredName(rpc: Pick<Rpc, 'qevalString'>, addr: string): Promise<string | null> {
+  try {
+    return (await rpc.qevalString(USERS, `ResolveAddress(address(${JSON.stringify(addr)})).Name()`)) || null;
+  } catch (e) {
+    if (e instanceof NetError) throw e;
+    return null;
+  }
 }
 
 /**
  * Registers name for the caller: one Adena approval for one MsgCall to
  * Register, carrying exactly the realm's price. Resolves once the block has
- * it; throws the realm's refusal, a WalletError, or ClaimPending.
+ * it, or once the registry shows the name on the caller after Adena reported a
+ * failure (it can report one for a tx it broadcast); throws the realm's
+ * refusal, a WalletError, or ClaimPending.
  */
 export async function claimName(d: ClaimDeps, name: string): Promise<void> {
   const bad = validNym(name);
@@ -110,7 +133,13 @@ export async function claimName(d: ClaimDeps, name: string): Promise<void> {
   const price = (await d.price()) ?? 0n;
   const messages = [mCall(d.caller, NAMEREG, 'Register', [name], price > 0n ? `${price}ugnot` : '')];
   const fee = await adenaFee(d.rpc, messages, { budget: REGISTER_GAS, memo: 'torchbeat' });
-  const hash = await adenaContract(d.adena, messages, fee, 'torchbeat');
+  const hash = await adenaContractChecked(d.adena, messages, fee, 'torchbeat', {
+    landed: async () => (await d.nameOf(d.caller)) === name,
+    height: d.height,
+    pollMs: d.pollMs,
+    timeoutMs: d.landedMs,
+  });
+  if (hash === null) return; // the registry already shows it
   let out: TxOutcome;
   try {
     out = await d.waitTx(hash);

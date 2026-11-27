@@ -39,8 +39,12 @@ class FakeChain implements QueueChain {
   sent: HubCall[] = [];
   rebroadcasts: string[] = [];
   waitFailures: Error[] = [];
-  dryRunCode = '';
-  pendingCommit: string | null = null;
+  /** A fixed answer for every reveal dry run; null runs the realm's CheckReveal on the fake's state. */
+  dryRunCode: string | null = '';
+  /** Thrown by the next dry runs, in order (e.g. a simulation tm2 refuses before the realm runs). */
+  dryRunFailures: Error[] = [];
+  /** The player's pending commit: its hash and the height of the block that holds it. */
+  pendingCommit: { hash: string; height: number } | null = null;
 
   async verify() {
     const e = this.verifyFailures.shift();
@@ -65,7 +69,7 @@ class FakeChain implements QueueChain {
     this.sent.push(call);
     const hash = `tx${this.sent.length}-${mode}`;
     let code = '';
-    if (call.func === 'Commit') this.pendingCommit = call.args[1]!;
+    if (call.func === 'Commit') this.pendingCommit = { hash: call.args[1]!, height: this.h + 1 };
     else {
       code = this.revealCodes.shift() ?? '';
       if (code === '') this.pendingCommit = null;
@@ -100,8 +104,15 @@ class FakeChain implements QueueChain {
     this.dropped.delete(hash);
     return true;
   }
-  async dryRunReveal() {
-    return this.dryRunCode;
+  /** CheckReveal's order (commit.gno): none, then early (before the hash is compared), then mismatch. */
+  async dryRunReveal(item: QueueItem) {
+    const e = this.dryRunFailures.shift();
+    if (e) throw e;
+    if (this.dryRunCode !== null) return this.dryRunCode;
+    const c = this.pendingCommit;
+    if (!c) return 'none';
+    if (this.h <= c.height) return 'early';
+    return c.hash === item.commitHash ? '' : 'mismatch';
   }
 }
 
@@ -450,6 +461,112 @@ describe('SubmitQueue', () => {
     expect(t.wallet.calls).toHaveLength(1);
     expect(q.items()[0]).toMatchObject({ state: 'parked', reason: 'cancelled', retryable: true });
     expect(q.items()[1]!.state).toBe('queued');
+  });
+
+  describe('a wallet call Adena reports as failed may have been broadcast (onyx-1, 2026-11-27)', () => {
+    const rejectedAfterBroadcast = async () => {
+      const { WalletError } = await import('./adena');
+      return () => {
+        throw new WalletError('cancelled', 4000, 'The transaction has been rejected by the user.');
+      };
+    };
+
+    it('a Reveal that landed is settled from the chain on retry, never sent again', async () => {
+      const t = setup();
+      const q = t.make(t.wallet);
+      q.add(clear);
+      t.wallet.failures = [undefined, await rejectedAfterBroadcast()];
+      await q.run();
+      expect(q.items()[0]).toMatchObject({ state: 'parked', reason: 'cancelled' });
+      expect(t.storage.dump(KEY)[0]!.reveal).toMatchObject({ via: 'wallet' }); // kept: the chain decides
+
+      t.chain.dryRunCode = 'none'; // the commit is spent
+      t.chain.progressResult = { best: LOG.length, damage: 0 }; // by this run
+      q.retry(q.items()[0]!.id);
+      await q.run();
+      expect(t.wallet.calls.map((c) => c.func)).toEqual(['Commit', 'Reveal']);
+      expect(q.items()[0]!.state).toBe('verified');
+    });
+
+    it('a Reveal that did not land is sent again on retry', async () => {
+      const t = setup();
+      const { WalletError } = await import('./adena');
+      const q = t.make(t.wallet);
+      q.add(clear);
+      t.wallet.failures = [undefined, new WalletError('cancelled', 4000, 'rejected')];
+      await q.run();
+      t.chain.dryRunCode = ''; // the commit is still pending: nothing landed
+      q.retry(q.items()[0]!.id);
+      await q.run();
+      expect(t.wallet.calls.map((c) => c.func)).toEqual(['Commit', 'Reveal', 'Reveal']);
+      expect(q.items()[0]!.state).toBe('verified');
+    });
+
+    it('a Commit that landed is adopted on retry from a dry run of the reveal, never sent again', async () => {
+      const t = setup();
+      const q = t.make(t.wallet);
+      q.add(clear);
+      q.add({ ...clear, roomID: 'gno.land/r/tbdev/torchbeat/rooms/leap' });
+      t.wallet.failures = [await rejectedAfterBroadcast()];
+      await q.run();
+      expect(q.items()[0]).toMatchObject({ state: 'parked', reason: 'cancelled' });
+      expect(q.items()[1]!.state).toBe('queued'); // its commit may be the pending one: nothing else commits over it
+
+      t.chain.dryRunCode = null; // the realm's check on the fake's state: this item's commit is the pending one
+      q.retry(q.items()[0]!.id);
+      await q.run();
+      expect(t.wallet.calls.map((c) => c.func).slice(0, 2)).toEqual(['Commit', 'Reveal']);
+      expect(q.items()[0]!.state).toBe('verified');
+    });
+
+    it('a cancelled first Commit on an account with no public key on chain is sent again, not parked for good', async () => {
+      const t = setup();
+      const { WalletError } = await import('./adena');
+      const q = t.make(t.wallet);
+      q.add(clear);
+      t.wallet.failures = [new WalletError('cancelled', 4000, 'rejected')];
+      await q.run();
+      expect(q.items()[0]).toMatchObject({ state: 'parked', reason: 'cancelled', commitSent: { via: 'wallet' } });
+
+      // A never-used account: tm2's ante refuses even a simulation ("PubKey not found").
+      t.chain.dryRunCode = null;
+      t.chain.dryRunFailures = [new TxError('std.InvalidPubKeyError', false)];
+      q.retry(q.items()[0]!.id);
+      await q.run();
+      expect(t.wallet.calls.map((c) => c.func)).toEqual(['Commit', 'Commit', 'Reveal']);
+      expect(q.items()[0]!.state).toBe('verified');
+    });
+
+    it('does not adopt a cancelled Commit on "early": the realm says that before it compares hashes', async () => {
+      const t = setup();
+      const { WalletError } = await import('./adena');
+      const q = t.make(t.wallet);
+      q.add(clear);
+      t.wallet.failures = [new WalletError('cancelled', 4000, 'rejected')];
+      await q.run();
+
+      // Another commit of the player's (another device) is in the newest block: a dry run now answers "early".
+      t.chain.dryRunCode = null;
+      t.chain.pendingCommit = { hash: 'f'.repeat(64), height: t.chain.h + 1 };
+      q.retry(q.items()[0]!.id);
+      await q.run();
+      expect(t.wallet.calls.map((c) => c.func)).toEqual(['Commit', 'Commit', 'Reveal']);
+      expect(q.items()[0]!.state).toBe('verified');
+    });
+
+    it('a Commit that did not land is sent again on retry', async () => {
+      const t = setup();
+      const { WalletError } = await import('./adena');
+      const q = t.make(t.wallet);
+      q.add(clear);
+      t.wallet.failures = [new WalletError('cancelled', 4000, 'rejected')];
+      await q.run();
+      t.chain.dryRunCode = null; // the realm's check on the fake's state: no pending commit
+      q.retry(q.items()[0]!.id);
+      await q.run();
+      expect(t.wallet.calls.map((c) => c.func)).toEqual(['Commit', 'Commit', 'Reveal']);
+      expect(q.items()[0]!.state).toBe('verified');
+    });
   });
 
   // ----- review fixes -----

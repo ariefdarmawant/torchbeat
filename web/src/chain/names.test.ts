@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { AdenaApi } from './adena';
 import { chainConfig } from './config';
-import { ClaimPending, NAMEREG, REGISTER_GAS, claimErrorText, claimName, registerPrice, validNym, type ClaimDeps } from './names';
+import { ClaimPending, NAMEREG, REGISTER_GAS, claimErrorText, claimName, registerPrice, registeredName, validNym, type ClaimDeps } from './names';
 import { GasPriceError, NetError, TxError } from './rpc';
 import { feeNode, meetsPrice } from '../test/feenode';
 
@@ -82,8 +82,21 @@ function adena(...replies: unknown[]) {
 const ok = { code: 0, status: 'success', type: 'TRANSACTION_SUCCESS', message: '', data: { hash: HASH } };
 
 function deps(api: AdenaApi, o: Partial<ClaimDeps> = {}): ClaimDeps {
-  return { adena: api, rpc: feeNode().rpc, caller: ME, price: async () => 0n, waitTx: async () => ({ height: 7 }), ...o };
+  let h = 1;
+  return {
+    adena: api,
+    rpc: feeNode().rpc,
+    caller: ME,
+    price: async () => 0n,
+    waitTx: async () => ({ height: 7 }),
+    nameOf: async () => null,
+    height: async () => h++,
+    pollMs: 1,
+    ...o,
+  };
 }
+
+const rejected = { code: 4000, status: 'failure', type: 'TRANSACTION_REJECTED', message: 'The transaction has been rejected by the user.', data: {} };
 
 describe('claimName', () => {
   it('sends exactly one MsgCall to namereg Register, with nothing attached at price 0', async () => {
@@ -151,6 +164,38 @@ describe('claimName', () => {
     const { api } = adena(ok);
     const err = await claimName(deps(api, { waitTx: () => Promise.reject(new NetError('not included in time')) }), 'nym-arief123').catch((e) => e);
     expect(err).toBeInstanceOf(ClaimPending);
+  });
+});
+
+describe('claimName when Adena reports a failure', () => {
+  it('reports the name as claimed when the chain shows it registered to the caller', async () => {
+    const { api, calls } = adena(rejected);
+    let reads = 0;
+    const waited: string[] = [];
+    await claimName(deps(api, { nameOf: async (a) => (a === ME && ++reads >= 2 ? 'nym-arief123' : null), waitTx: async (h) => (waited.push(h), { height: 7 }) }), 'nym-arief123');
+    expect(calls).toHaveLength(1);
+    expect(waited).toEqual([]); // no hash to wait for: the registry already answered
+  });
+
+  it('is not fooled by another name on the account', async () => {
+    const { api } = adena({ ...rejected, type: 'NETWORK_TIMEOUT', code: 4001 });
+    await expect(claimName(deps(api, { nameOf: async () => 'nym-other999' }), 'nym-arief123')).rejects.toBeInstanceOf(NetError);
+  });
+
+  it('still reports a cancel when nothing landed', async () => {
+    const { api, calls } = adena(rejected);
+    await expect(claimName(deps(api), 'nym-arief123')).rejects.toMatchObject({ name: 'WalletError', kind: 'cancelled' });
+    expect(calls).toHaveLength(1);
+  });
+});
+
+describe('registeredName', () => {
+  it('reads the address\'s r/sys/users name, null when it has none, and throws when the node cannot be asked', async () => {
+    const asked: string[] = [];
+    expect(await registeredName({ qevalString: async (p, e) => (asked.push(`${p}.${e}`), 'nym-arief123') }, ME)).toBe('nym-arief123');
+    expect(asked).toEqual([`gno.land/r/sys/users.ResolveAddress(address("${ME}")).Name()`]);
+    expect(await registeredName({ qevalString: async () => Promise.reject(new TxError('nil pointer dereference', true)) }, ME)).toBeNull();
+    await expect(registeredName({ qevalString: async () => Promise.reject(new NetError('down')) }, ME)).rejects.toBeInstanceOf(NetError);
   });
 });
 

@@ -42,6 +42,23 @@ describe('chainError', () => {
     expect(chainError({ '@type': '/std.SessionNotAllowedError' }, 'session spend limit exceeded')).toBeInstanceOf(SessionError);
     expect(chainError({ '@type': '/std.UnauthorizedError' }, '- unknown session\n')).toBeInstanceOf(SessionError);
   });
+  it('flags a storage deposit the session may not pay (gnodev, a session over its spend limit) as a session failure', () => {
+    // Verbatim from gnodev: a session-signed Commit simulated under a 1000ugnot spend limit.
+    const log =
+      'msg:0,success:false,log:&fmt.wrapError{msg:"storage deposit processing encountered one or more errors: lockStorageDeposit failed for realm gno.land/r/tbdev/torchbeat/v1: unable to lock deposit gno.land/r/tbdev/torchbeat/v1, session not allowed error", err:(*errors.joinError)(0x140105cd578)},events:[]';
+    const e = chainError({ '@type': '/abci.StringError' }, log);
+    expect(e).toBeInstanceOf(SessionError);
+    expect(e.message).toMatch(/spend limit/);
+    expect(e.message).toMatch(/storage deposit/);
+    // A deposit refused for another reason stays a tx error.
+    const funds = log.replace('session not allowed error', 'insufficient coins error');
+    expect(chainError({ '@type': '/abci.StringError' }, funds)).toBeInstanceOf(TxError);
+  });
+  it("flags tm2's SessionNotAllowedError text anywhere in a log, whatever wraps it", () => {
+    const e = chainError({ '@type': '/abci.StringError' }, 'msg:0,success:false,log:--= Error =--\nData: ...\nMsg Traces:\n    0  auth.go:1 - session not allowed error\n');
+    expect(e).toBeInstanceOf(SessionError);
+    expect(e.message).not.toMatch(/storage deposit/); // said only when the log names the deposit
+  });
   it('keeps other chain errors as non-VM tx errors', () => {
     expect(chainError({ '@type': '/std.InsufficientFundsError' }, 'insufficient funds')).toMatchObject({
       code: 'std.InsufficientFundsError',
@@ -129,5 +146,52 @@ describe('Rpc', () => {
     expect(out.height).toBe(78);
     expect(out.gasUsed).toBe(16_000_000);
     expect(out.error).toMatchObject({ code: 'expired', vm: true });
+  });
+
+  it('lists every session of an account (auth/accounts/<master>/sessions, as Onyx answers it), and none as an empty list', async () => {
+    // The shape onyx-1 returned on 2026-11-27 for a read-only query of this path (one entry, trimmed to its fields).
+    const listed = [
+      {
+        '@type': '/gno.SessionAccount',
+        BaseSessionAccount: {
+          BaseAccount: {
+            address: 'g1waqus8emy37h37c4dk8z7jtuvzyucv6azcftwa',
+            coins: '',
+            public_key: { '@type': '/tm.PubKeySecp256k1', value: 'Aiims8k6fplTz2fmgHgfbip8vPDHeeRrTDxcE/GE1Uy9' },
+            account_number: '2611',
+            sequence: '0',
+          },
+          master_address: 'g1pyll2ax0eap74ud3hkysl6s6gzu6cpsfllexw2',
+          expires_at: '1796380704',
+          spend_limit: '50000000ugnot',
+          spend_used: '2310ugnot',
+          spend_reset: '1795775905',
+        },
+        allow_paths: ['vm/exec:gno.land/r/demo/ping'],
+      },
+    ];
+    let answer: string | null = JSON.stringify(listed);
+    const { f, calls } = stubFetch(() => abci(answer));
+    const rpc = new Rpc('http://node', { fetch: f });
+    expect(await rpc.sessions('g1pyll2ax0eap74ud3hkysl6s6gzu6cpsfllexw2')).toEqual([
+      {
+        address: 'g1waqus8emy37h37c4dk8z7jtuvzyucv6azcftwa',
+        master: 'g1pyll2ax0eap74ud3hkysl6s6gzu6cpsfllexw2',
+        accountNumber: '2611',
+        sequence: '0',
+        hasPubKey: true,
+        pubKey: 'Aiims8k6fplTz2fmgHgfbip8vPDHeeRrTDxcE/GE1Uy9',
+        expiresAt: 1796380704,
+        spendLimit: '50000000ugnot',
+        spendUsed: '2310ugnot',
+        spendPeriod: 0,
+        allowPaths: ['vm/exec:gno.land/r/demo/ping'],
+      },
+    ]);
+    expect(calls[0]!.params.path).toBe('auth/accounts/g1pyll2ax0eap74ud3hkysl6s6gzu6cpsfllexw2/sessions');
+    answer = 'null';
+    expect(await rpc.sessions('g1pyll2ax0eap74ud3hkysl6s6gzu6cpsfllexw2')).toEqual([]);
+    answer = null;
+    expect(await rpc.sessions('g1pyll2ax0eap74ud3hkysl6s6gzu6cpsfllexw2')).toEqual([]);
   });
 });

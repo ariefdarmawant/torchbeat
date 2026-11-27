@@ -17,7 +17,11 @@
 //      v1.22.5 does for session messages (its defaults when there are none:
 //      2,000,000,000 gas for 100000ugnot, under the 1ugnot/1000gas price gnodev
 //      and Onyx enforce), so a request without a fee that meets the live price
-//      is refused here as Onyx refused it.
+//      is refused here as Onyx refused it;
+//   6. Adena answering a failure for a tx it broadcast (TRANSACTION_REJECTED, as on onyx-1 2026-11-27, and a
+//      network timeout): renewals and a name claim end as successes from the chain's own state, a real rejection
+//      stays cancelled, and a key whose create landed after the client stopped looking is revoked at the next renewal
+//      while another device's key is left alone.
 // Every key is generated here and lives only in this process.
 
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -32,7 +36,7 @@ import { ROOMS } from '../game/rooms';
 import { AdenaHubSigner, type AdenaApi } from './adena';
 import { requireHub, type ChainConfig } from './config';
 import { adenaMessageAny } from './fee';
-import { claimName, registerPrice } from './names';
+import { claimName, registerPrice, registeredName } from './names';
 import { QUEUE_EVENTS, SubmitQueue, hubChain, queueKey, type HubSigner, type QueueItem } from './queue';
 import { Rpc, TxError, base64ToBytes } from './rpc';
 import {
@@ -118,6 +122,37 @@ function adenaLike(key: SessionKey) {
   return { adena, sent };
 }
 
+/**
+ * What a scripted Adena does with one request: `ok` signs and broadcasts it and answers success; `landThenReject`
+ * and `landThenTimeout` broadcast it and then answer TRANSACTION_REJECTED or NETWORK_TIMEOUT (Adena v1.22.5 answered
+ * TRANSACTION_REJECTED for a tx it broadcast on onyx-1, 2026-11-27); `reject` broadcasts nothing and answers
+ * TRANSACTION_REJECTED (the player said no); `holdThenReject` answers TRANSACTION_REJECTED and keeps the request,
+ * for the test to land later (a tx that lands after the client stopped looking).
+ */
+type AdenaStep = 'ok' | 'landThenReject' | 'landThenTimeout' | 'reject' | 'holdThenReject';
+
+function scriptedAdena(key: SessionKey) {
+  const sent: { request: DoContractRequest; step: AdenaStep; hash?: string }[] = [];
+  const script: AdenaStep[] = [];
+  const REJECTED = { code: 4000, status: 'failure', type: 'TRANSACTION_REJECTED', message: 'The transaction has been rejected by the user.', data: {} };
+  const land = (request: DoContractRequest) =>
+    sendSigned(rpc, cfg, key.privateKey, request.messages.map(adenaMessageAny), { gas_wanted: BigInt(request.gasWanted!), gas_fee: `${request.gasFee}ugnot` });
+  const adena = {
+    DoContract: async (request: DoContractRequest) => {
+      const step = script.shift() ?? 'ok';
+      const entry: (typeof sent)[number] = { request, step };
+      sent.push(entry);
+      if (step === 'reject' || step === 'holdThenReject') return REJECTED;
+      entry.hash = await land(request);
+      if (step === 'landThenReject') return REJECTED;
+      if (step === 'landThenTimeout') return { code: 4001, status: 'failure', type: 'NETWORK_TIMEOUT', message: 'timeout', data: {} };
+      const hex = Array.from(base64ToBytes(entry.hash), (x) => x.toString(16).padStart(2, '0')).join('').toUpperCase();
+      return { code: 0, status: 'success', type: 'TRANSACTION_SUCCESS', message: '', data: { hash: hex } };
+    },
+  } as unknown as AdenaApi;
+  return { adena, sent, script, landRequest: land };
+}
+
 async function portFree(port: number): Promise<boolean> {
   return new Promise((res) => {
     const s = createConnection({ port, host: '127.0.0.1' });
@@ -167,6 +202,7 @@ describe.skipIf(!RUN)('chain layer on gnodev', () => {
   let alice: SessionKey; // session mode master
   let bob: SessionKey; // direct mode master
   let carol: SessionKey; // Adena paths, from her first tx (no public key on chain)
+  let dave: SessionKey; // Adena reporting failures for txs it broadcast
   const gas: Record<string, unknown> = {};
 
   beforeAll(async () => {
@@ -175,6 +211,7 @@ describe.skipIf(!RUN)('chain layer on gnodev', () => {
     alice = await newSessionKey();
     bob = await newSessionKey();
     carol = await newSessionKey();
+    dave = await newSessionKey();
     home = mkdtempSync(join(tmpdir(), 'tb-e2e-'));
     const env = { ...process.env, GNOROOT: process.env.GNOROOT ?? `${process.env.HOME}/.gno/src`, PATH: `${process.env.PATH}:${process.env.HOME}/.gno/bin` };
     node = spawn(
@@ -187,6 +224,7 @@ describe.skipIf(!RUN)('chain layer on gnodev', () => {
         '-add-account', `${alice.address}=10000000000ugnot`,
         '-add-account', `${bob.address}=10000000000ugnot`,
         '-add-account', `${carol.address}=10000000000ugnot`,
+        '-add-account', `${dave.address}=10000000000ugnot`,
       ],
       { env, stdio: ['ignore', 'pipe', 'pipe'] },
     );
@@ -446,6 +484,81 @@ describe.skipIf(!RUN)('chain layer on gnodev', () => {
     expect(await rpc.session(bob.address, fresh.address)).not.toBeNull();
   }, 120_000);
 
+  it('the chain, not Adena\'s answer, decides: a renewal or claim Adena reports as failed but broadcast is a success', async () => {
+    const { adena, sent, script, landRequest } = scriptedAdena(dave);
+    const store = new SessionStore(memStorage(), cfg.chainId);
+    const wait = { pollMs: 250, timeoutMs: 30_000 };
+    const listed = async () => (await rpc.sessions(dave.address)).map((x) => x.address).sort();
+    const creates = () => sent.filter((x) => x.request.messages.some((m) => m.type === '/auth.m_create_session')).length;
+
+    // Sign-in.
+    await createSessionWithAdena(adena, rpc, cfg, dave.address, store, wait);
+    const k1 = store.get(dave.address)!.address;
+    expect(await listed()).toEqual([k1]);
+
+    // Renewal: Adena broadcasts the revoke + create, then answers TRANSACTION_REJECTED (the onyx-1 incident).
+    script.push('landThenReject');
+    await createSessionWithAdena(adena, rpc, cfg, dave.address, store, wait);
+    expect(sent).toHaveLength(2); // no create-only second request
+    expect(sent[1]!.request.messages.map((m) => m.type)).toEqual(['/auth.m_revoke_session', '/auth.m_create_session']);
+    const k2 = store.get(dave.address)!;
+    expect(k2).toMatchObject({ status: 'active' });
+    expect(await listed()).toEqual([k2.address]); // one live key: the new one, the old one revoked
+    await nextBlock();
+
+    // The same with a network error after the broadcast.
+    script.push('landThenTimeout');
+    await createSessionWithAdena(adena, rpc, cfg, dave.address, store, wait);
+    expect(sent).toHaveLength(3);
+    const k3 = store.get(dave.address)!.address;
+    expect(await listed()).toEqual([k3]);
+    await nextBlock();
+
+    // A renewal the player really rejected (nothing broadcast) is still cancelled, and the old key still signs.
+    script.push('reject');
+    await expect(createSessionWithAdena(adena, rpc, cfg, dave.address, store, wait)).rejects.toMatchObject({ kind: 'cancelled' });
+    expect(sent).toHaveLength(4);
+    expect(store.get(dave.address)).toMatchObject({ address: k3, status: 'active' });
+    expect(await listed()).toEqual([k3]);
+
+    // An orphan: Adena says rejected, the client stops looking, and the create lands afterwards (here: its create
+    // alone, while the play key stays). Another device's key on the same account must be left alone.
+    script.push('holdThenReject');
+    await expect(createSessionWithAdena(adena, rpc, cfg, dave.address, store, wait)).rejects.toMatchObject({ kind: 'cancelled' });
+    const held = sent.at(-1)!.request;
+    const createOnly = { ...held, messages: held.messages.filter((m) => m.type === '/auth.m_create_session') };
+    const late = await landRequest(createOnly);
+    expect((await rpc.waitTx(late, wait)).error).toBeUndefined();
+    await nextBlock();
+    const otherDevice = await newSessionKey();
+    expect((await land(dave.privateKey, [createSessionAny(dave.address, otherDevice.publicKey, sessionTerms(cfg))], 10_000_000n)).error).toBeUndefined();
+    const orphan = (await listed()).filter((a) => a !== k3 && a !== otherDevice.address);
+    expect(orphan).toHaveLength(1);
+    expect(store.get(dave.address)!.unconfirmed!.map((u) => u.address)).toContain(orphan[0]);
+
+    // The next renewal revokes the old key and the orphan with the create; the other device's key stays.
+    const before = creates();
+    await createSessionWithAdena(adena, rpc, cfg, dave.address, store, wait);
+    expect(creates()).toBe(before + 1);
+    expect(sent.at(-1)!.request.messages.map((m) => m.type)).toEqual(['/auth.m_revoke_session', '/auth.m_revoke_session', '/auth.m_create_session']);
+    const k5 = store.get(dave.address)!.address;
+    expect(await listed()).toEqual([k5, otherDevice.address].sort());
+    // Kept aside: only the key from the rejected renewal, which never landed (dropped after UNCONFIRMED_KEEP_S).
+    expect(store.get(dave.address)!.unconfirmed?.map((u) => u.address) ?? []).not.toContain(orphan[0]);
+    await nextBlock();
+
+    // A name claim the player really rejected stays cancelled (dave has no name yet, so the registry cannot
+    // make it look claimed).
+    const deps = { adena, rpc, caller: dave.address, price: () => registerPrice(rpc), waitTx: (h: string) => rpc.waitTx(h, wait), nameOf: (a: string) => registeredName(rpc, a), height: () => rpc.height(), pollMs: 250 };
+    script.push('reject');
+    await expect(claimName(deps, 'nym-daveother001')).rejects.toMatchObject({ kind: 'cancelled' });
+    expect(await registeredName(rpc, dave.address)).toBeNull();
+    // And one Adena reports as rejected but broadcast is reported as claimed.
+    script.push('landThenReject');
+    await claimName(deps, 'nym-daveland001');
+    expect(await registeredName(rpc, dave.address)).toBe('nym-daveland001');
+  }, 180_000);
+
   it('Adena paths: every request carries gas and a fee that meets the live price, and lands', async () => {
     const { adena, sent } = adenaLike(carol);
     const store = new SessionStore(memStorage(), cfg.chainId);
@@ -492,7 +605,7 @@ describe.skipIf(!RUN)('chain layer on gnodev', () => {
 
     // Claim a name in namereg.
     const n = sent.length;
-    await claimName({ adena, rpc, caller: carol.address, price: () => registerPrice(rpc), waitTx: (h) => rpc.waitTx(h, wait) }, 'nym-carolfee001');
+    await claimName({ adena, rpc, caller: carol.address, price: () => registerPrice(rpc), waitTx: (h) => rpc.waitTx(h, wait), nameOf: (a) => registeredName(rpc, a), height: () => rpc.height(), pollMs: 250 }, 'nym-carolfee001');
     expect(sent).toHaveLength(n + 1);
     await landed('register', n);
 
