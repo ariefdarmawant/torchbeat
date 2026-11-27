@@ -62,6 +62,8 @@ export interface AppHooks {
   roomInfo(room: Room): Pick<RoomView, 'author' | 'best'>;
   /** The descent section as it stands for the room now loaded (null: leave it as it is). */
   descentView(): DescentView | null;
+  /** A room is in play (no longer behind the title card). */
+  entered(room: Room): void;
 }
 
 const KEYS: Record<string, Hold | 'dash'> = {
@@ -98,6 +100,7 @@ export class App {
     over: () => false,
     roomInfo: () => ({ author: null, best: null }),
     descentView: () => null,
+    entered: () => undefined,
   };
   /** The header, the side panels and the beat lane. */
   readonly panels: Panels;
@@ -265,6 +268,7 @@ export class App {
     this.mode = 'play';
     this.clock.start();
     void this.audio?.unlock().then(() => this.syncMusic());
+    this.hooks.entered(this.run.room);
   }
 
   private startDescent(): void {
@@ -360,6 +364,7 @@ export class App {
       return;
     }
     this.restart();
+    this.hooks.entered(room);
   }
 
   /** The map (or a panel) takes over: no beats step, the run waits armed. */

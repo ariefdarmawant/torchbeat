@@ -32,6 +32,7 @@ import { ROOMS, type Room } from '../game/rooms';
 import { GhostPath } from '../game/ghost';
 import { descentFloor, replay, type DescentFloor, type SimApi } from '../game/simbridge';
 import { floorState, type DescentMapModel } from './descentmap';
+import { HintBook } from './hints';
 import { DescentStore, descentRules, floorRoom, todayUTC, type DescentRules } from '../game/descent';
 import { DescentSession, type DescentCard } from '../game/descentsession';
 import {
@@ -149,6 +150,7 @@ export class Shell {
   private prefs: { relic: number; skin: SkinId } = { relic: 0, skin: 'ember' };
   private readonly rules: DescentRules;
   private readonly descents = new DescentStore(this.store);
+  private readonly hints = new HintBook(this.store);
   private descent: DescentSession | null = null;
   /** Floors drawn this page, by day:floor (the generator is deterministic). */
   private readonly floors = new Map<string, DescentFloor>();
@@ -244,6 +246,10 @@ export class Shell {
       over: () => this.descentOver(),
       roomInfo: (room) => ({ author: this.authorOf(room.id), best: this.bestOf(room.id) }),
       descentView: () => this.descentView(),
+      entered: (room) => {
+        // The Forge's draft is the player's own room: nothing to explain.
+        if (room.id !== 'forge:draft') for (const h of this.hints.fresh(room.grid)) this.notices.show(h.text, 'info', 10000);
+      },
     };
     app.setSkin(this.skinFor());
   }
