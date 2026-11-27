@@ -88,6 +88,8 @@ export class Renderer {
   private base!: HTMLCanvasElement;
   private light!: LightLayer;
   private torches: Torch[] = [];
+  /** 0..1, 1 on a quarter-note tick and fading within it: the torch flare and the hero's bob. */
+  private pulse = 0;
   /** Source grid glyphs (start marker, chest that was picked up). */
   private glyphs: string[] = [];
 
@@ -237,8 +239,10 @@ export class Renderer {
   }
 
   /** Draws one frame. musicBeat is the clock's beat index (-1 before it starts), hud the strip's data. */
-  draw(now: number, musicBeat: number, hud: HudInfo, o: { dim?: number; rewinding?: boolean } = {}): void {
+  draw(now: number, musicBeat: number, hud: HudInfo, o: { dim?: number; rewinding?: boolean; pulse?: number } = {}): void {
     const { ctx } = this;
+    // The quarter-note pulse (fx.quarterPulse): off under reduced motion.
+    this.pulse = this.fx.reducedMotion ? 0 : (o.pulse ?? 0);
     const { s, ox, oy } = this.layout;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.imageSmoothingEnabled = false;
@@ -267,13 +271,15 @@ export class Renderer {
     // Light: hero torch, wall torches, fireballs, the open exit, a closed chest's glint.
     const lights: Light[] = [];
     const flick = (seed: number, amt: number) => 1 + amt * (Math.sin(now * 0.011 + seed) * 0.6 + Math.sin(now * 0.029 + seed * 3) * 0.4);
+    // Every torch swells a little on the quarter note.
+    const flare = 1 + 0.1 * this.pulse;
     // The hero's torch gutters out on death.
     const gutter = this.cur.dead && this.fixedP === null ? 1 - 0.6 * clamp01((dt - 60) / 320) : 1;
-    lights.push({ x: heroLight[0], y: heroLight[1], r: LIGHT_R * flick(0, 0.03) * gutter, k: gutter, glow: 0.14 });
+    lights.push({ x: heroLight[0], y: heroLight[1], r: LIGHT_R * flick(0, 0.03) * gutter * flare, k: gutter, glow: 0.14 });
     for (const [i, t] of this.torches.entries()) {
       const { x, y } = torchLight(t);
       const g = torchGlow(t);
-      lights.push({ x, y, r: g.r * flick(i + 1, TORCH_FLICKER), k: g.k, glow: 0.2 });
+      lights.push({ x, y, r: g.r * flick(i + 1, TORCH_FLICKER) * flare, k: g.k, glow: 0.2 });
     }
     for (const p of this.projPositions(now)) {
       if (p.fire) lights.push({ x: p.x * TILE + 8, y: p.y * TILE + 8, r: 26, k: 0.7, tint: [255, 120, 40], glow: 0.18 });
@@ -526,8 +532,10 @@ export class Renderer {
       white = dt < 90;
     }
 
+    // A 1 px bob on the quarter note, only while the hero is alive and playing.
+    const bob = !cur.dead && this.fixedP === null && this.pulse >= 0.35 ? 1 : 0;
     const cx = snap(x);
-    const cy = snap(y);
+    const cy = snap(y) - bob;
     atlas.draw(ctx, frame, cx, cy, { flipX: this.heroFlip, sx, sy, alpha, white, anchor: cur.dead && cur.ev & EV.Fall ? 'center' : 'feet' });
     // The torch flame sits at (13, 2) of the frame, mirrored when facing left.
     return [x + (this.heroFlip ? 3 : 13), y + 3];

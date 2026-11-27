@@ -34,19 +34,25 @@ class Sink implements SoundSink {
   plays: Sfx[] = [];
   sched: Sched[] = [];
   cancels = 0;
+  /** False like a muted engine or a context that is not running: nothing gets scheduled. */
+  accepting = true;
   get nowMs(): number {
     return this.now;
   }
   play(name: Sfx): void {
     this.plays.push(name);
   }
-  trapAt(cues: readonly TrapCue[], atMs: number): void {
+  trapAt(cues: readonly TrapCue[], atMs: number): boolean {
+    if (!this.accepting) return false;
     const t = Math.max(this.now, atMs);
     for (const c of cues) this.sched.push({ key: c.voice, t, ahead: t > this.now, cancelled: false });
+    return true;
   }
-  sfxAt(name: Sfx, atMs: number): void {
+  sfxAt(name: Sfx, atMs: number): boolean {
+    if (!this.accepting) return false;
     const t = Math.max(this.now, atMs);
     this.sched.push({ key: name, t, ahead: t > this.now, cancelled: false });
+    return true;
   }
   cancelAhead(): void {
     this.cancels++;
@@ -116,6 +122,38 @@ async function playProof(slug: string, sink: Sink, each?: (res: BeatResult, b: n
 const predictable = (cues: TrapCue[]) => cues.filter((c) => AHEAD_VOICES.has(c.voice)).map((c) => c.voice);
 
 describe('BeatSounds', () => {
+  it('a muted tick schedules nothing ahead, so the next tick still sounds its beat-bound voices', async () => {
+    const r = room('waltz');
+    const w = width('waltz');
+    const sim = await loadNodeSim();
+    // The first tick with a beat-bound cue (spikes), from a dry run.
+    const dry = new Run(sim, r, 0);
+    let k = 0;
+    let want: TrapVoice[] = [];
+    for (const ch of r.proof) {
+      k++;
+      const res = dry.beat(press(Number(ch)))!;
+      want = predictable(trapCues(res.prev, res.snap, w));
+      if (want.length > 0 && k > 1) break;
+    }
+    dry.free();
+    expect(want.length).toBeGreaterThan(0);
+
+    const run = new Run(sim, r, 0);
+    const sink = new Sink();
+    const bs = new BeatSounds(sink);
+    sink.accepting = false; // muted: every tick before k schedules nothing ahead
+    for (let b = 1; b <= k; b++) {
+      if (b === k) sink.accepting = true; // unmuted just before tick k
+      sink.now = b * P + 5;
+      sink.sched = [];
+      const res = run.beat(press(Number(r.proof[b - 1])))!;
+      bs.step(res, { undone: null, bumpQuiet: false, w, beat: b, nextAt: (b + 1) * P, ends: false });
+    }
+    run.free();
+    expect(sink.sched.filter((x) => !x.ahead).map((x) => x.key)).toEqual(expect.arrayContaining(want));
+  });
+
   it('hero sounds unchanged, the arrow release a tick ahead', async () => {
     let arrows = 0;
     for (const r of ROOMS) {

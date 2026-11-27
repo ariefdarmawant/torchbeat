@@ -134,6 +134,8 @@ async function main() {
 
     await descent(page, url);
 
+    await trapDrums(page, url);
+
     if (QA) await qa(page, url);
 
     check(errors.length === 0, `no console errors${errors.length ? `:\n  ${errors.join('\n  ')}` : ''}`);
@@ -289,6 +291,17 @@ async function descent(page, url) {
   check(dare[0] === 'local' && /Beat this run: \d+ beats on floor 1/.test(dare[1]), `a descent dare link opens the floor race (${dare.slice(0, 2).join(' | ')})`);
   // Opened over a live attempt: the descent section shows today's status, never that attempt's floor counter.
   check(!/Floor\s*\d/.test(dare[2]) && !/Attempt/.test(dare[2]), `the descent section is not an attempt during a dare (${dare[2]})`);
+}
+
+/** Spike Waltz with a direction held for a few seconds: the spikes give at least a shaker (rattle) and a hat (rise). */
+async function trapDrums(page, url) {
+  await openRoom(page, url, 'waltz');
+  await page.keyboard.down('ArrowRight');
+  await sleep(4000);
+  await page.keyboard.up('ArrowRight');
+  const voices = await page.evaluate(() => window.tb.trapLog.map((c) => c.voice));
+  const count = (v) => voices.filter((x) => x === v).length;
+  check(count('shaker') >= 1 && count('hat') >= 1, `traps play the beat on Spike Waltz (${count('shaker')} shaker, ${count('hat')} hat of ${voices.length} cues)`);
 }
 
 /** Plays a log from inside the page, synced to the beat clock: one key per beat, mid-beat. */

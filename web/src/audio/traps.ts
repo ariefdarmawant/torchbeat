@@ -7,7 +7,7 @@
 // synthesizes the voices with Web Audio (no files), tuned to the loop's key,
 // E-flat minor.
 
-import { KIND, T, type Mon, type Snapshot } from '../game/simbridge';
+import { EV, KIND, T, type Mon, type Snapshot } from '../game/simbridge';
 import { actsNext, spikeState } from '../render/scene';
 
 export type TrapVoice = 'shaker' | 'hat' | 'rim' | 'snare' | 'click' | 'tomroll' | 'tom' | 'blip';
@@ -143,7 +143,7 @@ export function arrowNext(snap: Snapshot): boolean {
  * live monster's tile (not on a winning step, which ends before anything moves).
  */
 export function arrowNow(snap: Snapshot): boolean {
-  return !snap.won && snap.projs.some((p) => !p.fire && snap.mons.some((m) => m.alive && m.x === p.x && m.y === p.y));
+  return !snap.won && (snap.ev & EV.Fire) !== 0 && snap.projs.some((p) => !p.fire && snap.mons.some((m) => m.alive && m.x === p.x && m.y === p.y));
 }
 
 // ----- the kit -----
@@ -203,7 +203,7 @@ export class TrapKit {
           this.tone(t + 0.04, g * 0.17, 'sine', HZ.Bb2 * 1.3, HZ.Bb2, 0.06),
           this.tone(t + 0.075, g * 0.23, 'sine', HZ.Bb2 * 1.3, HZ.Bb2, 0.07),
         ];
-      case 'tom': // the strike, a fourth up on the tonic
+      case 'tom': // the strike, a fifth gliding down to the tonic
         return [
           this.tone(t, g * 0.12, 'sine', HZ.Eb3 * 1.5, HZ.Eb3, 0.22),
           this.tone(t, g * 0.028, 'triangle', HZ.Eb3 * 2, HZ.Eb3 * 2, 0.06),

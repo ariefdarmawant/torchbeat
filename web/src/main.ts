@@ -23,7 +23,8 @@ import { AudioEngine, type Sfx } from './audio/audio';
 import { Split, raceVerdict, type GhostPath } from './game/ghost';
 import type { Room } from './game/rooms';
 import type { SkinId } from './game/progress';
-import { aheadTime, BeatSounds } from './game/sounds';
+import { aheadTime, BeatSounds, type SoundSink } from './game/sounds';
+import { quarterPulse } from './render/fx';
 import { Shell } from './ui/shell';
 import { Panels, type DescentView, type RoomView } from './ui/panels';
 import { laneWarnings, type LaneWarning } from './render/lane';
@@ -119,6 +120,9 @@ export class App {
   /** Pauses a run in play while the sign-in modal is open or a text field has the keyboard. */
   private readonly beatHold = new BeatHold();
   private readonly loop: FrameLoop;
+  /** Under ?debug: every trap voice handed to the audio engine, with the clock beat of the step that scheduled it. */
+  readonly trapLog: { beat: number; voice: string }[] = [];
+  private stepBeat = -1;
   /** Hero sounds and trap voices; it schedules each next tick's beat-bound cues ahead. */
   private readonly beatSounds: BeatSounds | null;
 
@@ -128,7 +132,7 @@ export class App {
     private readonly audio: AudioEngine | null,
   ) {
     this.clock = new Clock(audio?.beatMs ?? DEFAULT_BEAT_MS, perfTime);
-    this.beatSounds = audio ? new BeatSounds(audio) : null;
+    this.beatSounds = audio ? new BeatSounds(this.debugSink(audio)) : null;
     // ?room=<slug> opens another launch room (handy for testing a room).
     const slug = new URLSearchParams(location.search).get('room');
     this.run = new Run(sim, ROOMS[Math.max(0, ROOMS.findIndex((r) => r.slug === slug))]!, 0);
@@ -358,6 +362,7 @@ export class App {
   setMenu(open: boolean): void {
     if (open) {
       if (this.mode === 'title') this.start();
+      this.beatSounds?.cancel();
       this.run.restart();
       this.renderer.reset(this.run.snap);
       this.input.releaseAll();
@@ -637,9 +642,27 @@ export class App {
 
   // ----- audio -----
 
+  /** The engine itself, or under ?debug the engine with trapLog recording what it is asked to schedule. */
+  private debugSink(au: AudioEngine): SoundSink {
+    if (!new URLSearchParams(location.search).has('debug')) return au;
+    return {
+      get nowMs() {
+        return au.nowMs;
+      },
+      play: (name) => au.play(name),
+      trapAt: (cues, atMs) => {
+        for (const c of cues) this.trapLog.push({ beat: this.stepBeat, voice: c.voice });
+        return au.trapAt(cues, atMs);
+      },
+      sfxAt: (name, atMs) => au.sfxAt(name, atMs),
+      cancelAhead: () => au.cancelAhead(),
+    };
+  }
+
   private sounds(res: BeatResult, undone: BeatResult | null, bumpQuiet: boolean, beat: number): void {
     const au = this.audio;
     if (!au || !this.beatSounds) return;
+    this.stepBeat = beat;
     this.beatSounds.step(res, {
       undone,
       bumpQuiet,
@@ -688,11 +711,19 @@ export class App {
     const remaining = Math.max(0, this.clock.beatTime(next) - this.clock.now());
     this.clock.lockTo(perfTime, now + Math.min(remaining, this.clock.period), next);
     au.stopMusic();
+    this.beatSounds?.cancel();
     this.locked = false;
     this.audioStallSince = -1;
   }
 
   // ----- drawing -----
+
+  /** The quarter-note pulse of the beat clock (0 before it runs or while paused). */
+  private pulse(): number {
+    const c = this.clock;
+    if (!c.running || c.paused || c.lastBeat < 0) return 0;
+    return quarterPulse(c.now(), c.beatTime(c.lastBeat), c.period, c.lastBeat);
+  }
 
   private draw(now: number): void {
     const snap = this.renderer.snapshot;
@@ -709,7 +740,7 @@ export class App {
       dashReadyAt: this.dashReadyAt,
       stepAt: this.stepAt,
       rewinding: false,
-    }, { rewinding: this.mode === 'rewind' });
+    }, { rewinding: this.mode === 'rewind', pulse: this.pulse() });
   }
 
   /** Panels for the window, then the board into the space they leave, then the cards over the board. */

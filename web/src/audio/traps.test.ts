@@ -90,6 +90,14 @@ describe('trapCues on the launch rooms', () => {
     expect(arrowNow({ ...snap, projs: [{ x: 6, y: 1, dx: 0, dy: 1, fire: false }] })).toBe(false);
   });
 
+  it('a monster walking onto an arrow tile is not a release (no Fire event)', async () => {
+    const [, snap] = (await proofTicks('bridge')).get(5)!;
+    const arrow = { x: 6, y: 1, dx: 0, dy: 1, fire: false };
+    const withMon = { ...snap, won: false, ev: snap.ev & ~EV.Fire, projs: [arrow], mons: [{ ...snap.mons[0]!, alive: true, x: 6, y: 1 }] };
+    expect(arrowNow(withMon)).toBe(false);
+    expect(arrowNow({ ...withMon, ev: withMon.ev | EV.Fire })).toBe(true);
+  });
+
   it('gargoyle glow and fire: rim the tick before it fires, snare when it fires', async () => {
     // The Crumbling Bridge: the gargoyle (6, 1), phase 1, glows after beat 3 and fires on beat 4.
     const glow = await cuesAt('bridge', 3);

@@ -288,24 +288,25 @@ export class AudioEngine {
    * already on the schedule within TRAP_MIN_GAP_S is skipped, so cues clamped
    * to now in one long frame sound each voice once.
    */
-  trapAt(cues: readonly TrapCue[], atMs: number): void {
+  trapAt(cues: readonly TrapCue[], atMs: number): boolean {
     const ctx = this.ctx;
-    if (!ctx || !this.kit || this.muted || ctx.state !== 'running') return;
+    if (!ctx || !this.kit || this.muted || ctx.state !== 'running') return false;
     const t = Math.max(ctx.currentTime, atMs / 1000);
     this.prune(ctx.currentTime);
     for (const c of cues) {
       if (this.scheduled.some((e) => e.key === c.voice && Math.abs(e.t - t) < TRAP_MIN_GAP_S)) continue;
       this.scheduled.push({ key: c.voice, t, nodes: this.kit.play(c.voice, c.gain, t) });
     }
+    return true;
   }
 
   /** A sound effect heard at heard-time atMs (context ms), or now if that has passed; cancelAhead can stop it. */
-  sfxAt(name: Sfx, atMs: number): void {
+  sfxAt(name: Sfx, atMs: number): boolean {
     const ctx = this.ctx;
     const info = this.manifest.sfx[name];
-    if (!ctx || !info || !this.master || ctx.state !== 'running') return;
+    if (!ctx || !info || !this.master || ctx.state !== 'running') return false;
     const buf = this.buffers.get(info.file);
-    if (!buf) return;
+    if (!buf) return false;
     const t = Math.max(ctx.currentTime, atMs / 1000);
     const src = ctx.createBufferSource();
     src.buffer = buf;
@@ -315,6 +316,7 @@ export class AudioEngine {
     src.start(t);
     this.prune(ctx.currentTime);
     this.scheduled.push({ key: name, t, nodes: [src] });
+    return true;
   }
 
   /** Stops every trap voice and sound effect scheduled ahead that has not started yet. */

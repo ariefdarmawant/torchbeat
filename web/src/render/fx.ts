@@ -41,6 +41,18 @@ interface Ghost {
 
 type Fx = SpriteFx | Bit | Ghost;
 
+/**
+ * The quarter-note pulse: 1 at the instant a tick with beat % 4 === 0 is due,
+ * easing out to 0 within that tick; 0 on every other tick and before it is due.
+ * Visual only (the torch flare and the hero's bob).
+ */
+export function quarterPulse(nowMs: number, beatTimeMs: number, periodMs: number, beat: number): number {
+  if (beat < 0 || beat % 4 !== 0) return 0;
+  const x = (nowMs - beatTimeMs) / periodMs;
+  if (x < 0 || x >= 1) return 0;
+  return (1 - x) * (1 - x);
+}
+
 export class Effects {
   private list: Fx[] = [];
   private shakeT0 = -1e9;

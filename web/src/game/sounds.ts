@@ -17,8 +17,9 @@ import { EV } from './simbridge';
 export interface SoundSink {
   readonly nowMs: number;
   play(name: Sfx): void;
-  trapAt(cues: readonly TrapCue[], atMs: number): void;
-  sfxAt(name: Sfx, atMs: number): void;
+  /** False when nothing could be scheduled (muted, or the context not running). */
+  trapAt(cues: readonly TrapCue[], atMs: number): boolean;
+  sfxAt(name: Sfx, atMs: number): boolean;
   /** Stops everything scheduled ahead that has not started. */
   cancelAhead(): void;
 }
@@ -94,10 +95,12 @@ export class BeatSounds {
     if (undone) au.cancelAhead();
     this.aheadFor = NaN;
     if (o.ends) return;
+    // Only a tick the sink really scheduled is marked: a muted or resuming
+    // engine must not make the next tick skip its own beat-bound voices.
     const next = nextCues(res.snap, w);
-    if (next.length > 0) au.trapAt(next, o.nextAt);
-    if (arrowNext(res.snap)) au.sfxAt('arrow', o.nextAt);
-    this.aheadFor = o.beat + 1;
+    const trapsOk = next.length === 0 || au.trapAt(next, o.nextAt);
+    const arrowOk = !arrowNext(res.snap) || au.sfxAt('arrow', o.nextAt);
+    if (trapsOk && arrowOk) this.aheadFor = o.beat + 1;
   }
 
   /** Restart, room change, pause: drops the cues scheduled ahead. */
