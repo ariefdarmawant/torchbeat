@@ -20,6 +20,7 @@ import { EV, loadSim, type SimApi, type Snapshot } from './game/simbridge';
 import { Atlas } from './render/atlas';
 import { Renderer } from './render/renderer';
 import { AudioEngine, type Sfx } from './audio/audio';
+import { titleKey } from './ui/title';
 import { Split, raceVerdict, type GhostPath } from './game/ghost';
 import type { Room } from './game/rooms';
 import type { SkinId } from './game/progress';
@@ -83,6 +84,8 @@ const $ = <T extends HTMLElement>(sel: string) => document.querySelector<T>(sel)
 
 export class App {
   private mode: Mode = 'title';
+  /** The title card's first key starts the Daily Descent; false once ?room= or a dare picked the room. */
+  descentFirst = true;
   private run: Run;
   private race: RaceSetup | null = null;
   private split: Split | null = null;
@@ -136,6 +139,7 @@ export class App {
     // ?room=<slug> opens another launch room (handy for testing a room).
     const slug = new URLSearchParams(location.search).get('room');
     this.run = new Run(sim, ROOMS[Math.max(0, ROOMS.findIndex((r) => r.slug === slug))]!, 0);
+    this.descentFirst = !slug;
     renderer.setRoom(this.run.room, this.run.snap);
     this.panels = new Panels(
       {
@@ -214,8 +218,8 @@ export class App {
       return;
     }
     if (this.mode === 'title') {
-      // D on the title card opens the descent; in play D moves right.
-      if (e.code === 'KeyD') return this.startDescent();
+      // On the title card a play key opens the descent (D always does); in play D moves right.
+      if (titleKey(e.code, this.descentFirst) === 'descent') return this.startDescent();
       this.start();
     }
 

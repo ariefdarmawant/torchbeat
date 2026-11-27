@@ -259,6 +259,7 @@ export class Shell {
     if (dare) void this.openDare(dare);
     else if (floorDare) this.openDescentDare(floorDare);
     else if (location.hash.startsWith('#/dare/descent')) this.badDescentDare();
+    else if (this.app.descentFirst) this.previewDescent();
     await this.worldReady;
     // The signing chunk: fetched once the world is up, so it never competes with the first paint.
     this.chain();
@@ -920,6 +921,7 @@ export class Shell {
 
   /** `#/dare/<room>/<relic>/<log>`: checked with Verify (free), then raced. A dare that fails is shown and the room plays normally. */
   private async openDare(d: Dare): Promise<void> {
+    this.app.descentFirst = false;
     await this.worldReady;
     this.endTest();
     this.forge?.close();
@@ -1013,6 +1015,12 @@ export class Shell {
     const d = this.descent;
     if (d && this.app.room.id !== d.roomId) this.descent = null;
     return this.descent;
+  }
+
+  /** Today's floor 1 behind the title card, the floor its first key starts. */
+  private previewDescent(): void {
+    const day = todayUTC();
+    this.app.play(floorRoom(day, 1, this.floorOf(day, 1), this.rules, 0), 0, null);
   }
 
   /** D, the title card's or the map's button, or R during an attempt: a new attempt on today's floors. */
@@ -1208,6 +1216,7 @@ export class Shell {
 
   /** `#/dare/descent/<day>/<floor>/<relic>/<hp>/<log>`: replayed by the local sim (no chain needed), then raced from the same relic and HP. */
   private openDescentDare(d: DescentDare): void {
+    this.app.descentFirst = false;
     this.endTest();
     this.forge?.close();
     this.descent = null;

@@ -65,7 +65,7 @@ async function main() {
 
   const port = await freePort();
   const url = `http://127.0.0.1:${port}/`;
-  const appUrl = `${url}?debug`;
+  const appUrl = `${url}?debug&room=cellar`;
   const server = spawn(ROOT + 'node_modules/.bin/vite', ['preview', '--port', String(port), '--strictPort', '--host', '127.0.0.1'], {
     cwd: ROOT,
     stdio: ['ignore', 'pipe', 'pipe'],

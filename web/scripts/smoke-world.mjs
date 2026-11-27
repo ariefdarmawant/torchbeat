@@ -401,7 +401,7 @@ async function main() {
     let blockRpc = true;
     await page.setRequestInterception(true);
     page.on('request', (r) => (blockRpc && r.url().includes(rpc) ? r.abort() : r.continue()));
-    await page.goto(`${base}?debug`, { waitUntil: 'load' });
+    await page.goto(`${base}?debug&room=cellar`, { waitUntil: 'load' });
     await page.waitForFunction(() => document.body.dataset.world_source, { timeout: 8000 });
     const off = await page.evaluate(() => [document.body.dataset.world_source, document.querySelector('#banner').hidden, document.querySelector('#banner').textContent]);
     check(off[0] === 'offline' && !off[1] && off[2] === 'Offline. The launch rooms and the daily descent play here.', `chain unreachable: "${off[2]}"`);
