@@ -11,9 +11,17 @@
 
 import { adenaContract, mCall, type AdenaApi } from './adena';
 import type { ChainConfig } from './config';
+import { adenaFee, type FeeRpc } from './fee';
 import { NetError, TxError, type TxOutcome } from './rpc';
 
 export const NAMEREG = 'gno.land/r/sys/namereg/v0';
+
+/**
+ * Gas for a Register that cannot be simulated (the account's first tx):
+ * measured on gnodev 2026-11-27 at 28.7M as a first tx and 29.9M after one,
+ * so twice the larger.
+ */
+export const REGISTER_GAS = 60_000_000;
 
 const NYM = /^nym-[a-z]{5,13}[0-9]{3}$/;
 
@@ -82,6 +90,8 @@ export class ClaimPending extends Error {
 
 export interface ClaimDeps {
   adena: AdenaApi | null;
+  /** The node, for the request's gas and fee. */
+  rpc: FeeRpc;
   /** The player's own account (Adena's), the address that gets the name. */
   caller: string;
   /** The registry's current price (registerPrice); null sends nothing. */
@@ -98,7 +108,9 @@ export async function claimName(d: ClaimDeps, name: string): Promise<void> {
   const bad = validNym(name);
   if (bad) throw new Error(bad);
   const price = (await d.price()) ?? 0n;
-  const hash = await adenaContract(d.adena, [mCall(d.caller, NAMEREG, 'Register', [name], price > 0n ? `${price}ugnot` : '')], 'torchbeat');
+  const messages = [mCall(d.caller, NAMEREG, 'Register', [name], price > 0n ? `${price}ugnot` : '')];
+  const fee = await adenaFee(d.rpc, messages, { budget: REGISTER_GAS, memo: 'torchbeat' });
+  const hash = await adenaContract(d.adena, messages, fee, 'torchbeat');
   let out: TxOutcome;
   try {
     out = await d.waitTx(hash);

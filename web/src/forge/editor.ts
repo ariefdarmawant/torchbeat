@@ -48,12 +48,12 @@ import {
   hubOwner,
   pkgStatusText,
   publishGate,
-  publishMessage,
+  publishWithAdena as sendPublish,
   type Cell,
   type Placement,
   type PkgUpdate,
 } from './publish';
-import { adenaConnect, adenaContract, ensureNetwork, getAdena } from '../chain/adena';
+import { adenaConnect, ensureNetwork, getAdena } from '../chain/adena';
 import { requireHub, type ChainConfig } from '../chain/config';
 import { TxError, type Rpc } from '../chain/rpc';
 import type { Room } from '../game/rooms';
@@ -1423,7 +1423,7 @@ export class Forge {
       const address = await adenaConnect(adena);
       if (address !== this.author) throw new Error(`Adena is on ${address}, but this room's path uses ${this.author}. Switch accounts in Adena.`);
       await ensureNetwork(adena, this.d.cfg);
-      return adenaContract(adena, [publishMessage(address, r.pkgPath, c.x, c.y)], 'torchbeat forge');
+      return sendPublish(adena, this.d.rpc, address, r.pkgPath, c.x, c.y);
     });
   }
 

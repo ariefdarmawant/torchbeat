@@ -3,10 +3,13 @@ import { MsgCall, PUB_KEY_SECP256K1_TYPE_URL } from '@gnolang/gno-js-client';
 import { PubKeySecp256k1, ResponseDeliverTx, Tx, Wallet, type Provider } from '@gnolang/tm2-js-client';
 import { WalletError, type AdenaApi } from './adena';
 import { chainConfig, requireHub } from './config';
-import { NetError, Rpc, TxError, base64ToBytes, bytesToBase64 } from './rpc';
+import { GasPriceError, NetError, Rpc, TxError, base64ToBytes, bytesToBase64 } from './rpc';
+import { meetsPrice } from '../test/feenode';
 import {
   AdminSessionError,
   KeyHubSigner,
+  SESSION_CREATE_GAS,
+  SESSION_REVOKE_GAS,
   SESSION_SPEND_LIMIT,
   SESSION_TTL_S,
   SessionStore,
@@ -47,11 +50,23 @@ interface Session {
   allow_paths?: string[];
 }
 
-/** A node stub: answers session lookups from `sessions`, simulates at `gasUsed`, records broadcasts. */
+/**
+ * A node stub: answers session lookups from `sessions` and account lookups (the master's public key on chain unless
+ * `pubKey` is false), simulates at `gasUsed`, prices gas at `price` (or fails the read), records simulations and broadcasts.
+ */
 function fakeNode(
-  opts: { sessions?: Session[]; gasUsed?: bigint; txHeight?: number; admin?: string; broadcastError?: (n: number) => { error: unknown; log: string } | null } = {},
+  opts: {
+    sessions?: Session[];
+    gasUsed?: bigint;
+    txHeight?: number;
+    admin?: string;
+    pubKey?: boolean;
+    price?: { gas: string; price: string } | 'unreadable';
+    broadcastError?: (n: number) => { error: unknown; log: string } | null;
+  } = {},
 ) {
   const broadcasts: string[] = [];
+  const simulated: Tx[] = [];
   const calls: string[] = [];
   const ok = (id: number, result: unknown) => new Response(JSON.stringify({ jsonrpc: '2.0', id, result }));
   const abci = (id: number, data: string | null, error: unknown = null, log = '', value: string | null = null) =>
@@ -80,11 +95,20 @@ function fakeNode(
           }),
         );
       }
+      const acct = /^auth\/accounts\/(\w+)$/.exec(path);
+      if (acct) {
+        const pub = opts.pubKey === false ? null : { '@type': '/tm.PubKeySecp256k1', value: 'A'.repeat(44) };
+        return abci(b.id, JSON.stringify({ BaseAccount: { address: acct[1], account_number: '3', sequence: '9', public_key: pub, coins: '' } }));
+      }
       if (path === '.app/simulate') {
+        simulated.push(Tx.decode(base64ToBytes(b.params.data)));
         const res = ResponseDeliverTx.fromPartial({ gas_used: opts.gasUsed ?? 1_000_000n, gas_wanted: 0n });
         return abci(b.id, null, null, '', bytesToBase64(ResponseDeliverTx.encode(res).finish()));
       }
-      if (path === 'auth/gasprice') return abci(b.id, JSON.stringify({ gas: '1000', price: '1ugnot' }));
+      if (path === 'auth/gasprice') {
+        if (opts.price === 'unreadable') return abci(b.id, null);
+        return abci(b.id, JSON.stringify(opts.price ?? { gas: '1000', price: '1ugnot' }));
+      }
       if (path === 'vm/qeval' && atob(b.params.data) === `${cfg.hubPath}.Admin()`) return abci(b.id, `("${opts.admin ?? ADMIN}" string)`);
       throw new Error(`unexpected query ${path}`);
     }
@@ -97,7 +121,7 @@ function fakeNode(
     if (b.method === 'tx') return ok(b.id, { height: String(opts.txHeight ?? 9), tx_result: { ResponseBase: { Error: null, Log: '' } } });
     throw new Error(`unexpected ${b.method}`);
   }) as typeof globalThis.fetch;
-  return { rpc: new Rpc(cfg.rpcUrl, { fetch, sleep: async () => {} }), broadcasts, calls };
+  return { rpc: new Rpc(cfg.rpcUrl, { fetch, sleep: async () => {} }), broadcasts, calls, simulated };
 }
 
 describe('signDocMessages', () => {
@@ -541,6 +565,106 @@ describe('createSessionWithAdena', () => {
       expect(await signOut(adena, rpc, store, MASTER, null, { pollMs: 1, timeoutMs: 1000 })).toBe('revoked');
       expect(types(requests[2]!)).toEqual(['/auth.m_revoke_session', '/auth.m_revoke_session']);
       expect(requests[2]!.messages.map((m) => PubKeySecp256k1.decode(base64ToBytes((m.value as { session_key: { value: string } }).session_key.value)).key)).toContainEqual(old.publicKey);
+    });
+  });
+
+  describe('gas and fee (Adena is never left to guess them)', () => {
+    const OK = { code: 0, status: 'success', type: 'TRANSACTION_SUCCESS', message: '', data: { hash: 'ab'.repeat(32) } };
+    /** The node shows each key once a request created it. */
+    function landing(node: ReturnType<typeof fakeNode>, store: SessionStore, live = new Set<string>()) {
+      node.rpc.session = async (_m, a) =>
+        live.has(a) || a === store.get(MASTER)?.address
+          ? { address: a, master: MASTER, accountNumber: '1', sequence: '0', hasPubKey: true, expiresAt: nowS() + 60, spendLimit: SESSION_SPEND_LIMIT, spendUsed: '', spendPeriod: 0, allowPaths: [] }
+          : null;
+      return node;
+    }
+
+    it('a first create (no public key on chain to simulate with) carries the create budget at the live price', async () => {
+      const store = new SessionStore(memStorage(), cfg.chainId);
+      const { adena, requests } = fakeAdena(OK);
+      const node = landing(fakeNode({ pubKey: false, price: { gas: '1000', price: '3ugnot' } }), store);
+      await createSessionWithAdena(adena, node.rpc, cfg, MASTER, store, { pollMs: 1, timeoutMs: 1000 });
+      expect(node.simulated).toHaveLength(0);
+      expect(requests[0]).toMatchObject({ gasWanted: SESSION_CREATE_GAS, gasFee: (SESSION_CREATE_GAS * 3) / 1000 });
+      expect(meetsPrice(requests[0]!, 1000n, 3n)).toBe(true);
+      // Measured on gnodev: a create used 1.37M gas, a revoke alone 0.94M; each budget is over twice that.
+      expect(SESSION_CREATE_GAS).toBeGreaterThanOrEqual(2 * 1_367_340);
+      expect(SESSION_REVOKE_GAS).toBeGreaterThanOrEqual(2 * 935_798);
+    });
+
+    it('a renewal simulates the exact revoke + create and asks its gas x1.3, priced live and rounded up', async () => {
+      const old = await newSessionKey();
+      const store = new SessionStore(memStorage(), cfg.chainId);
+      store.put({ master: MASTER, address: old.address, privateKey: Buffer.from(old.privateKey).toString('hex'), expiresAt: nowS() + 3600, status: 'active' });
+      const { adena, requests } = fakeAdena(OK);
+      const node = landing(fakeNode({ gasUsed: 1_674_250n }), store, new Set([old.address]));
+      await createSessionWithAdena(adena, node.rpc, cfg, MASTER, store, { pollMs: 1, timeoutMs: 1000 });
+      expect(node.simulated).toHaveLength(1);
+      expect(node.simulated[0]!.messages.map((m) => m.type_url)).toEqual(['/auth.m_revoke_session', '/auth.m_create_session']);
+      // 1_674_250 x 1.3 = 2_176_525 gas; 2176.525 ugnot rounds up to 2177.
+      expect(requests[0]).toMatchObject({ gasWanted: 2_176_525, gasFee: 2177 });
+      expect(meetsPrice(requests[0]!)).toBe(true);
+    });
+
+    it('a renewal with revokes, unsimulated, carries a budget for every message', async () => {
+      const old = await newSessionKey();
+      const store = new SessionStore(memStorage(), cfg.chainId);
+      store.put({ master: MASTER, address: old.address, privateKey: Buffer.from(old.privateKey).toString('hex'), expiresAt: nowS() + 3600, status: 'active' });
+      const { adena, requests } = fakeAdena(OK);
+      const node = landing(fakeNode({ pubKey: false }), store, new Set([old.address]));
+      await createSessionWithAdena(adena, node.rpc, cfg, MASTER, store, { pollMs: 1, timeoutMs: 1000 });
+      expect(requests[0]).toMatchObject({ gasWanted: SESSION_REVOKE_GAS + SESSION_CREATE_GAS, gasFee: (SESSION_REVOKE_GAS + SESSION_CREATE_GAS) / 1000 });
+    });
+
+    it('sign-out sends its revoke with gas and a fee at the live price', async () => {
+      const store = new SessionStore(memStorage(), cfg.chainId);
+      const key = await newSessionKey();
+      store.put({ master: MASTER, address: key.address, privateKey: Buffer.from(key.privateKey).toString('hex'), expiresAt: nowS() + 99, status: 'active' });
+      const { adena, requests } = fakeAdena(OK);
+      expect(await signOut(adena, fakeNode({ gasUsed: 935_798n }).rpc, store, MASTER, null, { pollMs: 1, timeoutMs: 1000 })).toBe('revoked');
+      expect(requests[0]).toMatchObject({ gasWanted: 1_216_538, gasFee: 1217 });
+      const fresh = fakeAdena(OK);
+      store.put({ master: MASTER, address: key.address, privateKey: Buffer.from(key.privateKey).toString('hex'), expiresAt: nowS() + 99, status: 'active' });
+      await signOut(fresh.adena, fakeNode({ pubKey: false }).rpc, store, MASTER, null, { pollMs: 1, timeoutMs: 1000 });
+      expect(fresh.requests[0]).toMatchObject({ gasWanted: SESSION_REVOKE_GAS, gasFee: SESSION_REVOKE_GAS / 1000 });
+    });
+
+    it('fails clearly when the gas price cannot be read: Adena is not asked and the old key is kept', async () => {
+      const old = await newSessionKey();
+      const store = new SessionStore(memStorage(), cfg.chainId);
+      const oldRec = { master: MASTER, address: old.address, privateKey: Buffer.from(old.privateKey).toString('hex'), expiresAt: nowS() + 3600, status: 'active' as const };
+      store.put(oldRec);
+      const { adena, requests } = fakeAdena(OK);
+      const node = landing(fakeNode({ price: 'unreadable' }), store, new Set([old.address]));
+      const err = await createSessionWithAdena(adena, node.rpc, cfg, MASTER, store, { pollMs: 1, timeoutMs: 1000 }).catch((e) => e);
+      expect(err).toBeInstanceOf(GasPriceError);
+      expect(err.message).toMatch(/gas price/);
+      expect(requests).toHaveLength(0);
+      expect(store.get(MASTER)).toEqual(oldRec);
+
+      // Sign-out likewise sends nothing it cannot price, and forgets the key.
+      expect(await signOut(adena, node.rpc, store, MASTER, null, { pollMs: 1, timeoutMs: 1000 })).toBe('forgotten');
+      expect(requests).toHaveLength(0);
+    });
+
+    it('keeps the old key when the price read fails on the create-only retry (nothing reached Adena)', async () => {
+      const old = await newSessionKey();
+      const store = new SessionStore(memStorage(), cfg.chainId);
+      const oldRec = { master: MASTER, address: old.address, privateKey: Buffer.from(old.privateKey).toString('hex'), expiresAt: nowS() + 3600, status: 'active' as const };
+      store.put(oldRec);
+      const requests: unknown[] = [];
+      const node = landing(fakeNode(), store, new Set([old.address]));
+      const adena = {
+        DoContract: async (p: unknown) => {
+          requests.push(p);
+          // The bundle is refused; the price then cannot be read for the retry.
+          node.rpc.gasPrice = () => Promise.reject(new GasPriceError("could not read the chain's gas price"));
+          return { code: 9000, status: 'failure', type: 'UNSUPPORTED_TYPE', message: 'unsupported', data: {} };
+        },
+      } as unknown as AdenaApi;
+      await expect(createSessionWithAdena(adena, node.rpc, cfg, MASTER, store, { pollMs: 1, timeoutMs: 1000 })).rejects.toBeInstanceOf(GasPriceError);
+      expect(requests).toHaveLength(1);
+      expect(store.get(MASTER)).toEqual(oldRec);
     });
   });
 

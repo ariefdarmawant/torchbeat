@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { NetError, Rpc, SessionError, TxError, chainError, parseQevalString, toBase64Hash } from './rpc';
+import { GasPriceError, NetError, Rpc, SessionError, TxError, chainError, parseQevalString, toBase64Hash } from './rpc';
 
 const b64 = (s: string) => btoa(s);
 
@@ -80,6 +80,26 @@ describe('Rpc', () => {
     const rpc = new Rpc('http://node', { fetch: s.f });
     expect(await rpc.qfile('gno.land/r/a/b/room.gno')).toBe('package x\n');
     expect(s.calls[0]).toEqual({ method: 'abci_query', params: { path: 'vm/qfile', data: b64('gno.land/r/a/b/room.gno') } });
+  });
+
+  it('reads the chain gas price from auth/gasprice', async () => {
+    const s = stubFetch(() => abci('{\n  "gas": "1000",\n  "price": "1ugnot"\n}'));
+    expect(await new Rpc('http://node', { fetch: s.f }).gasPrice()).toEqual({ gas: 1000n, amount: 1n });
+    expect(s.calls[0]).toEqual({ method: 'abci_query', params: { path: 'auth/gasprice', data: '' } });
+  });
+
+  it.each([
+    ['an empty answer', () => abci(null)],
+    ['another denom', () => abci('{"gas":"1000","price":"1uatom"}')],
+    ['no gas', () => abci('{"gas":"0","price":"1ugnot"}')],
+    ['not JSON', () => abci('price?')],
+    ['a query error', () => abci(null, { '@type': '/std.UnknownRequestError' }, 'unknown')],
+    ['an unreachable node', () => new TypeError('fetch failed')],
+  ])('fails with GasPriceError, never a guessed price, on %s', async (_what, answer) => {
+    const err = await new Rpc('http://node', { fetch: stubFetch(answer).f }).gasPrice().catch((e) => e);
+    expect(err).toBeInstanceOf(GasPriceError);
+    expect(err).toBeInstanceOf(NetError); // nothing was signed or sent: safe to retry
+    expect(err.message).toMatch(/gas price/);
   });
 
   it('turns an ABCI error into a TxError and a transport failure into a NetError', async () => {

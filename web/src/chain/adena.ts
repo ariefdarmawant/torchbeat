@@ -1,9 +1,11 @@
 // Adena wallet (window.adena, checked against the v1.22.5 source): connect,
 // network switching, and DoContract as a per-call signer, the fallback when
-// no session key can sign. Adena estimates the fee and broadcasts with
+// no session key can sign. Every DoContract request names its gas and fee
+// (fee.ts): Adena's defaults are under Onyx's gas price. Adena broadcasts with
 // broadcast_tx_sync; the queue then polls the hash for inclusion.
 
 import { requireHub, type ChainConfig } from './config';
+import { adenaFee, type AdenaFee, type FeeRpc } from './fee';
 import type { HubCall, HubSigner } from './queue';
 import { NetError, chainError, toBase64Hash, type Rpc, type SessionError, type TxError } from './rpc';
 
@@ -26,7 +28,10 @@ export interface AdenaApi {
   GetNetwork(): Promise<AdenaResponse<{ chainId?: string }>>;
   SwitchNetwork(chainId: string): Promise<AdenaResponse>;
   AddNetwork(p: { chainId: string; chainName: string; rpcUrl: string }): Promise<AdenaResponse>;
-  DoContract(p: { messages: AdenaMessage[]; memo?: string }): Promise<AdenaResponse<{ hash?: string; error?: string | null; log?: string }>>;
+  /** gasWanted in gas units and gasFee in ugnot (@adena-wallet/sdk TransactionParams). */
+  DoContract(p: { messages: AdenaMessage[]; memo?: string; gasWanted?: number; gasFee?: number }): Promise<
+    AdenaResponse<{ hash?: string; error?: string | null; log?: string }>
+  >;
 }
 
 export type WalletErrorKind = 'missing' | 'cancelled' | 'locked' | 'not-connected' | 'busy' | 'failed';
@@ -101,11 +106,12 @@ export function balance(rpc: Rpc, address: string): Promise<bigint> {
 }
 
 /**
- * Sends messages through Adena's approval popup and returns the tx hash once
- * the node has accepted it. A CheckTx rejection throws TxError.
+ * Sends messages through Adena's approval popup with `fee` (adenaFee) and
+ * returns the tx hash once the node has accepted it. A CheckTx rejection throws
+ * TxError.
  */
-export async function adenaContract(adena: AdenaApi | null, messages: AdenaMessage[], memo = ''): Promise<string> {
-  const r = await need(adena).DoContract({ messages, memo });
+export async function adenaContract(adena: AdenaApi | null, messages: AdenaMessage[], fee: AdenaFee, memo = ''): Promise<string> {
+  const r = await need(adena).DoContract({ messages, memo, gasWanted: fee.gasWanted, gasFee: fee.gasFee });
   const hash = r.data?.hash;
   if (r.status === 'success') {
     if (!hash) throw new WalletError('failed', r.code, 'Adena returned no tx hash');
@@ -131,17 +137,36 @@ export function mCall(caller: string, pkg: string, func: string, args: string[],
   return { type: '/vm.m_call', value: { caller, send, max_deposit: '', pkg_path: pkg, func, args } };
 }
 
-/** Signs each hub call through an Adena popup (fallback mode). */
+/**
+ * Gas for a wallet-mode call that cannot be simulated (the account's first tx:
+ * no public key on chain yet), at least twice the most each was measured to
+ * use on gnodev, 2026-11-27: descent Start 9.65M, descent Commit 9.48M, hub
+ * Commit 8.41M and Tavern Post 7.69M (the GAS line of npm run e2e:chain), hub
+ * Cancel 6.33M and descent Cancel 5.79M (a one-off run). Reveal replays the
+ * run: up to about 98M for a hub room and 74M for a descent floor, the largest
+ * boards, as measured for the session signer's limits (session.ts).
+ */
+export const WALLET_CALL_GAS: Record<HubCall['func'], number> = {
+  Commit: 20_000_000,
+  Cancel: 15_000_000,
+  Start: 20_000_000,
+  Reveal: 200_000_000,
+  Post: 20_000_000,
+};
+
+/** Signs each hub, descent and Tavern call through an Adena popup ("approve each save"). */
 export class AdenaHubSigner implements HubSigner {
   readonly mode = 'wallet' as const;
   constructor(
     private readonly adena: AdenaApi | null,
+    private readonly rpc: FeeRpc,
     private readonly cfg: ChainConfig,
     readonly master: string,
   ) {}
 
   async send(call: HubCall): Promise<{ hash: string }> {
-    const msg = mCall(this.master, call.pkg ?? requireHub(this.cfg), call.func, call.args);
-    return adenaContract(this.adena, [msg], 'torchbeat').then((hash) => ({ hash }));
+    const messages = [mCall(this.master, call.pkg ?? requireHub(this.cfg), call.func, call.args)];
+    const fee = await adenaFee(this.rpc, messages, { budget: WALLET_CALL_GAS[call.func], memo: 'torchbeat' });
+    return { hash: await adenaContract(this.adena, messages, fee, 'torchbeat') };
   }
 }

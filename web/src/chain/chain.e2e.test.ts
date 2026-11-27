@@ -10,7 +10,14 @@
 //   4. one session covering the hub, the descent and the Tavern sends a Daily
 //      Descent attempt floor by floor through the real DescentSubmitter (3
 //      floors, then the rest of the 10) and posts to the Tavern, while a
-//      hub-only session is refused by the descent.
+//      hub-only session is refused by the descent;
+//   5. the Adena paths (sign-in, renewal with a revoke, approve-each-save
+//      wallet mode, a namereg Register, sign-out) through a stand-in that signs
+//      each DoContract request with the gas and fee it carries, as Adena
+//      v1.22.5 does for session messages (its defaults when there are none:
+//      2,000,000,000 gas for 100000ugnot, under the 1ugnot/1000gas price gnodev
+//      and Onyx enforce), so a request without a fee that meets the live price
+//      is refused here as Onyx refused it.
 // Every key is generated here and lives only in this process.
 
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -22,10 +29,25 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { MsgCall, MsgRevokeSession, secp256k1PubKeyToAny } from '@gnolang/gno-js-client';
 import { generateKeyPair } from '@gnolang/tm2-js-client';
 import { ROOMS } from '../game/rooms';
+import { AdenaHubSigner, type AdenaApi } from './adena';
 import { requireHub, type ChainConfig } from './config';
+import { adenaMessageAny } from './fee';
+import { claimName, registerPrice } from './names';
 import { QUEUE_EVENTS, SubmitQueue, hubChain, queueKey, type HubSigner, type QueueItem } from './queue';
-import { Rpc } from './rpc';
-import { KeyHubSigner, createSessionAny, dryRunCall, newSessionKey, sendSigned, sessionTerms, type SessionKey } from './session';
+import { Rpc, TxError, base64ToBytes } from './rpc';
+import {
+  KeyHubSigner,
+  SESSION_CREATE_GAS,
+  SessionStore,
+  createSessionAny,
+  createSessionWithAdena,
+  dryRunCall,
+  newSessionKey,
+  sendSigned,
+  sessionTerms,
+  signOut,
+  type SessionKey,
+} from './session';
 import { commitHash, randomSalt } from './commit';
 import { DescentReader } from './descent';
 import { DescentSubmitter, descentChain, type SubmitState } from './descentq';
@@ -64,7 +86,36 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 function memStorage() {
   const m = new Map<string, string>();
-  return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v) };
+  return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k) };
+}
+
+/** Adena v1.22.5's fee when a DoContract request names none (createDocument's DEFAULT_GAS_WANTED and DEFAULT_GAS_FEE). */
+const ADENA_DEFAULT = { gasWanted: 2_000_000_000, gasFee: 100_000 };
+
+type DoContractRequest = Parameters<AdenaApi['DoContract']>[0] & { gasWanted?: number; gasFee?: number };
+
+/**
+ * A stand-in for window.adena that approves every request and signs it with `key`, with the request's gas and fee
+ * (Adena's defaults when it has none), and answers a CheckTx refusal as Adena does (TRANSACTION_FAILED).
+ */
+function adenaLike(key: SessionKey) {
+  const sent: { request: DoContractRequest; hash?: string }[] = [];
+  const adena = {
+    DoContract: async (request: DoContractRequest) => {
+      const entry: (typeof sent)[number] = { request };
+      sent.push(entry);
+      const fee = { gas_wanted: BigInt(request.gasWanted || ADENA_DEFAULT.gasWanted), gas_fee: `${request.gasFee || ADENA_DEFAULT.gasFee}ugnot` };
+      try {
+        entry.hash = await sendSigned(rpc, cfg, key.privateKey, request.messages.map(adenaMessageAny), fee);
+      } catch (e) {
+        if (!(e instanceof TxError)) throw e;
+        return { code: 4001, status: 'failure', type: 'TRANSACTION_FAILED', message: e.log, data: { error: `${e.code.replace(/^std\./, '')}: refused`, log: e.log } };
+      }
+      const hex = Array.from(base64ToBytes(entry.hash), (x) => x.toString(16).padStart(2, '0')).join('').toUpperCase();
+      return { code: 0, status: 'success', type: 'TRANSACTION_SUCCESS', message: '', data: { hash: hex } };
+    },
+  } as unknown as AdenaApi;
+  return { adena, sent };
 }
 
 async function portFree(port: number): Promise<boolean> {
@@ -115,6 +166,7 @@ describe.skipIf(!RUN)('chain layer on gnodev', () => {
   let devtestKey: Uint8Array;
   let alice: SessionKey; // session mode master
   let bob: SessionKey; // direct mode master
+  let carol: SessionKey; // Adena paths, from her first tx (no public key on chain)
   const gas: Record<string, unknown> = {};
 
   beforeAll(async () => {
@@ -122,6 +174,7 @@ describe.skipIf(!RUN)('chain layer on gnodev', () => {
     devtestKey = (await generateKeyPair(DEVTEST_MNEMONIC, 0)).privateKey;
     alice = await newSessionKey();
     bob = await newSessionKey();
+    carol = await newSessionKey();
     home = mkdtempSync(join(tmpdir(), 'tb-e2e-'));
     const env = { ...process.env, GNOROOT: process.env.GNOROOT ?? `${process.env.HOME}/.gno/src`, PATH: `${process.env.PATH}:${process.env.HOME}/.gno/bin` };
     node = spawn(
@@ -130,8 +183,10 @@ describe.skipIf(!RUN)('chain layer on gnodev', () => {
         'local', '-C', join(ROOT, 'gno'), '-home', home, '-no-web', '-no-watch',
         '-empty-blocks', '-empty-blocks-interval', '1',
         '-node-rpc-listener', `127.0.0.1:${PORT}`,
+        '-paths', 'gno.land/r/sys/namereg/v0',
         '-add-account', `${alice.address}=10000000000ugnot`,
         '-add-account', `${bob.address}=10000000000ugnot`,
+        '-add-account', `${carol.address}=10000000000ugnot`,
       ],
       { env, stdio: ['ignore', 'pipe', 'pipe'] },
     );
@@ -345,8 +400,9 @@ describe.skipIf(!RUN)('chain layer on gnodev', () => {
 
     // The Tavern: a post, read back by the feed; a second one inside the cooldown is a friendly wait.
     const posts: string[] = [];
-    const feed = tavernFeed(rpc, cfg, { signer: () => key, onPosts: (b) => posts.push(...b.posts.map((p) => `${p.author}:${p.msg}`)) })!;
+    const feed = tavernFeed(rpc, cfg, { signer: () => signer, onPosts: (b) => posts.push(...b.posts.map((p) => `${p.author}:${p.msg}`)) })!;
     expect(await feed.post('Ten floors down, who is next?')).toEqual({ ok: true });
+    gas.tavernPost = (await rpc.getTx(sent.at(-1)!.hash))!.gasUsed;
     expect(posts).toContain(`${alice.address}:Ten floors down, who is next?`);
     expect(await feed.post('Again!')).toMatchObject({ ok: false, reason: 'slow-down' });
     expect(await feed.poll()).toEqual([]);
@@ -389,4 +445,68 @@ describe.skipIf(!RUN)('chain layer on gnodev', () => {
     expect(await rpc.session(bob.address, keys[0]!.address)).toBeNull();
     expect(await rpc.session(bob.address, fresh.address)).not.toBeNull();
   }, 120_000);
+
+  it('Adena paths: every request carries gas and a fee that meets the live price, and lands', async () => {
+    const { adena, sent } = adenaLike(carol);
+    const store = new SessionStore(memStorage(), cfg.chainId);
+    const wait = { pollMs: 250, timeoutMs: 30_000 };
+    const used: Record<string, number> = {};
+    /** Request i landed cleanly, within the gas it asked. */
+    const landed = async (label: string, i: number) => {
+      const s = sent[i]!;
+      expect(s.hash, `${label} was refused`).toBeDefined();
+      const out = await rpc.waitTx(s.hash!, wait);
+      expect(out.error, label).toBeUndefined();
+      expect(s.request.gasWanted, label).toBeGreaterThanOrEqual(out.gasUsed!);
+      used[label] = out.gasUsed!;
+      await nextBlock();
+    };
+    expect(await rpc.account(carol.address)).toMatchObject({ hasPubKey: false });
+
+    // Sign-in, as her first tx: no public key on chain to simulate with, so the create budget.
+    await createSessionWithAdena(adena, rpc, cfg, carol.address, store, wait);
+    expect(sent[0]!.request).toMatchObject({ gasWanted: SESSION_CREATE_GAS });
+    expect(sent).toHaveLength(1);
+    await landed('createSession', 0);
+    const first = store.get(carol.address)!.address;
+    expect(await rpc.session(carol.address, first)).not.toBeNull();
+
+    // Renewal: the revoke and the create in one request, simulated now that her key is on chain.
+    await createSessionWithAdena(adena, rpc, cfg, carol.address, store, wait);
+    expect(sent[1]!.request.messages.map((m) => m.type)).toEqual(['/auth.m_revoke_session', '/auth.m_create_session']);
+    expect(sent).toHaveLength(2);
+    await landed('renewWithRevoke', 1);
+    expect(await rpc.session(carol.address, first)).toBeNull();
+    expect(await rpc.session(carol.address, store.get(carol.address)!.address)).not.toBeNull();
+
+    // Approve each save: Commit and Reveal through Adena clear Cellar Door.
+    const { q } = queueFor(new AdenaHubSigner(adena, rpc, cfg, carol.address));
+    const cellar = room('cellar');
+    q.add({ roomID: cellar.id, log: cellar.proof, relic: 0, owner: carol.address });
+    await q.run();
+    expect(q.items()[0]!.state, q.items()[0]!.reason).toBe('verified');
+    expect(sent.slice(2).map((s) => s.request.messages[0]!.value.func)).toEqual(['Commit', 'Reveal']);
+    await landed('walletCommit', 2);
+    await landed('walletReveal', 3);
+    expect(sent).toHaveLength(4);
+
+    // Claim a name in namereg.
+    const n = sent.length;
+    await claimName({ adena, rpc, caller: carol.address, price: () => registerPrice(rpc), waitTx: (h) => rpc.waitTx(h, wait) }, 'nym-carolfee001');
+    expect(sent).toHaveLength(n + 1);
+    await landed('register', n);
+
+    // Sign-out revokes the play key.
+    const m = sent.length;
+    expect(await signOut(adena, rpc, store, carol.address, null, wait)).toBe('revoked');
+    expect(sent).toHaveLength(m + 1);
+    await landed('signOutRevoke', m);
+
+    const price = await rpc.gasPrice();
+    expect(price.amount).toBeGreaterThan(0n); // gnodev prices gas, so a request without a fee is refused here
+    for (const s of sent) {
+      expect(BigInt(s.request.gasFee!) * price.gas, JSON.stringify(s.request.messages.map((x) => x.type))).toBeGreaterThanOrEqual(BigInt(s.request.gasWanted!) * price.amount);
+    }
+    gas.adena = { used, asked: sent.map((s) => s.request.gasWanted) };
+  }, 180_000);
 });

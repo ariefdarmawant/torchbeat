@@ -84,7 +84,7 @@ export class Account {
     const acct = new Account(d, rem.master);
     let signer: HubSigner | null = null;
     if (rem.mode === 'session') signer = await sessionSigner(d.rpc, d.cfg, rem.master, acct.sessions).catch(() => null);
-    else if (rem.mode === 'wallet' && acct.adena()) signer = new AdenaHubSigner(acct.adena(), d.cfg, rem.master);
+    else if (rem.mode === 'wallet' && acct.adena()) signer = new AdenaHubSigner(acct.adena(), d.rpc, d.cfg, rem.master);
     acct.attach(signer);
     return acct;
   }
@@ -117,7 +117,7 @@ export class Account {
         chain: hubChain(this.d.rpc, this.d.cfg),
         signer: this.guarded,
         // When the play key runs out or expires, each save asks Adena instead.
-        fallback: () => (this.adena() ? new AdenaHubSigner(this.adena(), this.d.cfg, this.master) : null),
+        fallback: () => (this.adena() ? new AdenaHubSigner(this.adena(), this.d.rpc, this.d.cfg, this.master) : null),
         storage: this.d.storage,
         storageKey: queueKey(this.d.cfg, this.master),
         events: this.d.events,
@@ -270,6 +270,7 @@ export class Account {
     return claimName(
       {
         adena: this.adena(),
+        rpc: this.d.rpc,
         caller: this.master,
         price: () => registerPrice(this.d.rpc),
         waitTx: (hash) => this.d.rpc.waitTx(hash, { timeoutMs: 60_000, pollMs: 1000 }),
@@ -280,7 +281,7 @@ export class Account {
 
   /** No play key: each Commit and Reveal opens an Adena approval. */
   useWallet(): void {
-    this.attach(new AdenaHubSigner(this.adena(), this.d.cfg, this.master));
+    this.attach(new AdenaHubSigner(this.adena(), this.d.rpc, this.d.cfg, this.master));
     void this.drain();
   }
 

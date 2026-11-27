@@ -23,11 +23,14 @@
 
 import './polyfills';
 import { MsgCall, MsgCreateSession, decodeTxMessages, secp256k1PubKeyToAny } from '@gnolang/gno-js-client';
-import { ResponseDeliverTx, Tx, Wallet, type Any, type Provider, type TxFee } from '@gnolang/tm2-js-client';
+import { Tx, Wallet, type Any, type Provider, type TxFee } from '@gnolang/tm2-js-client';
 import { WalletError, adenaContract, type AdenaApi, type AdenaMessage } from './adena';
 import { requireHub, type ChainConfig } from './config';
+import { adenaFee, simulate } from './fee';
 import type { HubCall, HubSigner, Signed } from './queue';
-import { NetError, SequenceError, SessionError, TxError, base64ToBytes, bytesToBase64, chainError, type AccountInfo, type Rpc } from './rpc';
+import { NetError, SequenceError, SessionError, TxError, bytesToBase64, type AccountInfo, type Rpc } from './rpc';
+
+export { simulate };
 
 export const SESSION_SPEND_LIMIT = '50000000ugnot';
 export const SESSION_TTL_S = 7 * 24 * 60 * 60;
@@ -107,18 +110,6 @@ async function signWith(w: Wallet, tx: Tx, acct: AccountInfo, sessionAddr?: stri
 }
 
 // ----- simulation -----
-
-/** Runs tx through .app/simulate (signatures are not checked there). */
-export async function simulate(rpc: Rpc, tx: Tx): Promise<{ gasUsed: number; error?: TxError | SessionError }> {
-  const r = await rpc.abciBytes('.app/simulate', Tx.encode(tx).finish());
-  if (r.error) return { gasUsed: 0, error: r.error };
-  if (!r.value) throw new NetError('simulate: empty response');
-  const res = ResponseDeliverTx.decode(base64ToBytes(r.value));
-  const base = res.response_base;
-  const gasUsed = Number(res.gas_used);
-  if (base?.error?.type_url) return { gasUsed, error: chainError({ '@type': base.error.type_url }, base.log ?? '') };
-  return { gasUsed };
-}
 
 /**
  * Simulates `call` as `caller` without a key (simulation skips signature
@@ -443,6 +434,26 @@ async function awaitSession(rpc: Rpc, master: string, address: string, timeoutMs
   }
 }
 
+/**
+ * Gas for a session message Adena signs when the tx cannot be simulated (the
+ * account's first tx: no public key on chain yet); a tx gets the sum over its
+ * messages. Measured on gnodev 2026-11-27: a create 1.37M (first tx 1.36M), a
+ * revoke alone 0.94M, revoke + create 1.67M, three revokes + create 2.31M, 15
+ * revokes + create 6.07M; so at least twice each.
+ */
+export const SESSION_CREATE_GAS = 3_000_000;
+export const SESSION_REVOKE_GAS = 2_000_000;
+
+const sessionTxGas = (messages: AdenaMessage[]) =>
+  messages.reduce((g, m) => g + (m.type === '/auth.m_revoke_session' ? SESSION_REVOKE_GAS : SESSION_CREATE_GAS), 0);
+
+/** Prices `messages` and sends them through one Adena approval; `beforeAsk` runs once the fee is set, just before Adena is asked. */
+async function sendSessionTx(adena: AdenaApi | null, rpc: Rpc, messages: AdenaMessage[], memo: string, beforeAsk?: () => void): Promise<string> {
+  const fee = await adenaFee(rpc, messages, { budget: sessionTxGas(messages), memo });
+  beforeAsk?.();
+  return adenaContract(adena, messages, fee, memo);
+}
+
 /** Shown when the hub admin asks for a play key. */
 export const ADMIN_SESSION_MESSAGE =
   'This account is the Torchbeat hub admin. A play key kept in this browser could hide rooms or hand on the admin role, ' +
@@ -514,9 +525,14 @@ export async function createSessionWithAdena(
   const create = createSessionMessage(master, key.publicKey, terms);
   const pending: StoredSession = { master, address: key.address, privateKey: hexOf(key.privateKey), expiresAt: terms.expiresAt, status: 'pending' };
   let sent = pending;
+  /** Whether the last attempt reached Adena: before that, nothing can land. */
+  let asked = false;
   const send = async (rec: StoredSession, messages: AdenaMessage[]) => {
-    store.put((sent = rec));
-    const hash = await adenaContract(adena, messages, 'torchbeat session');
+    asked = false;
+    const hash = await sendSessionTx(adena, rpc, messages, 'torchbeat session', () => {
+      store.put((sent = rec));
+      asked = true;
+    });
     const out = await rpc.waitTx(hash, { timeoutMs: opts.timeoutMs ?? 60_000, pollMs: opts.pollMs ?? 1000 });
     if (out.error) throw out.error;
   };
@@ -530,8 +546,8 @@ export async function createSessionWithAdena(
       await send({ ...pending, unrevoked }, [create]);
     }
   } catch (e) {
-    if (!(e instanceof NetError)) {
-      // Refused: the new key is useless; the one it would have replaced still works.
+    if (!(e instanceof NetError) || !asked) {
+      // Refused, or never sent (no fee could be set): the new key is useless; the one it would have replaced still works.
       if (prev) store.put(prev);
       else store.remove(master);
     }
@@ -627,7 +643,7 @@ export async function signOut(
   try {
     if (!adena) return 'forgotten';
     const messages = await Promise.all(keys.map(async (r) => revokeSessionMessage(master, await publicKeyOf(r))));
-    const hash = await adenaContract(adena, messages, 'torchbeat sign-out');
+    const hash = await sendSessionTx(adena, rpc, messages, 'torchbeat sign-out');
     const out = await rpc.waitTx(hash, { timeoutMs: opts.timeoutMs ?? 60_000, pollMs: opts.pollMs ?? 1000 });
     return out.error ? 'forgotten' : 'revoked';
   } catch {

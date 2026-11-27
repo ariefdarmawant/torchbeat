@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { AdenaApi } from './adena';
 import { chainConfig } from './config';
-import { ClaimPending, NAMEREG, claimErrorText, claimName, registerPrice, validNym, type ClaimDeps } from './names';
-import { NetError, TxError } from './rpc';
+import { ClaimPending, NAMEREG, REGISTER_GAS, claimErrorText, claimName, registerPrice, validNym, type ClaimDeps } from './names';
+import { GasPriceError, NetError, TxError } from './rpc';
+import { feeNode, meetsPrice } from '../test/feenode';
 
 const ME = 'g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5';
 const HASH = '5CE48267E457E4EE520AC0E357B278C8D66339667EA014D0943907C9A759F9F5';
@@ -81,7 +82,7 @@ function adena(...replies: unknown[]) {
 const ok = { code: 0, status: 'success', type: 'TRANSACTION_SUCCESS', message: '', data: { hash: HASH } };
 
 function deps(api: AdenaApi, o: Partial<ClaimDeps> = {}): ClaimDeps {
-  return { adena: api, caller: ME, price: async () => 0n, waitTx: async () => ({ height: 7 }), ...o };
+  return { adena: api, rpc: feeNode().rpc, caller: ME, price: async () => 0n, waitTx: async () => ({ height: 7 }), ...o };
 }
 
 describe('claimName', () => {
@@ -92,8 +93,34 @@ describe('claimName', () => {
       {
         messages: [{ type: '/vm.m_call', value: { caller: ME, send: '', max_deposit: '', pkg_path: 'gno.land/r/sys/namereg/v0', func: 'Register', args: ['nym-arief123'] } }],
         memo: 'torchbeat',
+        gasWanted: 1_300_000, // the simulation's 1M gas x1.3
+        gasFee: 1300,
       },
     ]);
+  });
+
+  it('asks a fee that meets the live price: simulated when it can be, else the Register budget', async () => {
+    const price = async () => ({ gas: 1000n, amount: 5n });
+    const sim = adena(ok);
+    const { rpc, simulated } = feeNode({ gasUsed: 28_658_245, price });
+    await claimName(deps(sim.api, { rpc }), 'nym-arief123');
+    expect(simulated).toHaveLength(1);
+    expect(sim.calls[0]).toMatchObject({ gasWanted: 37_255_719, gasFee: 186_279 });
+    expect(meetsPrice(sim.calls[0] as object, 1000n, 5n)).toBe(true);
+
+    // A first tx: no public key on chain to simulate with.
+    const fresh = adena(ok);
+    await claimName(deps(fresh.api, { rpc: feeNode({ pubKey: false, price }).rpc }), 'nym-arief123');
+    expect(fresh.calls[0]).toMatchObject({ gasWanted: REGISTER_GAS, gasFee: (REGISTER_GAS * 5) / 1000 });
+    // Measured on gnodev: 28.7M for a first Register, 29.9M after; the budget is at least twice that.
+    expect(REGISTER_GAS).toBeGreaterThanOrEqual(2 * 29_907_856);
+  });
+
+  it('asks Adena nothing when the gas price cannot be read', async () => {
+    const { api, calls } = adena(ok);
+    const rpc = feeNode({ price: () => Promise.reject(new GasPriceError('unreadable')) }).rpc;
+    await expect(claimName(deps(api, { rpc }), 'nym-arief123')).rejects.toBeInstanceOf(GasPriceError);
+    expect(calls).toEqual([]);
   });
 
   it('attaches exactly the price the realm asks', async () => {

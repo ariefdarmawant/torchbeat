@@ -5,8 +5,9 @@
 // No DOM and no signing libraries here.
 
 import type { HubQuery } from '../chain/hub';
-import type { AdenaMessage } from '../chain/adena';
-import { goQuote, isAddress } from './export';
+import { adenaContract, type AdenaApi, type AdenaMessage } from '../chain/adena';
+import { adenaFee, type FeeRpc } from '../chain/fee';
+import { GAS, goQuote, isAddress } from './export';
 
 export interface Cell {
   x: number;
@@ -287,4 +288,15 @@ export function publishGate(pkg: PkgUpdate | null, deployed: DeployedCheck | nul
 /** The MsgCall that publishes the room at (x, y), for Adena's DoContract. */
 export function publishMessage(caller: string, pkgPath: string, x: number, y: number): AdenaMessage {
   return { type: '/vm.m_call', value: { caller, send: '', max_deposit: '', pkg_path: pkgPath, func: 'Publish', args: [String(x), String(y)] } };
+}
+
+/**
+ * Publishes the room at (x, y) through one Adena approval and returns the tx
+ * hash. Its gas is simulated, or for an account's first tx the same Publish
+ * budget the gnokey command carries (GAS.publish), at the chain's live price.
+ */
+export async function publishWithAdena(adena: AdenaApi | null, rpc: FeeRpc, caller: string, pkgPath: string, x: number, y: number): Promise<string> {
+  const messages = [publishMessage(caller, pkgPath, x, y)];
+  const fee = await adenaFee(rpc, messages, { budget: GAS.publish.wanted, memo: 'torchbeat forge' });
+  return adenaContract(adena, messages, fee, 'torchbeat forge');
 }

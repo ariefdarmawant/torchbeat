@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Account } from './account';
 import { chainConfig } from './config';
+import { REGISTER_GAS } from './names';
 import { Rpc } from './rpc';
 import { KeyHubSigner, newSessionKey, sessionPaths } from './session';
 import { SessionError } from './rpc';
@@ -105,9 +106,14 @@ describe('Account.claimName', () => {
       fetch: (async (_u: string, init: { body: string }) => {
         const { method, params } = JSON.parse(init.body) as { method: string; params: { path?: string; data?: string } };
         asked.push(method === 'abci_query' ? `${params.path} ${atob(params.data!)}` : method);
+        const answer: Record<string, string> = {
+          'vm/qeval': '(1000 int64)',
+          [`auth/accounts/${MASTER}`]: JSON.stringify({ BaseAccount: { address: MASTER, account_number: '3', sequence: '1', public_key: null } }),
+          'auth/gasprice': '{"gas":"1000","price":"1ugnot"}',
+        };
         const result =
           method === 'abci_query'
-            ? { response: { ResponseBase: { Error: null, Data: btoa('(1000 int64)'), Log: '' } } }
+            ? { response: { ResponseBase: { Error: null, Data: btoa(answer[params.path!]!), Log: '' } } }
             : { height: '9', tx_result: { ResponseBase: { Error: null, Log: '' } } };
         return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result }));
       }) as unknown as typeof fetch,
@@ -124,6 +130,13 @@ describe('Account.claimName', () => {
     expect((sent[0] as { messages: unknown[] }).messages).toEqual([
       { type: '/vm.m_call', value: { caller: MASTER, send: '1000ugnot', max_deposit: '', pkg_path: 'gno.land/r/sys/namereg/v0', func: 'Register', args: ['nym-arief123'] } },
     ]);
-    expect(asked).toEqual(['vm/qeval gno.land/r/sys/namereg/v0.registerPrice', 'tx']);
+    // No public key on chain yet: the Register budget, priced at the chain's live price.
+    expect(sent[0]).toMatchObject({ gasWanted: REGISTER_GAS, gasFee: REGISTER_GAS / 1000 });
+    expect(asked).toEqual([
+      'vm/qeval gno.land/r/sys/namereg/v0.registerPrice',
+      `auth/accounts/${MASTER} `,
+      'auth/gasprice ',
+      'tx',
+    ]);
   });
 });

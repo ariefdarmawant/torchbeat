@@ -19,6 +19,14 @@ export class SequenceError extends NetError {
 }
 
 /**
+ * The chain's gas price could not be read, so no fee could be set: nothing
+ * was signed or sent. Retry once the node answers.
+ */
+export class GasPriceError extends NetError {
+  override name = 'GasPriceError';
+}
+
+/**
  * The chain refused or failed a tx or query. `code` is the realm's panic value
  * when the VM panicked (vm = true: "expired", "run:dead", ...), else the error
  * type, e.g. "std.InsufficientFundsError".
@@ -291,13 +299,28 @@ export class Rpc {
     return m ? BigInt(m[1]!) : 0n;
   }
 
-  /** The chain's current minimum gas price: `amount` ugnot per `gas` units. */
+  /**
+   * The chain's current block gas price: `amount` ugnot per `gas` units. Every
+   * fee is set from it, so an answer it cannot read throws GasPriceError rather
+   * than fall back to a guess.
+   */
   async gasPrice(): Promise<{ gas: bigint; amount: bigint }> {
-    const raw = await this.text('auth/gasprice');
-    const j = raw ? JSON.parse(raw) : null;
-    const m = /^(\d+)ugnot$/.exec(j?.price ?? '');
-    if (!j || !m || !Number(j.gas)) return { gas: 1000n, amount: 1n };
-    return { gas: BigInt(j.gas), amount: BigInt(m[1]!) };
+    let raw: string;
+    try {
+      raw = await this.text('auth/gasprice');
+    } catch (e) {
+      throw new GasPriceError(`could not read the chain's gas price, so nothing was sent (${(e as Error).message})`);
+    }
+    let j: { gas?: unknown; price?: unknown } | null = null;
+    try {
+      j = raw ? JSON.parse(raw) : null;
+    } catch {
+      // reported below
+    }
+    const m = /^(\d+)ugnot$/.exec(String(j?.price ?? ''));
+    const gas = /^\d+$/.test(String(j?.gas ?? '')) ? BigInt(String(j!.gas)) : 0n;
+    if (!m || gas <= 0n) throw new GasPriceError(`the chain's gas price is unreadable (${JSON.stringify(raw.slice(0, 80))}), so nothing was sent`);
+    return { gas, amount: BigInt(m[1]!) };
   }
 
   /**

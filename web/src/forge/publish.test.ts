@@ -13,9 +13,14 @@ import {
   inRing,
   pkgStatusText,
   publishMessage,
+  publishWithAdena,
   type PkgMeta,
   type PlaceInput,
 } from './publish';
+import { GAS } from './export';
+import type { AdenaApi } from '../chain/adena';
+import { GasPriceError } from '../chain/rpc';
+import { feeNode, meetsPrice } from '../test/feenode';
 
 const HUB = 'gno.land/r/tbdev/torchbeat/v1';
 const ME = 'g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5';
@@ -279,6 +284,41 @@ describe('status and publish', () => {
       type: '/vm.m_call',
       value: { caller: ME, send: '', max_deposit: '', pkg_path: `gno.land/r/${ME}/slime_cellar`, func: 'Publish', args: ['-2', '0'] },
     });
+  });
+});
+
+describe('publishWithAdena', () => {
+  const pkg = `gno.land/r/${ME}/slime_cellar`;
+  function adena() {
+    const calls: Parameters<AdenaApi['DoContract']>[0][] = [];
+    const api = {
+      DoContract: async (p: Parameters<AdenaApi['DoContract']>[0]) => (
+        calls.push(p), { code: 0, status: 'success', type: 'TRANSACTION_SUCCESS', message: '', data: { hash: 'ab'.repeat(32) } }
+      ),
+    } as unknown as AdenaApi;
+    return { api, calls };
+  }
+
+  it('sends the Publish call with its simulated gas and a fee at the live price', async () => {
+    const { api, calls } = adena();
+    const { rpc, simulated } = feeNode({ gasUsed: 75_700_000 });
+    expect(await publishWithAdena(api, rpc, ME, pkg, -2, 0)).toMatch(/=$/);
+    expect(simulated).toHaveLength(1);
+    expect(calls).toEqual([{ messages: [publishMessage(ME, pkg, -2, 0)], memo: 'torchbeat forge', gasWanted: 98_410_000, gasFee: 98_410 }]);
+    expect(meetsPrice(calls[0]!)).toBe(true);
+  });
+
+  it('gives a first tx the same Publish budget the gnokey command uses, priced live', async () => {
+    const { api, calls } = adena();
+    await publishWithAdena(api, feeNode({ pubKey: false, price: async () => ({ gas: 1000n, amount: 2n }) }).rpc, ME, pkg, 3, 1);
+    expect(calls[0]).toMatchObject({ gasWanted: GAS.publish.wanted, gasFee: (GAS.publish.wanted * 2) / 1000 });
+  });
+
+  it('asks Adena nothing when the gas price cannot be read', async () => {
+    const { api, calls } = adena();
+    const rpc = feeNode({ price: () => Promise.reject(new GasPriceError('unreadable')) }).rpc;
+    await expect(publishWithAdena(api, rpc, ME, pkg, 3, 1)).rejects.toBeInstanceOf(GasPriceError);
+    expect(calls).toEqual([]);
   });
 });
 
