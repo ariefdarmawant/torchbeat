@@ -165,14 +165,30 @@ describe('dash chords', () => {
   });
 
   it('releasing one of two held dash keys keeps the dash', () => {
-    j.down('dash', t(1), 0); // Shift
-    j.down('dash', t(1) + 20, 0); // Space
-    j.up('dash'); // Shift released, Space still held
+    j.down('dash', t(1), 0, 'ShiftLeft');
+    j.down('dash', t(1) + 20, 0, 'Space');
+    j.up('dash', 'ShiftLeft'); // Space still held
     j.down(E, t(3), 2);
     expect(j.take(3, S)).toEqual({ action: 6, verdict: 'hit' });
-    j.up('dash');
+    j.up('dash', 'Space');
     j.down(E, t(4), 3);
     expect(j.take(4, S)).toEqual({ action: 2, verdict: 'hit' });
+  });
+
+  it('a repeated dash down followed by one up leaves nothing held', () => {
+    j.down('dash', t(1), 0, 'ShiftLeft');
+    j.down('dash', t(1) + 200, 0, 'ShiftLeft'); // auto-repeat that slipped through
+    j.up('dash', 'ShiftLeft');
+    j.up('dash', 'ShiftLeft'); // a repeated up is harmless
+    j.down(E, t(3), 2);
+    expect(j.take(3, S)).toEqual({ action: 2, verdict: 'hit' });
+  });
+
+  it('releaseKeys after a lost keyup makes the next direction a plain step', () => {
+    j.down('dash', t(1), 0, 'ShiftLeft');
+    j.releaseKeys(); // window blur: the keyup never arrives
+    j.down(E, t(3), 2);
+    expect(j.take(3, S)).toEqual({ action: 2, verdict: 'hit' });
   });
 
   it('a late direction equal to the facing dash changes nothing', () => {
