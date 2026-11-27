@@ -19,9 +19,11 @@ const cellar = ROOMS[0]!;
 /** World time: perf ms. The clock reads it directly (muted, before the lock) or through a heard-time source. */
 class World {
   t = 1000;
+  /** Heard time stands still while the audio context is suspended (a pause). */
+  frozen: number | null = null;
   readonly perf: TimeSource = { now: () => this.t };
   /** Heard time: another domain, 5000 ms ahead of perf. */
-  readonly heard: TimeSource = { now: () => this.t + 5000 };
+  readonly heard: TimeSource = { now: () => this.frozen ?? this.t + 5000 };
 }
 
 /** A game as main.ts runs it: frames poll the clock and judge each due beat while the run is live. */
@@ -66,11 +68,15 @@ class Game {
     return this.w.t + (this.clock.beatTime(n) - this.clock.now());
   }
 
-  /** A key handler: the event happened at perf `stamp`; the handler runs now (no frame in between). */
-  press(key: PressKey, stamp: number, handlerAt = stamp): Stepped | null {
+  /**
+   * A key handler: the event happened at perf `stamp`; the handler runs at
+   * `handlerAt` (no frame in between). A late press may replay a beat while the
+   * run plays or is dying (main's 'play' and 'dying' modes).
+   */
+  press(key: PressKey, stamp: number, handlerAt = stamp, release = true): Stepped | null {
     this.w.t = handlerAt;
-    const r = this.loop.press(key, stamp, this.live);
-    this.loop.release(key);
+    const r = this.loop.press(key, stamp, this.run.state !== 'won', 'src');
+    if (release) this.loop.release(key, 'src');
     if (r) this.steps.push(r);
     return r;
   }
@@ -265,6 +271,81 @@ describe('the beat loop', () => {
   });
 });
 
+describe('pauses and late presses', () => {
+  /** Locked to heard time; a hit on beat COUNT_IN, then an empty beat; the clock holds 30 ms after it, heard time frozen. */
+  function pausedAfter20(): Game {
+    const g = new Game(new Run(sim, cellar, 0));
+    muted(g);
+    g.frames(g.at(1) + 1);
+    g.clock.lockTo(g.w.heard, g.clock.beatTime(2) + 5000, 2);
+    g.onBeat(2, COUNT_IN);
+    g.frames(g.at(COUNT_IN + 1) + 30);
+    expect(g.run.log.text).toBe('20');
+    g.clock.hold();
+    g.loop.pause();
+    g.w.frozen = g.w.heard.now();
+    g.w.t += 4000; // in the sign-in modal
+    return g;
+  }
+
+  it('a press while the clock is paused, before the resume and the count-in, judges nothing', () => {
+    const g = pausedAfter20();
+    expect(g.press(3, g.w.t)).toBeNull(); // the hold lifted; audio.resume() has not resolved
+    expect(g.press('dash', g.w.t + 5, g.w.t + 5, false)).toBeNull(); // Shift held through the resume
+    expect(g.run.log.text).toBe('20');
+    g.w.frozen = null;
+    g.clock.lockTo(g.w.heard, g.clock.beatTime(g.clock.lastBeat + 1), g.clock.lastBeat + 1); // heard time runs on from here
+    g.clock.resume();
+    g.loop.countIn();
+    const last = g.clock.lastBeat;
+    g.onBeat(3, last + 3);
+    g.frames(g.at(last + 4) + 1);
+    expect(g.steps.some((s) => s.judged.verdict === 'miss')).toBe(false);
+    expect(g.run.log.text).toBe('2070'); // Shift was still held: a dash south
+    g.run.free();
+  });
+
+  it('a press after the clock resumes but before the count-in starts judges nothing either', () => {
+    const g = pausedAfter20();
+    g.w.frozen = null;
+    g.clock.resume();
+    expect(g.press(3, g.w.t)).toBeNull();
+    g.frames(g.w.t + 2 * P);
+    expect(g.run.log.text).toBe('20');
+    expect(g.steps.some((s) => s.judged.verdict === 'miss')).toBe(false);
+    g.run.free();
+  });
+
+  it('a late press replays the death beat while dying, within its window', () => {
+    const g = new Game(new Run(sim, ROOMS.find((r) => r.slug === 'leap')!, 0));
+    muted(g);
+    g.onBeat(2, COUNT_IN);
+    g.onBeat(2, COUNT_IN + 1);
+    g.frames(g.at(COUNT_IN + 1) + 1);
+    expect([g.run.state, g.run.endReason]).toEqual(['dead', 'fall']);
+    const r = g.press('dash', g.at(COUNT_IN + 1) + 60);
+    expect(r?.beat).toBe(COUNT_IN + 1);
+    expect(r?.res?.late).toBe(true);
+    expect(g.run.state).toBe('playing'); // the dash leapt the pit
+    expect(g.run.log.text).toBe('26');
+    g.run.free();
+  });
+
+  it('refuses a replay of the death beat once the next beat has stepped', () => {
+    const g = new Game(new Run(sim, ROOMS.find((r) => r.slug === 'leap')!, 0));
+    muted(g);
+    g.onBeat(2, COUNT_IN);
+    g.onBeat(2, COUNT_IN + 1);
+    g.frames(g.at(COUNT_IN + 2) + 1); // beat COUNT_IN + 2 stepped while dying
+    // The key went down 60 ms after the death beat, but its handler ran after the next beat.
+    expect(g.press('dash', g.at(COUNT_IN + 1) + 60, g.w.t)).toBeNull();
+    // A press in the next beat's window is not a replay of the death beat either.
+    expect(g.press(1, g.at(COUNT_IN + 2) + 30, g.w.t + 30)).toBeNull();
+    expect([g.run.state, g.run.log.text]).toEqual(['dead', '22']);
+    g.run.free();
+  });
+});
+
 describe('the music lock', () => {
   it('judging waits for the lock, then counts in from the music beat', () => {
     const g = new Game(new Run(sim, cellar, 0));
@@ -331,6 +412,66 @@ describe('the music lock', () => {
   });
 });
 
+describe('the timing offset moves the window and the step together', () => {
+  // The player hears beat n `-off` ms after its grid time and presses `delta` from what they hear.
+  const n = COUNT_IN + 1;
+  for (const off of [-300, -250, 0, 200, 300]) {
+    for (const delta of [-100, 0, 100]) {
+      it(`offset ${off}: a press ${delta} ms from the heard beat is a hit${delta > 0 ? ', replayed' : ''}`, () => {
+        const g = new Game(new Run(sim, cellar, 0), off);
+        muted(g);
+        const heard = g.at(n) - off;
+        g.frames(heard + delta - 1);
+        const r = g.press(2, heard + delta);
+        if (delta > 0) expect(r?.res?.late).toBe(true); // the beat stepped on the heard beat, then the press replayed it
+        else expect(r).toBeNull();
+        g.frames(g.at(n + 2) - off + 1);
+        expect(g.verdictOf(n)).toBe('hit');
+        expect(g.run.log.text).toBe('200');
+        g.run.free();
+      });
+    }
+    it(`offset ${off}: a press just outside the window, early or late, is a miss`, () => {
+      const early = new Game(new Run(sim, cellar, 0), off);
+      muted(early);
+      early.frames(early.at(n) - off - 126);
+      early.press(2, early.at(n) - off - 125);
+      early.frames(early.at(n + 1) - off + 1);
+      expect([early.verdictOf(n), early.run.state]).toEqual(['miss', 'armed']);
+      const late = new Game(new Run(sim, cellar, 0), off);
+      muted(late);
+      late.frames(late.at(n) - off + 124);
+      expect(late.press(2, late.at(n) - off + 125)).toBeNull();
+      late.frames(late.at(n + 1) - off + 1);
+      expect([late.verdictOf(n), late.verdictOf(n + 1), late.run.state]).toEqual(['none', 'miss', 'armed']);
+      early.run.free();
+      late.run.free();
+    });
+  }
+
+  it('reports the next beat as it steps: with offset -200, 200 ms after its grid time', () => {
+    const g = new Game(new Run(sim, cellar, 0), -200);
+    muted(g);
+    g.frames(g.w.t + 500);
+    const i = g.loop.info();
+    expect(i.nextAt).toBeCloseTo(g.at(i.next) + 200, 6);
+    g.run.free();
+  });
+
+  it('a new offset applies to the steps at once', () => {
+    const g = new Game(new Run(sim, cellar, 0), 0);
+    muted(g);
+    g.frames(g.at(4) + 1);
+    expect(g.clock.lastBeat).toBe(4);
+    g.loop.offsetMs = -300;
+    g.frames(g.at(5) + 1);
+    expect(g.clock.lastBeat).toBe(4); // beat 5 now steps 300 ms after its grid time
+    g.frames(g.at(5) + 300);
+    expect(g.clock.lastBeat).toBe(5);
+    g.run.free();
+  });
+});
+
 describe('the timing offset', () => {
   let store: Map<string, string>;
   beforeEach(() => {
@@ -347,7 +488,7 @@ describe('the timing offset', () => {
     expect(g.loop.offsetMs).toBe(-200);
     muted(g);
     g.onBeat(2, COUNT_IN, 200);
-    g.frames(g.at(COUNT_IN + 1) + 1);
+    g.frames(g.at(COUNT_IN + 1) + 201); // beats step 200 ms after their grid time
     expect(g.verdictOf(COUNT_IN)).toBe('hit');
     expect(g.run.log.text).toBe('20');
     g.run.free();
@@ -358,7 +499,7 @@ describe('the timing offset', () => {
     const g = new Game(new Run(sim, cellar, 0));
     muted(g);
     g.onBeat(2, COUNT_IN + 1); // judged 200 ms early: between beats
-    g.frames(g.at(COUNT_IN + 1) + 1);
+    g.frames(g.at(COUNT_IN + 1) + 201); // the beat steps 200 ms after its grid time
     expect(g.verdictOf(COUNT_IN + 1)).toBe('miss');
     expect(g.run.state).toBe('armed');
     g.run.free();

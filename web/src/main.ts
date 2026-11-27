@@ -18,7 +18,7 @@ import { BeatLoop, type BeatInfo, type Stepped } from './game/beatloop';
 import { ROOMS } from './game/rooms';
 import { Run, type BeatResult, type EndReason, type RunOpts } from './game/run';
 import { FrameLoop } from './game/loop';
-import { BeatHold, holdReason, isTextEntry, type HoldReason } from './game/hold';
+import { BeatHold, buttonTakesKey, holdReason, isTextEntry, startsFromTitle, type HoldReason } from './game/hold';
 import { EV, T, loadSim, type SimApi, type Snapshot } from './game/simbridge';
 import { Atlas } from './render/atlas';
 import { Renderer } from './render/renderer';
@@ -215,7 +215,9 @@ export class App {
     if (isTextEntry(e.target instanceof HTMLElement ? e.target : null)) return;
     // A header or panel control reached with Tab takes its own Enter and Space.
     const t = e.target instanceof HTMLElement ? e.target : null;
-    if (t?.closest('#app') && t.matches('button, input, textarea, select, a[href]') && ['Enter', 'NumpadEnter', 'Space'].includes(e.code)) return;
+    if (t?.closest('#app') && t.matches('button, input, textarea, select, a[href]') && buttonTakesKey(e.code)) return;
+    // On the title card, Tab moves to its buttons and Enter or Space press a focused one; any other key starts.
+    if (this.mode === 'title' && !startsFromTitle(e.code, !!t?.closest('#title button'))) return;
     const key = KEYS[e.code];
     if (key !== undefined || e.code === 'Enter') e.preventDefault();
     if (e.repeat) return;
@@ -264,6 +266,8 @@ export class App {
   // ----- flow -----
 
   private start(): void {
+    // A title card button that had the focus must not keep taking Enter and Space once the card is gone.
+    if (document.activeElement instanceof HTMLElement && document.activeElement.closest('#title')) document.activeElement.blur();
     $('#title').hidden = true;
     this.setState('play');
     this.mode = 'play';
@@ -461,6 +465,7 @@ export class App {
   private pause(hold: HoldReason | null = null): void {
     this.pauseSeq++;
     this.paused = true;
+    this.beats.pause(); // nothing is judged until the count-in after the resume
     this.countText = null; // the count-in shows again after the resume
     this.audio?.suspend();
     if (hold) {

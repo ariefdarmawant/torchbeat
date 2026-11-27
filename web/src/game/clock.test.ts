@@ -135,6 +135,46 @@ describe('Clock', () => {
     expect(clock.lastBeat).toBe(Math.floor(9000 / 319.15)); // the beat just past, not a burst
   });
 
+  it('a negative lead steps each beat that much later, a positive one that much earlier, on the same grid', () => {
+    const time = new FakeTime(0);
+    const clock = new Clock(320, time);
+    clock.start();
+    clock.leadMs = -200;
+    expect(one(clock)).toBeNull(); // beat 0 is due at 200 now
+    time.t = 199;
+    expect(one(clock)).toBeNull();
+    time.t = 200;
+    expect(one(clock)).toBe(0);
+    time.t = 519;
+    expect(one(clock)).toBeNull();
+    time.t = 520;
+    expect(one(clock)).toBe(1);
+    expect(clock.beatTime(1)).toBe(320); // the grid itself does not move
+    clock.leadMs = 300;
+    time.t = 640 - 300;
+    expect(one(clock)).toBe(2);
+    time.t = 960 - 301;
+    expect(one(clock)).toBeNull();
+    time.t = 960 - 300;
+    expect(one(clock)).toBe(3);
+  });
+
+  it('a resume drops beats by the same lead', () => {
+    const time = new FakeTime(0);
+    const clock = new Clock(320, time);
+    clock.start();
+    clock.leadMs = -200;
+    clock.poll();
+    clock.hold();
+    time.t = 3300; // beat 9 due at 2880 + 200 = 3080, beat 10 at 3400
+    clock.resume();
+    expect(clock.lastBeat).toBe(9);
+    time.t = 3399;
+    expect(clock.poll()).toEqual([]);
+    time.t = 3400;
+    expect(clock.poll()).toEqual([10]);
+  });
+
   it('reports the time since the last emitted beat, from the grid time', () => {
     const time = new FakeTime(0);
     const clock = new Clock(160, time);

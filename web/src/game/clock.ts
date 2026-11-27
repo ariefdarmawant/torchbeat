@@ -5,7 +5,9 @@
 // leaves up to MAX_CATCH_UP beats due returns them all, to be judged and stepped
 // in order like any beat; more than that is a stall, which pauses
 // the clock and drops the backlog like a hidden tab does. A paused clock emits
-// nothing and drops what fell due while paused.
+// nothing and drops what fell due while paused. leadMs (the manual timing
+// offset) moves when beats step without moving the grid: beat n steps once
+// now + leadMs reaches its grid time, as the judge's window does.
 
 export interface TimeSource {
   /** Current time in ms. */
@@ -24,6 +26,8 @@ export class Clock {
   private started = false;
   private hidden = false;
   private held = false; // paused until resume(), set when hidden
+  /** Beats step when now + leadMs reaches their grid time (the judge adds the same offset to presses). */
+  leadMs = 0;
 
   constructor(
     readonly period: number,
@@ -61,9 +65,9 @@ export class Clock {
     return this.anchorT + (n - this.anchorBeat) * this.period;
   }
 
-  /** Milliseconds since the last emitted beat's grid time. */
+  /** Milliseconds since the last emitted beat stepped (its grid time, moved by leadMs). */
   sinceBeat(): number {
-    return this.src.now() - this.beatTime(this.last);
+    return this.src.now() + this.leadMs - this.beatTime(this.last);
   }
 
   /** Beats that fell due since the last poll, oldest first, or 'stall' (now paused) when too many did. */
@@ -111,6 +115,6 @@ export class Clock {
   }
 
   private dueIndex(): number {
-    return this.anchorBeat + Math.floor((this.src.now() - this.anchorT) / this.period);
+    return this.anchorBeat + Math.floor((this.src.now() + this.leadMs - this.anchorT) / this.period);
   }
 }

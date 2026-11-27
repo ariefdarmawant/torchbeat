@@ -195,6 +195,17 @@ describe('dash chords', () => {
     expect(j.take(3, S)).toEqual({ action: 2, verdict: 'hit' });
   });
 
+  it('a dash key noted while nothing is judged (a pause) is still held for the next press, and judges nothing', () => {
+    j.noteHeld('dash', 'ShiftLeft');
+    j.noteHeld(E, 'ArrowRight');
+    expect(j.take(3, S)).toEqual({ action: 0, verdict: 'none' }); // the direction was not a press
+    j.down(E, t(4), 3);
+    expect(j.take(4, S)).toEqual({ action: 6, verdict: 'hit' });
+    j.up('dash', 'ShiftLeft');
+    j.down(E, t(5), 4);
+    expect(j.take(5, S)).toEqual({ action: 2, verdict: 'hit' });
+  });
+
   it('a late direction equal to the facing dash changes nothing', () => {
     j.down('dash', t(3) - 10, 2);
     j.take(3, S);

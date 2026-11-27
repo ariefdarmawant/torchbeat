@@ -6,6 +6,9 @@
 // - Every due beat is judged, catch-up beats of a long frame included; held
 //   keys never repeat.
 // - A press late in the window of the beat the run last took replays it.
+// - The manual offset moves the judge's window and the clock's steps together
+//   (Clock.leadMs), so a press late by ear is never dropped by a step that came first.
+// - Nothing is judged from a pause() until the count-in after the resume.
 // - Judging starts after a count-in: COUNT_IN beats after a resume or a muted
 //   start, and, when the music will lock the grid, only once it has (the grid
 //   never shifts under a waiting player), or after LOCK_WAIT_MS if it never does.
@@ -26,7 +29,7 @@ export interface BeatInfo {
   period: number;
   /** The next beat to fall due. */
   next: number;
-  /** When it falls due, in performance.now() time (whatever the clock's domain). */
+  /** When it steps, in performance.now() time (whatever the clock's domain): its grid time moved by the offset. */
   nextAt: number;
   /** The verdict of the last beat the run took. */
   lastVerdict: Verdict;
@@ -61,6 +64,8 @@ export class BeatLoop {
   private from = 0;
   private lockPending = false;
   private lockDeadline = 0;
+  /** Paused: presses are not judged until countIn() after the resume. */
+  private held = false;
 
   constructor(
     private readonly clock: Clock,
@@ -69,7 +74,7 @@ export class BeatLoop {
     offsetMs: number = loadOffset(),
   ) {
     this.judge = new BeatJudge(clock);
-    this.judge.offsetMs = clampOffset(offsetMs);
+    this.applyOffset(offsetMs);
   }
 
   get offsetMs(): number {
@@ -78,18 +83,19 @@ export class BeatLoop {
 
   /** Applies and saves the manual offset (clamped to the control's range). */
   set offsetMs(ms: number) {
-    this.judge.offsetMs = clampOffset(ms);
+    this.applyOffset(ms);
     saveOffset(this.judge.offsetMs);
   }
 
   /**
-   * Beat n fell due. Judges it and, while `live` (the run is in play) and past
-   * the count-in, steps the run with it. Null when the run did not take it.
+   * Beat n fell due. Judges it and, while `live` (the run is in play), past
+   * the count-in and not paused, steps the run with it. Null when the run did
+   * not take it.
    */
   beat(n: number, live: boolean): Stepped | null {
     if (this.lockPending && this.perf() >= this.lockDeadline) this.lockFailed();
     const judged = this.judge.take(n, this.facing);
-    if (n < this.from || !live) return null;
+    if (n < this.from || !live || this.held) return null;
     const res = this.run().beat(judged);
     this.fed = n;
     this.streakBefore = this.streak;
@@ -105,6 +111,11 @@ export class BeatLoop {
    * took, changed it and `lateOk` (the run may still take it), else null.
    */
   press(key: PressKey, stamp: number, lateOk: boolean, source?: string): Stepped | null {
+    // Paused, or resumed but not counted in yet: the heard clock may stand still, so judge nothing.
+    if (this.held || this.clock.paused) {
+      this.judge.noteHeld(key, source);
+      return null;
+    }
     const t = eventTime(this.clock.now(), this.perf(), stamp);
     const replay = this.judge.down(key, t, this.clock.lastBeat, source);
     if (!replay || !lateOk || replay.beat !== this.fed) return null;
@@ -143,8 +154,14 @@ export class BeatLoop {
     this.last = null;
   }
 
+  /** The game paused (a hidden tab, a hold, a stall): judge nothing until countIn(). */
+  pause(): void {
+    this.held = true;
+  }
+
   /** Counts in after a start or a resume: judging starts COUNT_IN beats on (or once the pending lock lands). */
   countIn(): void {
+    this.held = false;
     if (this.lockPending) {
       this.lockDeadline = this.perf() + LOCK_WAIT_MS; // the wait starts over: the audio was suspended too
       return this.judgeFrom(Infinity);
@@ -178,12 +195,17 @@ export class BeatLoop {
     return {
       period: this.clock.period,
       next,
-      nextAt: this.perf() + (this.clock.beatTime(next) - this.clock.now()),
+      nextAt: this.perf() + (this.clock.beatTime(next) - this.judge.offsetMs - this.clock.now()),
       lastVerdict: this.verdict,
       streak: this.streak,
       countIn: this.lockPending ? COUNT_IN : Math.max(0, this.from - next),
       locking: this.lockPending,
     };
+  }
+
+  private applyOffset(ms: number): void {
+    this.judge.offsetMs = clampOffset(ms);
+    this.clock.leadMs = this.judge.offsetMs;
   }
 
   private judgeFrom(n: number): void {

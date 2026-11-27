@@ -159,13 +159,9 @@ export class Renderer {
     g.t0 = now;
   }
 
-  /** Holding into a wall bumps once: later bumps of the same hold draw no nudge. */
-  private quietBump = false;
-
   /** A beat (or a late re-play) happened: tween from its prev to its snap starting now. */
-  beat(r: BeatResult, now: number, quietBump = false): void {
+  beat(r: BeatResult, now: number): void {
     this.fixedP = null;
-    this.quietBump = quietBump;
     this.prev = r.prev;
     this.cur = r.snap;
     this.result = r;
@@ -487,7 +483,7 @@ export class Renderer {
     } else if (result && this.fixedP === null) {
       // Bumped or attacked in place: a nudge toward the action's direction.
       const a = result.taken.action;
-      const nudge = ev & (EV.Hit | EV.Kill) || (ev & EV.Bump && !this.quietBump);
+      const nudge = ev & (EV.Hit | EV.Kill) || ev & EV.Bump;
       if (a > 0 && nudge) {
         const [dx, dy] = FACING[(a - 1) & 3]!;
         const amp = ev & (EV.Hit | EV.Kill) ? 5 : 2.5;
@@ -837,7 +833,7 @@ export class Renderer {
       }
       this.fx.puff(['dust0', 'dust1', 'dust2'], cur.hx * TILE, cur.hy * TILE + 1, now + 60, 260, { flipX: !this.heroFlip, vy: -3 });
     }
-    if (ev & EV.Bump && !(ev & (EV.Hit | EV.Kill)) && a > 0 && !this.quietBump) {
+    if (ev & EV.Bump && !(ev & (EV.Hit | EV.Kill)) && a > 0) {
       const [dx, dy] = FACING[(a - 1) & 3]!;
       this.fx.burst(cur.hx * TILE + 8 + dx * 7, cur.hy * TILE + 9 + dy * 7, now, 3, ['#7a6957', '#4a3f36'], { speed: 18, up: 8, dur: 220, above: false });
     }

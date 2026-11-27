@@ -176,6 +176,11 @@ export class BeatJudge {
     return { beat: nearest, judged };
   }
 
+  /** A key went down while nothing is judged (a pause): a dash key is still held for the next press; nothing else counts. */
+  noteHeld(key: PressKey, source = 'dash'): void {
+    if (key === 'dash') this.dashHeld.add(source);
+  }
+
   up(key: PressKey, source = 'dash'): void {
     if (key === 'dash') this.dashHeld.delete(source);
   }

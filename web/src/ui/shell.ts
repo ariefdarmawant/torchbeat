@@ -219,7 +219,12 @@ export class Shell {
       },
       (n) => app.spriteEl(n),
     );
-    this.world.root.querySelector('.world-head [data-act="descent"]')?.before(this.timingControl());
+    // Beside the map's Daily descent button; if the head changes shape, at the end of the head rather than nowhere.
+    const head = this.world.root.querySelector('.world-head');
+    const anchor = head?.querySelector('[data-act="descent"]');
+    if (anchor) anchor.before(this.timingControl());
+    else if (head) head.append(this.timingControl());
+    else console.warn('torchbeat: the map has no header for the timing control');
     this.tray = new Tray($('#tray'), {
       retry: (id) => this.account?.retry(id),
       roomName: (id) => this.nameOf(id),
