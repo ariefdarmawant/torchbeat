@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { AHEAD_VOICES, arrowNext, arrowNow, nextCues, trapCues, TRAP_VOICES, type TrapCue, type TrapVoice } from './traps';
 import { AudioEngine, sfxFiles, SFX, type Manifest } from './audio';
 import { ROOMS } from '../game/rooms';
-import { EV, SimGame, T, type Mon, type Snapshot } from '../game/simbridge';
+import { EV, KIND, SimGame, T, type Mon, type Snapshot } from '../game/simbridge';
 import { loadNodeSim } from '../test/nodesim';
 
 const room = (slug: string) => ROOMS.find((r) => r.slug === slug)!;
@@ -187,6 +187,21 @@ describe('nextCues and arrowNext: the next tick, known a tick ahead', () => {
     expect(arrowNext(gallery.get(4)![1])).toBe(true);
     expect(arrowNow(gallery.get(5)![1])).toBe(true);
     expect(arrowNext(gallery.get(5)![1])).toBe(false);
+  });
+
+  it('arrowNext leaves an archer the hero can reach next tick to the tick itself', () => {
+    const tiles = row(12, []);
+    const archer = { k: KIND.Archer, x: 8, y: 0, hp: 1, alive: true, facing: 3, phase: 0, wind: 1, aim: true, cd: 0 } as Mon;
+    const at = (hx: number) => mk({ beat: 4, hx, hy: 0, tiles, mons: [archer] });
+    expect(arrowNext(at(0))).toBe(true); // 8 away
+    expect(arrowNext(at(5))).toBe(true); // 3 away: out of a dash's reach
+    expect(arrowNext(at(6))).toBe(false); // 2 away: a dash reaches it
+    expect(arrowNext(at(7))).toBe(false);
+    expect(arrowNext({ ...at(0), mons: [{ ...archer, wind: 2 }] })).toBe(false);
+    expect(arrowNext({ ...at(0), mons: [{ ...archer, aim: false }] })).toBe(false);
+    expect(arrowNext({ ...at(0), mons: [{ ...archer, alive: false }] })).toBe(false);
+    // Manhattan, not along the row.
+    expect(arrowNext({ ...at(7), hy: 3 })).toBe(true);
   });
 
   it('gains by the hero of the snapshot it is given', () => {

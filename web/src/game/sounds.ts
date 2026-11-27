@@ -57,6 +57,8 @@ export interface StepOpts {
 export class BeatSounds {
   /** The clock beat whose beat-bound cues are scheduled ahead (NaN: none). */
   private aheadFor = NaN;
+  /** The clock beat whose arrow is already scheduled (NaN: none). Apart from aheadFor: a close archer's arrow is never scheduled ahead. */
+  private arrowFor = NaN;
 
   constructor(private readonly au: SoundSink) {}
 
@@ -89,23 +91,26 @@ export class BeatSounds {
       now = now.filter((c) => !had.has(c.voice));
     }
     if (now.length > 0) au.trapAt(now, 0);
-    if (fresh && arrowNow(res.snap)) au.play('arrow');
+    if (undone === null && this.arrowFor !== o.beat && arrowNow(res.snap)) au.play('arrow');
 
     // The next tick's, on its heard time. A re-play replaces what the undone step scheduled.
     if (undone) au.cancelAhead();
     this.aheadFor = NaN;
+    this.arrowFor = NaN;
     if (o.ends) return;
     // Only a tick the sink really scheduled is marked: a muted or resuming
     // engine must not make the next tick skip its own beat-bound voices.
     const next = nextCues(res.snap, w);
     const trapsOk = next.length === 0 || au.trapAt(next, o.nextAt);
-    const arrowOk = !arrowNext(res.snap) || au.sfxAt('arrow', o.nextAt);
-    if (trapsOk && arrowOk) this.aheadFor = o.beat + 1;
+    const arrowAhead = arrowNext(res.snap);
+    if (arrowAhead && au.sfxAt('arrow', o.nextAt)) this.arrowFor = o.beat + 1;
+    if (trapsOk) this.aheadFor = o.beat + 1;
   }
 
   /** Restart, room change, pause: drops the cues scheduled ahead. */
   cancel(): void {
     this.au.cancelAhead();
     this.aheadFor = NaN;
+    this.arrowFor = NaN;
   }
 }

@@ -10,6 +10,9 @@
 import { EV, KIND, T, type Mon, type Snapshot } from '../game/simbridge';
 import { actsNext, spikeState } from '../render/scene';
 
+/** The most tiles the hero covers in one step (a dash). */
+const DASH_REACH = 2;
+
 export type TrapVoice = 'shaker' | 'hat' | 'rim' | 'snare' | 'click' | 'tomroll' | 'tom' | 'blip';
 
 /** Every voice, in the order trapCues lists them. */
@@ -133,9 +136,16 @@ export function nextCues(snap: Snapshot, w: number): TrapCue[] {
   return near.cues();
 }
 
-/** An archer looses an arrow on the step after snap: aiming with one beat of windup left. */
+/**
+ * An archer looses an arrow on the step after snap: aiming with one beat of
+ * windup left. Only archers the hero cannot reach on that step are named (a
+ * dash covers 2 tiles): he may kill a closer one on its release tick, and then
+ * no arrow flies, so arrowNow sounds that one on the tick itself.
+ */
 export function arrowNext(snap: Snapshot): boolean {
-  return snap.mons.some((m: Mon) => m.alive && m.k === KIND.Archer && m.aim && m.wind === 1);
+  return snap.mons.some(
+    (m: Mon) => m.alive && m.k === KIND.Archer && m.aim && m.wind === 1 && Math.abs(m.x - snap.hx) + Math.abs(m.y - snap.hy) > DASH_REACH,
+  );
 }
 
 /**

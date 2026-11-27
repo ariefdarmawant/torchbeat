@@ -68,14 +68,16 @@ launch rooms also play offline until it answers.
 
 ### Traps play the beat
 
-Every trap you can see is a drum in the music, on its grid. Spikes shake a
-shaker as they rattle and tick a hat as they rise; a gargoyle clicks a rim
-as it glows and cracks a snare as it fires; an archer's aim line gives a high
-click before the arrow; a brute rolls a low tom as it winds up and strikes
-with one; a slime plays a soft blip. The nearest trap of each kind is the
-loudest, and the torches flare and the hero bobs a pixel on every quarter
-note. Fewer beats is a better score, so slipping through a gap without stopping
-pays off: listen for it before you step. N mutes all of it (reduced-motion settings turn the flare and bob off).
+Traps are drums in the music. Spikes near you shake a shaker before they
+rise and click a hat as they rise. Gargoyles, slimes and arrows land on the
+music's grid: a gargoyle clicks a rim as it glows and cracks a snare as it
+fires, a slime plays a soft blip, an arrow sounds as it leaves. The
+archer's aim click and the brute's toms (a low roll as it winds up, a
+strike) sound as they happen. The nearest trap of each kind is the loudest,
+and the torches flare and the hero bobs a pixel on every quarter note. Fewer
+beats is a better score, so slipping through a gap without stopping pays
+off: listen for it before you step. N mutes all of it (reduced-motion
+settings turn the flare and bob off).
 
 To play against a local chain, `npm run smoke:world` (in `web/`) shows the whole
 path: it starts a throwaway gnodev node, publishes the rooms, builds the client

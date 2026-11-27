@@ -3,10 +3,10 @@ import { aheadTime, BeatSounds, type SoundSink } from './sounds';
 import { Run, type BeatResult } from './run';
 import { ROOMS } from './rooms';
 import { Clock } from './clock';
-import { EV } from './simbridge';
+import { EV, KIND, T, type Mon, type Snapshot } from './simbridge';
 import type { Taken } from './input';
 import type { Sfx } from '../audio/audio';
-import { AHEAD_VOICES, trapCues, type TrapCue, type TrapVoice } from '../audio/traps';
+import { AHEAD_VOICES, nextCues, trapCues, type TrapCue, type TrapVoice } from '../audio/traps';
 import { loadNodeSim } from '../test/nodesim';
 
 const room = (slug: string) => ROOMS.find((r) => r.slug === slug)!;
@@ -175,6 +175,63 @@ describe('BeatSounds', () => {
       });
     }
     expect(arrows).toBeGreaterThan(0); // the gallery's archers release
+  });
+
+  describe('an aiming archer on its release tick', () => {
+    const W = 12;
+    const base = (beat: number, hx: number, o: Partial<Snapshot> = {}): Snapshot => ({
+      beat, hx, hy: 0, hp: 3, maxHp: 3, inv: 0, dashCd: 0, dashMax: 3, won: false, dead: false, ev: 0,
+      damage: 0, kills: 0, chest: false, mons: [], projs: [], tiles: new Uint8Array(W).fill(T.Floor), ...o,
+    });
+    const archer = (o: Partial<Mon> = {}): Mon => ({ k: KIND.Archer, x: 8, y: 0, hp: 1, alive: true, facing: 3, phase: 0, wind: 1, aim: true, cd: 0, ...o });
+    const taken = press(0);
+    /** Steps the tick before the release (hero at hx), then the release tick as the sim gave it. */
+    function release(hx: number, outcome: 'fire' | 'kill') {
+      const sink = new Sink();
+      const bs = new BeatSounds(sink);
+      const opts = (b: number) => ({ undone: null, bumpQuiet: false, w: W, beat: b, nextAt: (b + 1) * P, ends: false });
+      const before = base(3, 5, { mons: [archer({ wind: 2 })] });
+      const aiming = base(4, hx, { mons: [archer()] });
+      sink.now = 4 * P + 5;
+      bs.step({ prev: before, snap: aiming, taken, late: false }, opts(4));
+      const aheadArrows = sink.sched.filter((x) => x.key === 'arrow').length;
+      sink.plays = [];
+      sink.sched = [];
+      sink.now = 5 * P + 5;
+      const done =
+        outcome === 'fire'
+          ? base(5, hx, { ev: EV.Fire, mons: [archer({ wind: 0, aim: false })], projs: [{ x: 8, y: 0, dx: -1, dy: 0, fire: false }] })
+          : base(5, 7, { ev: EV.Kill | EV.Move, mons: [archer({ alive: false, wind: 0, aim: false })] });
+      bs.step({ prev: aiming, snap: done, taken, late: false }, opts(5));
+      const arrows = sink.plays.filter((k) => k === 'arrow').length + sink.sched.filter((x) => x.key === 'arrow').length;
+      return { aheadArrows, arrows };
+    }
+
+    it('a far archer: the arrow is scheduled a tick ahead and not sounded twice', () => {
+      expect(release(2, 'fire')).toEqual({ aheadArrows: 1, arrows: 0 });
+    });
+    it('a close archer that fires: exactly one arrow, on its own tick', () => {
+      for (const hx of [6, 7]) expect(release(hx, 'fire'), `hero at ${hx}`).toEqual({ aheadArrows: 0, arrows: 1 });
+    });
+    it('a close archer the hero kills: no arrow at all', () => {
+      for (const hx of [6, 7]) expect(release(hx, 'kill'), `hero at ${hx}`).toEqual({ aheadArrows: 0, arrows: 0 });
+    });
+    it('a close archer still sounds its arrow when other cues were scheduled ahead', () => {
+      // A gargoyle acting next tick makes the tick before schedule a snare ahead (aheadFor is set).
+      const sink = new Sink();
+      const bs = new BeatSounds(sink);
+      const gargoyle = (phase: number): Mon => ({ ...archer(), k: KIND.Gargoyle, x: 0, phase, wind: 0, aim: false });
+      const phase = [0, 1, 2, 3].find((ph) => nextCues(base(4, 7, { mons: [gargoyle(ph)] }), W).length > 0)!;
+      const aiming = base(4, 7, { mons: [archer(), gargoyle(phase)] });
+      sink.now = 4 * P + 5;
+      bs.step({ prev: base(3, 7), snap: aiming, taken, late: false }, { undone: null, bumpQuiet: false, w: W, beat: 4, nextAt: 5 * P, ends: false });
+      expect(sink.sched.some((x) => x.ahead)).toBe(true);
+      sink.plays = [];
+      sink.now = 5 * P + 5;
+      const done = base(5, 7, { ev: EV.Fire, mons: [archer({ wind: 0, aim: false }), gargoyle(phase)], projs: [{ x: 8, y: 0, dx: -1, dy: 0, fire: false }] });
+      bs.step({ prev: aiming, snap: done, taken, late: false }, { undone: null, bumpQuiet: false, w: W, beat: 5, nextAt: 6 * P, ends: false });
+      expect(sink.plays.filter((k) => k === 'arrow')).toHaveLength(1);
+    });
   });
 
   it('a quiet bump stays quiet', async () => {
