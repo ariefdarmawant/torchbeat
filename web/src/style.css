@@ -1563,6 +1563,83 @@ body[data-world] #tray {
   image-rendering: pixelated;
 }
 
+/* Today's descent: the ten floors as a list of plans, floor 1 at the top. */
+.world-floors {
+  margin: 0;
+  padding: 8px 20px 16px;
+  list-style: none;
+  overflow: auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 560px;
+  width: 100%;
+  justify-self: center;
+}
+
+.world-floors[hidden] {
+  display: none;
+}
+
+.world-floors .floor {
+  display: grid;
+  grid-template-columns: 128px 1fr;
+  align-items: center;
+  gap: 14px;
+  padding: 6px 12px;
+  border: 2px solid var(--rule);
+  background: #1b1714;
+  cursor: pointer;
+}
+
+.world-floors .floor canvas {
+  justify-self: center;
+  image-rendering: pixelated;
+}
+
+.world-floors .floor-text {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  align-items: baseline;
+}
+
+.world-floors .floor b {
+  color: var(--ink);
+  font-weight: normal;
+  min-width: 5.5em;
+}
+
+.world-floors .state {
+  color: var(--dim);
+}
+
+.world-floors .chest {
+  color: var(--gold);
+}
+
+.world-floors .cleared .state {
+  color: var(--gold);
+}
+
+.world-floors .current,
+.world-floors .next {
+  border-color: var(--stone);
+}
+
+.world-floors .current .state {
+  color: var(--flame);
+}
+
+.world-floors .locked canvas {
+  opacity: 0.35;
+}
+
+.world-floors .floor.sel {
+  border-color: var(--gold);
+}
+
 .world-panel {
   overflow: auto;
   padding: 6px 24px 16px 20px;

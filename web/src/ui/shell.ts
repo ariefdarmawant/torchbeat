@@ -31,6 +31,7 @@ import { HubReader, OFFLINE_WORLD, WorldFeed, roomFromData, roomPageUrl, shortAd
 import { ROOMS, type Room } from '../game/rooms';
 import { GhostPath } from '../game/ghost';
 import { descentFloor, replay, type DescentFloor, type SimApi } from '../game/simbridge';
+import { floorState, type DescentMapModel } from './descentmap';
 import { DescentStore, descentRules, floorRoom, todayUTC, type DescentRules } from '../game/descent';
 import { DescentSession, type DescentCard } from '../game/descentsession';
 import {
@@ -689,7 +690,20 @@ export class Shell {
       unlocked: unlockedRooms(this.loaded.rooms, this.counted()),
       grids: this.grids,
       stars: this.stars(),
+      descent: this.descentMap(),
     };
+  }
+
+  /** Today's floors for the map's first view, marked by this device's best attempt and the live one. */
+  private descentMap(): DescentMapModel {
+    const v = this.descentView();
+    const bestCleared = v.bestToday ?? 0;
+    const floors = Array.from({ length: this.rules.floors }, (_, i) => {
+      const n = i + 1;
+      const f = this.floorOf(v.day, n);
+      return { n, grid: f.grid, pattern: f.patternName, objective: f.objective, chest: f.hasChest, best: this.descents.floorBest(v.day, n)?.beats ?? null, state: floorState(n, bestCleared, v.live?.floor ?? null) };
+    });
+    return { day: v.day, floors, live: v.live, bestToday: bestCleared };
   }
 
   private refreshWorldView(): void {
@@ -730,7 +744,8 @@ export class Shell {
     this.closeSignin();
     this.leaveForMenu();
     this.app.setMenu(true);
-    this.world.open(this.model(), this.app.room.id);
+    // From a launch room the map opens on the rooms; anywhere else on today's descent.
+    this.world.open(this.model(), this.app.room.id, { view: isDescentRoom(this.app.room.id) ? 'descent' : 'rooms' });
     // Counts and boards may be stale: refresh in the background.
     if (this.loaded.source === 'chain') {
       this.hub.invalidate();

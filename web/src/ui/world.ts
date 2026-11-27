@@ -1,4 +1,6 @@
-// The world map: every room on its cell around the gold hub, drawn in the
+// The map. Its first view is today's Daily Descent: the ten floors in order,
+// each as a small plan marked cleared, current, next or locked. Its second,
+// Rooms, is the world: every room on its cell around the gold hub, drawn in the
 // game's pixel style on a canvas (each room as a tiny plan of its own grid),
 // with a side panel for the room under the cursor: name, author, par, clears,
 // its top three runs, the relic and hero pickers, Play and Race the best.
@@ -7,6 +9,9 @@
 
 import type { Atlas } from '../render/atlas';
 import { RELICS, SKINS, cellKey, popcount, type SkinId, type WorldRoom } from '../game/progress';
+import type { DescentMapModel, DescentMapFloor } from './descentmap';
+
+export type MapView = 'descent' | 'rooms';
 
 export interface WorldModel {
   rooms: readonly WorldRoom[];
@@ -17,6 +22,8 @@ export interface WorldModel {
   /** Grids known so far, for the room plans. */
   grids: ReadonlyMap<string, string>;
   stars: number;
+  /** Today's descent floors for the first view (null: the build has no descent). */
+  descent?: DescentMapModel | null;
 }
 
 export interface RoomDetails {
@@ -38,7 +45,7 @@ export interface WorldHooks {
   blip(freq: number): void;
   /** Opens the Forge (the room editor). */
   forge(): void;
-  /** Starts the Daily Descent. */
+  /** Starts a new Daily Descent attempt. */
   descent(): void;
 }
 
@@ -100,6 +107,24 @@ const GLYPH: Record<string, string> = {
 const LOCK = ['..###..', '.#...#.', '.#...#.', '#######', '###.###', '###.###', '#######', '.......'];
 const STAR = ['..#..', '.###.', '#####', '.###.', '.#.#.'];
 
+/** A grid's rows as a plan, t px per tile, in the map's glyph colours. */
+function plan(rows: readonly string[], t: number): HTMLCanvasElement {
+  const c = document.createElement('canvas');
+  c.width = rows[0]!.length * t;
+  c.height = rows.length * t;
+  const g = c.getContext('2d')!;
+  rows.forEach((row, y) =>
+    [...row].forEach((ch, x) => {
+      g.fillStyle = GLYPH[ch] ?? C.floor;
+      g.fillRect(x * t, y * t, t, t);
+    }),
+  );
+  return c;
+}
+
+const FLOOR_STATE: Record<DescentMapFloor['state'], string> = { cleared: 'Cleared', current: 'You are here', next: 'Next', locked: 'Locked' };
+const OBJECTIVE_TEXT = { EXIT: 'Find the exit.', SLAY: 'Slay every foe to open the exit.' } as const;
+
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = ''): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
@@ -117,7 +142,11 @@ export class WorldScreen {
   private readonly title: HTMLElement;
   private readonly foot: HTMLElement;
   private readonly forgeBtn: HTMLButtonElement;
-  private readonly descentBtn: HTMLButtonElement;
+  /** Switches between the two views (Tab). */
+  private readonly viewBtn: HTMLButtonElement;
+  private readonly floorsBox: HTMLElement;
+  private view: MapView = 'rooms';
+  private floorSel = 1;
   private model: WorldModel | null = null;
   private picking: PickMode | null = null;
   /** A newly published room: its cell pulses, and its panel links its realm page. */
@@ -139,7 +168,7 @@ export class WorldScreen {
     this.root = el('section', 'world');
     this.root.id = 'world';
     this.root.hidden = true;
-    this.root.setAttribute('aria-label', 'World map');
+    this.root.setAttribute('aria-label', 'Map');
     const head = el('header', 'world-head');
     this.title = el('h2', '', 'World');
     this.sub = el('p', 'world-sub');
@@ -148,25 +177,26 @@ export class WorldScreen {
     this.forgeBtn.dataset.act = 'forge';
     this.forgeBtn.append(el('kbd', '', 'F'), 'Build a room');
     this.forgeBtn.addEventListener('click', () => this.hooks.forge());
-    this.descentBtn = el('button', 'chip gold');
-    this.descentBtn.type = 'button';
-    this.descentBtn.dataset.act = 'descent';
-    this.descentBtn.textContent = 'Daily descent';
-    this.descentBtn.addEventListener('click', () => this.hooks.descent());
+    this.viewBtn = el('button', 'chip gold');
+    this.viewBtn.type = 'button';
+    this.viewBtn.dataset.act = 'view';
+    this.viewBtn.addEventListener('click', () => this.setView(this.view === 'descent' ? 'rooms' : 'descent'));
     const back = el('button', 'chip');
     back.type = 'button';
     back.append(el('kbd', '', 'Esc'), 'Back');
     back.addEventListener('click', () => this.back());
-    head.append(this.title, this.sub, this.descentBtn, this.forgeBtn, back);
+    head.append(this.title, this.sub, this.viewBtn, this.forgeBtn, back);
     this.mapBox = el('div', 'world-map');
     this.canvas = el('canvas');
     this.canvas.setAttribute('aria-hidden', 'true');
     this.mapBox.append(this.canvas);
+    this.floorsBox = el('ol', 'world-floors');
+    this.floorsBox.setAttribute('aria-label', "Today's floors");
     this.ctx = this.canvas.getContext('2d')!;
     this.panel = el('aside', 'world-panel');
     this.panel.setAttribute('aria-live', 'polite');
     const body = el('div', 'world-body');
-    body.append(this.mapBox, this.panel);
+    body.append(this.mapBox, this.floorsBox, this.panel);
     this.foot = el('footer', 'world-foot');
     this.root.append(head, body, this.foot);
     document.body.append(this.root);
@@ -178,9 +208,11 @@ export class WorldScreen {
     addEventListener('resize', () => this.isOpen && this.layout());
   }
 
-  open(model: WorldModel, select?: string, opts: { pulse?: { x: number; y: number; id?: string; href?: string } } = {}): void {
+  open(model: WorldModel, select?: string, opts: { pulse?: { x: number; y: number; id?: string; href?: string }; view?: MapView } = {}): void {
     this.picking = null;
     this.pulse = opts.pulse ?? null;
+    this.view = model.descent && opts.view !== 'rooms' ? 'descent' : 'rooms';
+    if (this.view === 'descent') this.floorSel = model.descent!.live?.floor ?? Math.min(model.descent!.bestToday + 1, model.descent!.floors.length);
     this.show(model, select);
   }
 
@@ -190,6 +222,7 @@ export class WorldScreen {
    */
   pick(model: WorldModel, cells: readonly PickCell[], current: { x: number; y: number } | null, onPick: (c: PickCell) => void, onCancel: () => void): void {
     this.picking = { cells: new Map(cells.map((c) => [pickId(c.x, c.y), c])), onPick, onCancel };
+    this.view = 'rooms';
     this.pulse = null;
     const first = current && this.picking.cells.has(pickId(current.x, current.y)) ? current : cells[0];
     this.show(model, first ? pickId(first.x, first.y) : HUB_ID);
@@ -207,18 +240,26 @@ export class WorldScreen {
     this.thumbs.clear();
     const picking = !!this.picking;
     this.root.dataset.mode = picking ? 'pick' : 'browse';
-    this.title.textContent = picking ? 'Choose a cell' : 'World';
+    const floors = this.view === 'descent';
+    this.root.dataset.view = this.view;
+    this.title.textContent = picking ? 'Choose a cell' : floors ? "Today's descent" : 'Rooms';
     this.forgeBtn.hidden = picking;
-    this.descentBtn.hidden = picking;
+    this.viewBtn.hidden = picking || !model.descent;
+    this.viewBtn.replaceChildren(el('kbd', '', 'Tab'), floors ? 'Rooms' : "Today's descent");
+    this.mapBox.hidden = floors;
+    this.floorsBox.hidden = !floors;
     this.foot.textContent = picking
       ? 'Arrows move between the glowing free cells. Enter builds there. Esc goes back to the Forge.'
-      : 'Arrows choose a room. Enter plays it. G races its best run. F opens the Forge. Esc goes back.';
+      : floors
+        ? 'Arrows choose a floor. Enter plays the descent from floor 1, or goes back to your floor. Tab shows the rooms. Esc goes back.'
+        : 'Arrows choose a room. Enter plays it. G races its best run. Tab shows today\'s descent. F opens the Forge. Esc goes back.';
     if (select !== undefined && (select === HUB_ID || model.rooms.some((r) => r.id === select) || this.picking?.cells.has(select))) this.sel = select;
     else if (!model.rooms.some((r) => r.id === this.sel)) this.sel = this.firstOpen();
     this.root.hidden = false;
     this.isOpen = true;
     document.body.dataset.world = '1';
     this.layout();
+    this.renderFloors();
     this.renderPanel();
     cancelAnimationFrame(this.raf);
     const loop = (t: number) => {
@@ -238,6 +279,7 @@ export class WorldScreen {
       this.thumbs.clear();
       this.layout();
     }
+    this.renderFloors();
     this.renderPanel();
   }
 
@@ -275,17 +317,23 @@ export class WorldScreen {
       ArrowRight: [1, 0],
       KeyD: [1, 0],
     };
+    if (e.code === 'Tab' && !this.picking && this.model?.descent) {
+      e.preventDefault();
+      this.setView(this.view === 'descent' ? 'rooms' : 'descent');
+      return;
+    }
     const d = dirs[e.code];
     if (d) {
       e.preventDefault();
-      this.move(d[0], d[1]);
+      if (this.view === 'descent') this.moveFloor(d[0] + d[1]);
+      else this.move(d[0], d[1]);
       return;
     }
     // Let a focused panel button take Enter itself.
     if (e.code === 'Enter' && !(document.activeElement instanceof HTMLButtonElement && this.panel.contains(document.activeElement))) {
       e.preventDefault();
       this.playSelected();
-    } else if (e.code === 'KeyG' && !this.picking) {
+    } else if (e.code === 'KeyG' && !this.picking && this.view === 'rooms') {
       e.preventDefault();
       this.raceSelected();
     } else if (e.code === 'KeyF' && !this.picking) {
@@ -357,6 +405,7 @@ export class WorldScreen {
   }
 
   private playSelected(): void {
+    if (this.view === 'descent' && !this.picking) return this.descentGo();
     if (this.picking) {
       const c = this.picking.cells.get(this.sel);
       if (!c) return this.hooks.blip(180);
@@ -579,17 +628,7 @@ export class WorldScreen {
     const rows = grid.replace(/^\n/, '').split('\n');
     const w = rows[0]!.length;
     const h = rows.length;
-    const t = Math.max(1, Math.min(2, Math.floor((CELL - 8) / w), Math.floor((CELL - 10) / h)));
-    const c = document.createElement('canvas');
-    c.width = w * t;
-    c.height = h * t;
-    const g = c.getContext('2d')!;
-    rows.forEach((row, y) =>
-      [...row].forEach((ch, x) => {
-        g.fillStyle = GLYPH[ch] ?? C.floor;
-        g.fillRect(x * t, y * t, t, t);
-      }),
-    );
+    const c = plan(rows, Math.max(1, Math.min(2, Math.floor((CELL - 8) / w), Math.floor((CELL - 10) / h))));
     this.thumbs.set(id, c);
     return c;
   }
@@ -599,6 +638,7 @@ export class WorldScreen {
   private renderPanel(): void {
     const m = this.model;
     if (!m) return;
+    if (this.view === 'descent' && m.descent && !this.picking) return this.renderDescentPanel(m.descent);
     const seq = ++this.detailSeq;
     const p = this.panel;
     p.replaceChildren();
@@ -681,6 +721,95 @@ export class WorldScreen {
       }
       race.disabled = !open || d.board.length === 0;
     });
+  }
+
+  // ----- today's descent -----
+
+  private setView(v: MapView): void {
+    if (!this.model || this.picking || (v === 'descent' && !this.model.descent) || v === this.view) return;
+    this.hooks.blip(660);
+    this.view = v;
+    this.show(this.model);
+  }
+
+  private moveFloor(d: number): void {
+    const n = this.model?.descent?.floors.length ?? 0;
+    const next = Math.min(n, Math.max(1, this.floorSel + Math.sign(d)));
+    if (next === this.floorSel) return;
+    this.floorSel = next;
+    this.hooks.blip(520);
+    this.renderFloors();
+    this.renderPanel();
+  }
+
+  /** Enter in the descent view: back to the live attempt's floor, or a new attempt from floor 1. */
+  private descentGo(): void {
+    if (this.model?.descent?.live) return this.hooks.close();
+    this.hooks.descent();
+  }
+
+  /** The floors as a list of plans, floor 1 at the top. */
+  private renderFloors(): void {
+    const d = this.model?.descent;
+    if (this.view !== 'descent' || !d) return;
+    this.floorsBox.replaceChildren(
+      ...d.floors.map((f) => {
+        const li = el('li', `floor ${f.state}${f.n === this.floorSel ? ' sel' : ''}`);
+        li.dataset.floor = String(f.n);
+        const rows = f.grid.replace(/^\n/, '').split('\n');
+        const p = plan(rows, Math.max(1, Math.min(5, Math.floor(120 / rows[0]!.length), Math.floor(60 / rows.length))));
+        p.setAttribute('aria-hidden', 'true');
+        const text = el('div', 'floor-text');
+        text.append(el('b', '', `Floor ${f.n}`), el('span', 'state', f.state === 'cleared' && f.best !== null ? `Cleared in ${f.best} beats` : FLOOR_STATE[f.state]));
+        if (f.chest) text.append(el('span', 'chest', 'Chest'));
+        li.append(p, text);
+        li.addEventListener('click', () => {
+          this.floorSel = f.n;
+          this.renderFloors();
+          this.renderPanel();
+        });
+        li.addEventListener('dblclick', () => this.descentGo());
+        return li;
+      }),
+    );
+    this.floorsBox.querySelector('.sel')?.scrollIntoView?.({ block: 'nearest' });
+  }
+
+  private renderDescentPanel(d: DescentMapModel): void {
+    const p = this.panel;
+    p.replaceChildren();
+    const f = d.floors[this.floorSel - 1];
+    const date = new Date(d.day * 86400000).toISOString().slice(0, 10);
+    this.sub.textContent = `${date}. The same ten floors for everyone, new at 00:00 UTC.`;
+    if (f) {
+      p.append(el('h3', '', `Floor ${f.n}`), el('p', 'meta', `${f.pattern[0]!.toUpperCase()}${f.pattern.slice(1)}. ${OBJECTIVE_TEXT[f.objective]}${f.chest ? ' A chest holds a relic.' : ''}`));
+      const state =
+        f.state === 'cleared'
+          ? `Cleared today${f.best !== null ? `, best ${f.best} beats` : ''}.`
+          : f.state === 'current'
+            ? 'Your attempt is on this floor.'
+            : f.state === 'next'
+              ? 'Your next floor. Reach it in one attempt from floor 1.'
+              : 'Locked until an attempt reaches it.';
+      p.append(el('p', `state${f.state === 'locked' ? ' locked' : f.state === 'cleared' ? ' done' : ''}`, state));
+    }
+    p.append(el('p', 'quiet', d.bestToday > 0 ? `Your best today: ${d.bestToday} of ${d.floors.length} floors.` : 'No floors cleared today yet.'));
+    const actions = el('div', 'actions');
+    const go = el('button', 'primary');
+    go.type = 'button';
+    go.dataset.act = 'descent';
+    go.append(el('kbd', '', 'Enter'), d.live ? `Back to floor ${d.live.floor}` : "Play today's descent");
+    go.addEventListener('click', () => this.descentGo());
+    actions.append(go);
+    if (d.live) {
+      const fresh = el('button');
+      fresh.type = 'button';
+      fresh.dataset.act = 'restart';
+      fresh.textContent = 'New attempt';
+      fresh.addEventListener('click', () => this.hooks.descent());
+      actions.append(fresh);
+    }
+    p.append(actions);
   }
 
   private renderPickPanel(p: HTMLElement): void {

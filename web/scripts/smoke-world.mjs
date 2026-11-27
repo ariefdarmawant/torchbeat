@@ -212,7 +212,7 @@ async function main() {
     page.on('requestfailed', (r) => !(expectNetErrors && r.url().includes(rpc)) && errors.push(`requestfailed: ${r.url()} ${r.failure()?.errorText}`));
     page.on('response', (r) => r.status() >= 400 && errors.push(`HTTP ${r.status()}: ${r.url()}`));
 
-    await page.goto(`${base}?debug`, { waitUntil: 'load' });
+    await page.goto(`${base}?debug&room=cellar`, { waitUntil: 'load' });
     await page.waitForSelector('body[data-state="title"]', { timeout: 10_000 });
     await page.waitForFunction(() => document.body.dataset.world_source, { timeout: 8000 });
 
