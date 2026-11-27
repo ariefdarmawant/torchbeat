@@ -449,6 +449,30 @@ describe('the timing offset moves the window and the step together', () => {
     });
   }
 
+  for (const off of [-300, 0, 300]) {
+    it(`offset ${off}: a player keeping rhythm through an audio stall and the fall back to perf time still hits`, () => {
+      const g = new Game(new Run(sim, cellar, 0), off);
+      muted(g);
+      g.frames(g.at(1) + 1 - off);
+      g.clock.lockTo(g.w.heard, g.clock.beatTime(2) + 5000, 2);
+      const n = COUNT_IN + 1;
+      const heard0 = g.at(n) - off; // the rhythm the player keeps, in perf time
+      const beatAt = (k: number) => heard0 + (k - n) * P;
+      g.frames(beatAt(n) - 1);
+      g.press(2, beatAt(n));
+      g.frames(beatAt(n + 1) + 150);
+      g.clock.handOver(g.w.perf); // the audio stalled mid-beat
+      for (let k = n + 2; k <= n + 5; k++) {
+        g.frames(beatAt(k) - 1);
+        g.press(k % 2 ? 2 : 4, beatAt(k) + 20);
+      }
+      g.frames(beatAt(n + 6));
+      expect([n + 2, n + 3, n + 4, n + 5].map((k) => g.verdictOf(k))).toEqual(['hit', 'hit', 'hit', 'hit']);
+      expect(g.steps.some((s) => s.judged.verdict === 'miss')).toBe(false);
+      g.run.free();
+    });
+  }
+
   it('reports the next beat as it steps: with offset -200, 200 ms after its grid time', () => {
     const g = new Game(new Run(sim, cellar, 0), -200);
     muted(g);

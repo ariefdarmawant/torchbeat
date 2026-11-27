@@ -96,6 +96,19 @@ export class Clock {
     this.anchorBeat = beat;
   }
 
+  /**
+   * Hands the grid over to another time source (the audio stalled: back to
+   * perf time), keeping the step times continuous: the next beat steps when it
+   * would have, at most a period from now, and the steps after it keep their
+   * spacing. With a lead the step falls leadMs before the grid time, so the
+   * remaining time is measured to the step, not to the grid time.
+   */
+  handOver(src: TimeSource): void {
+    const next = this.last + 1;
+    const toStep = Math.min(Math.max(0, this.beatTime(next) - this.leadMs - this.src.now()), this.period);
+    this.lockTo(src, src.now() + toStep + this.leadMs, next);
+  }
+
   /** Hiding pauses; showing again does not resume (the player's next key does). */
   setHidden(hidden: boolean): void {
     this.hidden = hidden;

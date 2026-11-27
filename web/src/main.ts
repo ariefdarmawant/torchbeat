@@ -761,9 +761,8 @@ export class App {
       return;
     }
     if (now - this.audioStallSince < 300) return;
-    const next = this.clock.lastBeat + 1;
-    const remaining = Math.max(0, this.clock.beatTime(next) - this.clock.now());
-    this.clock.lockTo(perfTime, now + Math.min(remaining, this.clock.period), next);
+    // The steps keep their times across the switch, the timing offset included.
+    this.clock.handOver(perfTime);
     au.stopMusic();
     this.locked = false;
     this.audioStallSince = -1;

@@ -234,6 +234,56 @@ describe('Clock', () => {
       expect(clock.poll()).toEqual([3, 4]); // a skipped frame still lands on the grid
     });
 
+    describe('handOver: the audio stalls and the clock falls back to perf time', () => {
+      const P = 319.15;
+      for (const lead of [-300, 0, 300]) {
+        for (const phase of [1, 150, 310]) {
+          it(`lead ${lead}, ${phase} ms after a step: the next step is one period on, and the steps keep their grid`, () => {
+            let t = 1000;
+            const perf: TimeSource = { now: () => t };
+            const heard: TimeSource = { now: () => t + 5000 };
+            const clock = new Clock(P, perf);
+            clock.start();
+            clock.lockTo(heard, clock.beatTime(2) + 5000, 2);
+            clock.leadMs = lead;
+            const steps: number[] = [];
+            const frames = (to: number) => {
+              for (; t < to; ) {
+                t = Math.min(to, t + 1);
+                const d = clock.poll();
+                if (d === 'stall') throw new Error('stall');
+                for (const _ of d) steps.push(t);
+              }
+            };
+            frames(3000);
+            const lastStep = steps.at(-1)!;
+            frames(lastStep + phase);
+            clock.handOver(perf);
+            const before = steps.length;
+            frames(t + 4 * P);
+            const after = steps.slice(before);
+            expect(after.length).toBeGreaterThanOrEqual(3);
+            // Every step after the switch sits on the same grid as the steps before it (1 ms frames).
+            after.forEach((s, k) => expect(Math.abs(s - (lastStep + (k + 1) * P))).toBeLessThanOrEqual(2));
+          });
+        }
+      }
+
+      it('reads the clock as it hands over: the next beat falls at most a period ahead', () => {
+        let t = 0;
+        const perf: TimeSource = { now: () => t };
+        const clock = new Clock(320, perf);
+        clock.start();
+        clock.poll();
+        const frozen: TimeSource = { now: () => 100 }; // a stalled audio clock, far behind
+        clock.lockTo(frozen, 320, 1);
+        t = 5000;
+        clock.handOver(perf);
+        expect(clock.beatTime(1)).toBeLessThanOrEqual(5000 + 320);
+        expect(clock.beatTime(1)).toBeGreaterThanOrEqual(5000);
+      });
+    });
+
     it('can lock while paused and stays paused', () => {
       const perf = new FakeTime(0);
       const clock = new Clock(160, perf);
