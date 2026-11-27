@@ -301,7 +301,7 @@ async function trapDrums(page, url) {
   await page.keyboard.up('ArrowRight');
   const voices = await page.evaluate(() => window.tb.trapLog.map((c) => c.voice));
   const count = (v) => voices.filter((x) => x === v).length;
-  check(count('shaker') >= 1 && count('hat') >= 1, `traps play the beat on Spike Waltz (${count('shaker')} shaker, ${count('hat')} hat of ${voices.length} cues)`);
+  check(count('shaker') >= 1 && count('hat') >= 1, `Spike Waltz hands shaker and hat cues to the audio engine (${count('shaker')} shaker, ${count('hat')} hat of ${voices.length} cues)`);
 }
 
 /** Plays a log from inside the page, synced to the beat clock: one key per beat, mid-beat. */
