@@ -219,12 +219,6 @@ export class Shell {
       },
       (n) => app.spriteEl(n),
     );
-    // Beside the map's Daily descent button; if the head changes shape, at the end of the head rather than nowhere.
-    const head = this.world.root.querySelector('.world-head');
-    const anchor = head?.querySelector('[data-act="descent"]');
-    if (anchor) anchor.before(this.timingControl());
-    else if (head) head.append(this.timingControl());
-    else console.warn('torchbeat: the map has no header for the timing control');
     this.tray = new Tray($('#tray'), {
       retry: (id) => this.account?.retry(id),
       roomName: (id) => this.nameOf(id),
@@ -251,31 +245,6 @@ export class Shell {
       descentView: () => this.descentView(),
     };
     app.setSkin(this.skinFor());
-  }
-
-  /** Earlier and Later on the map, as on the title card: moves the beat window for headphones that lag. */
-  private timingControl(): HTMLElement {
-    const box = document.createElement('div');
-    box.className = 'timing';
-    box.setAttribute('role', 'group');
-    box.setAttribute('aria-label', 'Beat timing, for headphones that lag');
-    const value = document.createElement('span');
-    value.className = 'timing-value';
-    value.setAttribute('aria-live', 'polite');
-    value.textContent = this.app.timingLabel;
-    const button = (way: 'earlier' | 'later', text: string) => {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'chip';
-      b.dataset.act = way;
-      b.textContent = text;
-      // No focus after a click: Enter stays the map's key for playing a room.
-      b.addEventListener('mousedown', (e) => e.preventDefault());
-      b.addEventListener('click', () => this.app.nudgeTiming(way));
-      return b;
-    };
-    box.append(button('earlier', 'Earlier'), value, button('later', 'Later'));
-    return box;
   }
 
   /** Runs after the first frame: wires the UI, loads the world, resumes a saved account, opens a dare. */

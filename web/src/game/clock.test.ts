@@ -122,60 +122,7 @@ describe('Clock', () => {
     expect(one(clock)).toBe(32);
   });
 
-  it('a pause never moves the grid: beatTime(n) is the same before and after hold and resume', () => {
-    const time = new FakeTime(0);
-    const clock = new Clock(319.15, time);
-    clock.start();
-    run(clock, time, 1000);
-    const before = [10, 50, 200].map((n) => clock.beatTime(n));
-    clock.hold();
-    time.t = 9000;
-    clock.resume();
-    expect([10, 50, 200].map((n) => clock.beatTime(n))).toEqual(before);
-    expect(clock.lastBeat).toBe(Math.floor(9000 / 319.15)); // the beat just past, not a burst
-  });
-
-  it('a negative lead steps each beat that much later, a positive one that much earlier, on the same grid', () => {
-    const time = new FakeTime(0);
-    const clock = new Clock(320, time);
-    clock.start();
-    clock.leadMs = -200;
-    expect(one(clock)).toBeNull(); // beat 0 is due at 200 now
-    time.t = 199;
-    expect(one(clock)).toBeNull();
-    time.t = 200;
-    expect(one(clock)).toBe(0);
-    time.t = 519;
-    expect(one(clock)).toBeNull();
-    time.t = 520;
-    expect(one(clock)).toBe(1);
-    expect(clock.beatTime(1)).toBe(320); // the grid itself does not move
-    clock.leadMs = 300;
-    time.t = 640 - 300;
-    expect(one(clock)).toBe(2);
-    time.t = 960 - 301;
-    expect(one(clock)).toBeNull();
-    time.t = 960 - 300;
-    expect(one(clock)).toBe(3);
-  });
-
-  it('a resume drops beats by the same lead', () => {
-    const time = new FakeTime(0);
-    const clock = new Clock(320, time);
-    clock.start();
-    clock.leadMs = -200;
-    clock.poll();
-    clock.hold();
-    time.t = 3300; // beat 9 due at 2880 + 200 = 3080, beat 10 at 3400
-    clock.resume();
-    expect(clock.lastBeat).toBe(9);
-    time.t = 3399;
-    expect(clock.poll()).toEqual([]);
-    time.t = 3400;
-    expect(clock.poll()).toEqual([10]);
-  });
-
-  it('reports the time since the last emitted beat, from the grid time', () => {
+  it('reports the time since the last emitted beat for late grace', () => {
     const time = new FakeTime(0);
     const clock = new Clock(160, time);
     clock.start();
@@ -232,56 +179,6 @@ describe('Clock', () => {
       expect(one(clock)).toBe(2);
       audio.t = 1480;
       expect(clock.poll()).toEqual([3, 4]); // a skipped frame still lands on the grid
-    });
-
-    describe('handOver: the audio stalls and the clock falls back to perf time', () => {
-      const P = 319.15;
-      for (const lead of [-300, 0, 300]) {
-        for (const phase of [1, 150, 310]) {
-          it(`lead ${lead}, ${phase} ms after a step: the next step is one period on, and the steps keep their grid`, () => {
-            let t = 1000;
-            const perf: TimeSource = { now: () => t };
-            const heard: TimeSource = { now: () => t + 5000 };
-            const clock = new Clock(P, perf);
-            clock.start();
-            clock.lockTo(heard, clock.beatTime(2) + 5000, 2);
-            clock.leadMs = lead;
-            const steps: number[] = [];
-            const frames = (to: number) => {
-              for (; t < to; ) {
-                t = Math.min(to, t + 1);
-                const d = clock.poll();
-                if (d === 'stall') throw new Error('stall');
-                for (const _ of d) steps.push(t);
-              }
-            };
-            frames(3000);
-            const lastStep = steps.at(-1)!;
-            frames(lastStep + phase);
-            clock.handOver(perf);
-            const before = steps.length;
-            frames(t + 4 * P);
-            const after = steps.slice(before);
-            expect(after.length).toBeGreaterThanOrEqual(3);
-            // Every step after the switch sits on the same grid as the steps before it (1 ms frames).
-            after.forEach((s, k) => expect(Math.abs(s - (lastStep + (k + 1) * P))).toBeLessThanOrEqual(2));
-          });
-        }
-      }
-
-      it('reads the clock as it hands over: the next beat falls at most a period ahead', () => {
-        let t = 0;
-        const perf: TimeSource = { now: () => t };
-        const clock = new Clock(320, perf);
-        clock.start();
-        clock.poll();
-        const frozen: TimeSource = { now: () => 100 }; // a stalled audio clock, far behind
-        clock.lockTo(frozen, 320, 1);
-        t = 5000;
-        clock.handOver(perf);
-        expect(clock.beatTime(1)).toBeLessThanOrEqual(5000 + 320);
-        expect(clock.beatTime(1)).toBeGreaterThanOrEqual(5000);
-      });
     });
 
     it('can lock while paused and stays paused', () => {

@@ -60,8 +60,6 @@ export interface PanelState {
   room: RoomView;
   /** Beats taken in this run. */
   beats: number;
-  /** On-beat presses in a row (client-only flavour: never sent, never ranked). */
-  streak: number;
   descent: DescentView;
 }
 
@@ -93,7 +91,6 @@ const DEFAULT: PanelState = {
   run: { hp: 3, maxHp: 3, dashCd: 0, dashMax: 5, relic: 0 },
   room: { name: '', author: null, par: 0, objective: 'EXIT', kind: 'room', best: null },
   beats: 0,
-  streak: 0,
   descent: { day: 0, floors: 10, live: null, bestToday: null },
 };
 
@@ -111,7 +108,6 @@ export class Panels {
   private readonly hearts: HTMLElement;
   private readonly pips: HTMLElement;
   private readonly relic: HTMLElement;
-  private readonly streak: HTMLElement;
   private readonly roomSec: HTMLElement;
   private readonly count: HTMLElement;
   private readonly bar: HTMLElement;
@@ -137,8 +133,7 @@ export class Panels {
     this.hearts = h('div', 'row hearts');
     this.pips = h('div', 'row pips');
     this.relic = h('div', 'row relic');
-    this.streak = h('div', 'row streak');
-    const runSec = this.section('Run', 'run-sec', this.hearts, this.pips, this.relic, this.streak);
+    const runSec = this.section('Run', 'run-sec', this.hearts, this.pips, this.relic);
 
     this.count = h('div', 'row count');
     this.barFill = h('i');
@@ -194,17 +189,12 @@ export class Panels {
     return mode;
   }
 
-  /**
-   * The lane at clock beat `beat` (-1 before the clock runs): the ticks, the
-   * beat now lit when `hit` (taken on the beat), and a chip per warning. Call
-   * once per beat, and again when a late press turns the beat now into a hit.
-   */
-  lane(beat: number, warnings: readonly LaneWarning[], hit = false): void {
-    for (const [i, t] of laneTicks(beat, LANE_TICKS, warnings, hit).entries()) {
+  /** The lane at clock beat `beat` (-1 before the clock runs): the ticks, and a chip per warning. Call once per beat. */
+  lane(beat: number, warnings: readonly LaneWarning[]): void {
+    for (const [i, t] of laneTicks(beat, LANE_TICKS, warnings).entries()) {
       const el = this.ticks[i]!;
       el.classList.toggle('kick', t.kick);
       el.classList.toggle('threat', t.threat);
-      el.classList.toggle('hit', t.hit);
     }
     const key = JSON.stringify(warnings);
     if (key === this.laneKey) return;
@@ -230,8 +220,6 @@ export class Panels {
         return this.renderRoom();
       case 'beats':
         return this.renderCount();
-      case 'streak':
-        return this.renderStreak();
       case 'descent':
         return this.renderDescent();
     }
@@ -271,12 +259,6 @@ export class Panels {
     this.hearts.setAttribute('aria-label', `${r.hp} of ${r.maxHp} hearts`);
     const relic = RELICS[r.relic];
     this.relic.replaceChildren(...(relic ? [this.sprite(relic.sprite), this.h('span', '', relic.name)] : [this.h('span', 'muted', 'No relic')]));
-  }
-
-  private renderStreak(): void {
-    const n = this.state.streak;
-    this.streak.hidden = n <= 0;
-    this.streak.replaceChildren(...(n > 0 ? ['Streak ', this.h('b', '', String(n))] : []));
   }
 
   private renderCount(): void {

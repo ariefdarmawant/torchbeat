@@ -10,8 +10,8 @@ close 2026-12-18 01:00 UTC. Toolchain pinned to v1.8.0-rc.1, the version the Ony
 published from a player's own realm, and the map grows wherever people build. You explore it by clearing rooms:
 a room opens to you once you have cleared a room next to it.
 
-Playing is a real-time crawler on a beat (one step per 8th note at 94 BPM, 319 ms; the first build stepped
-every 16th note, 159.57 ms): press a direction on the beat and the hero steps tile to tile, spikes rise on the kick drum, archers draw a line before they fire, you dash and shove a slime into a pit.
+Playing is a smooth real-time crawler on a beat (159.57 ms, a 16th note at 94 BPM): hold a direction and the hero glides
+tile to tile, spikes rise on the kick drum, archers draw a line before they fire, you dash and shove a slime into a pit.
 A room takes 15 to 45 seconds. You play locally at 60 fps; when you clear a room, the chain replays your inputs beat by
 beat with the same engine, and only a replayed clear counts. Each room's best run plays back as an animation drawn by
 the chain on the room's gno.land page.

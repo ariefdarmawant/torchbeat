@@ -49,7 +49,7 @@ describe('FrameLoop', () => {
     const run = new Run(broken, ROOMS[0]!, 0);
     const f = manualFrames();
     const fatal = vi.fn();
-    new FrameLoop(() => void run.beat({ action: 2, verdict: 'hit' }), fatal, f.raf).start();
+    new FrameLoop(() => void run.beat({ action: 2, source: 'press' }), fatal, f.raf).start();
     f.tick(16);
     expect(fatal).toHaveBeenCalledTimes(1);
     expect(String(fatal.mock.calls[0]![0])).toMatch(/already exited/);

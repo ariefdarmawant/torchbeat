@@ -121,17 +121,6 @@ describe('Panels', () => {
     expect(els.runPanel.byClass('relic')[0]!.textContent).toBe('No relic');
   });
 
-  it('shows the on-beat streak in the run section, and no line without one', () => {
-    const { els, panels } = setup();
-    const line = () => els.runPanel.byClass('run-sec')[0]!.byClass('streak')[0]!;
-    expect(line().hidden).toBe(true);
-    panels.update({ streak: 7 });
-    expect(line().hidden).toBe(false);
-    expect(line().textContent).toBe('Streak 7');
-    panels.update({ streak: 0 });
-    expect(line().hidden).toBe(true);
-  });
-
   it('counts beats against par and shows the best with its stars', () => {
     const { els, panels } = setup();
     panels.update({
@@ -197,15 +186,10 @@ describe('Panels', () => {
       { label: 'Gargoyle fires', inBeats: 2 },
     ]);
     const ticks = els.lane.byClass('tick');
-    expect(ticks.map((t) => t.classList.contains('kick')).slice(0, 6)).toEqual([false, true, false, true, false, true]);
+    expect(ticks.map((t) => t.classList.contains('kick')).slice(0, 6)).toEqual([false, true, false, false, false, true]);
     expect(ticks.map((t) => t.classList.contains('threat')).slice(0, 4)).toEqual([false, true, true, false]);
     expect(els.lane.byClass('chip-warn').map((c) => c.textContent)).toEqual(['Spikes rise in 1', 'Gargoyle fires in 2']);
     panels.lane(8, []);
     expect(els.lane.byClass('chip-warn')).toEqual([]);
-    // A hit lights the tick of the beat now until the next beat.
-    panels.lane(9, [], true);
-    expect(els.lane.byClass('tick').map((t) => t.classList.contains('hit')).slice(0, 3)).toEqual([true, false, false]);
-    panels.lane(10, []);
-    expect(els.lane.byClass('tick').some((t) => t.classList.contains('hit'))).toBe(false);
   });
 });

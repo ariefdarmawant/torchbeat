@@ -3,15 +3,12 @@
 // stretch, dust, flashes and knockback, a banded light mask, and the threat
 // telegraphs on top of the dark so a threat always reads. Monsters outside the
 // light show through the dark, dimmer (darkLift), and the torches cover every
-// tile of a room (placeTorches). In play the beat shows at the hero, so it
-// reads muted: a ring at the feet closes on each step and flashes on a hit, a
-// "miss" mark sits over a stumble, the count-in stands beside the hero, and
-// the hero bobs and the torches flicker on the step.
+// tile of a room (placeTorches).
 
 import type { Atlas } from './atlas';
-import { Effects, ringPoints } from './fx';
+import { Effects } from './fx';
 import { LightLayer, type Light } from './light';
-import { drawHud, HUD_H, CAPTION_H, FONT, GOLD, INK, RED, type HudInfo } from './hud';
+import { drawHud, HUD_H, CAPTION_H, type HudInfo } from './hud';
 import { Surround } from './surround';
 import { aimLine, actsNext, darkLift, FACING, placeTorches, spikeState, tileHash, torchGlow, torchLight, wallSprite, TORCH_FLICKER, type Torch } from './scene';
 import { EV, KIND, T, type Mon, type Snapshot } from '../game/simbridge';
@@ -27,15 +24,6 @@ const STEP_MS = 100;
 const DASH_MS = 115;
 const MON_MS = 120;
 const LIGHT_R = 4.5 * TILE;
-/** The beat ring at the hero's feet, game px: the closed ring's radii, and how much wider it opens. */
-const RING_RX = 8;
-const RING_RY = 3;
-const RING_OPEN = 0.75;
-/** A hit's flash at the ring, and the longest a miss mark stays (it never outlasts the beat). */
-const HIT_MS = 170;
-const MISS_MS = 300;
-/** How long the hero's bob and the torches' flare take to settle after a step. */
-const ON_BEAT_MS = 120;
 
 export type Skin = 'ember' | 'ash' | 'moss' | 'gold';
 
@@ -63,17 +51,6 @@ const MON_COLORS: Record<number, string[]> = {
   [KIND.Brute]: ['#9a7bd0', '#5d4690', '#b08d57'],
   [KIND.Gargoyle]: ['#6f93c9', '#a9c3e8'],
 };
-
-/** The beat at the hero, while a run is in play (null hides it all). */
-export interface BeatView {
-  /** ringPhase now: 1 just after a step, closing to 0 on the next. */
-  phase: number;
-  period: number;
-  /** Beats of count-in left: 0 while presses are judged. */
-  countIn: number;
-  /** Waiting for the music to lock the grid: nothing is judged, the ring is not drawn yet. */
-  locking: boolean;
-}
 
 /** A rect in CSS px, window coordinates. */
 export interface Rect {
@@ -128,11 +105,6 @@ export class Renderer {
   private ghost: { path: GhostPath; t: number; t0: number; flip: boolean } | null = null;
   private stepParity = 0;
   hurtAt = -1e9;
-  /** perf ms of the last on-beat press and the last stumble, for the ring's flash and the miss mark. */
-  private hitAt = -1e9;
-  private missAt = -1e9;
-  /** The beat at the hero for the frame being drawn. */
-  private beatView: BeatView | null = null;
 
   /** canvas: the board's own canvas, sized to the board; backdrop: a window-sized canvas behind it for the dungeon around the room. */
   constructor(
@@ -168,8 +140,6 @@ export class Renderer {
     this.fx.clear();
     this.heroFlip = false;
     this.hurtAt = -1e9;
-    this.hitAt = -1e9;
-    this.missAt = -1e9;
     if (this.ghost) this.ghost = { ...this.ghost, t: 0, t0: -1e9, flip: false };
   }
 
@@ -189,25 +159,19 @@ export class Renderer {
     g.t0 = now;
   }
 
+  /** Holding into a wall bumps once: later bumps of the same hold draw no nudge. */
+  private quietBump = false;
+
   /** A beat (or a late re-play) happened: tween from its prev to its snap starting now. */
-  beat(r: BeatResult, now: number): void {
+  beat(r: BeatResult, now: number, quietBump = false): void {
     this.fixedP = null;
+    this.quietBump = quietBump;
     this.prev = r.prev;
     this.cur = r.snap;
     this.result = r;
     this.t0 = now;
     this.trackProjectiles(r.snap, now);
     this.spawnBeatFx(r, now);
-  }
-
-  /** A beat was judged: a hit flashes the ring, a miss (the stumble) marks the hero. */
-  judged(verdict: 'hit' | 'miss' | 'none', now: number): void {
-    if (verdict === 'hit') {
-      this.hitAt = now;
-      this.missAt = -1e9;
-    } else if (verdict === 'miss') {
-      this.missAt = now;
-    }
   }
 
   /** Rewind playback: shows `to` blended back from `from` at p (0..1). */
@@ -272,8 +236,8 @@ export class Renderer {
     this.surround?.draw(Math.round(window.innerWidth * dpr), Math.round(window.innerHeight * dpr), bx, by, this.w, this.h, s, dpr);
   }
 
-  /** Draws one frame. musicBeat is the clock's beat index (-1 before it starts), hud the strip's data, o.beat the beat at the hero. */
-  draw(now: number, musicBeat: number, hud: HudInfo, o: { dim?: number; rewinding?: boolean; beat?: BeatView | null } = {}): void {
+  /** Draws one frame. musicBeat is the clock's beat index (-1 before it starts), hud the strip's data. */
+  draw(now: number, musicBeat: number, hud: HudInfo, o: { dim?: number; rewinding?: boolean } = {}): void {
     const { ctx } = this;
     const { s, ox, oy } = this.layout;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -292,19 +256,12 @@ export class Renderer {
     const snap = (v: number) => Math.round(v * s) / s;
     const dt = now - this.t0;
     const beat = musicBeat >= 0 ? musicBeat : Math.floor(now / 320);
-    const bv = o.beat && !this.cur.dead && this.fixedP === null ? o.beat : null;
-    this.beatView = bv;
-    // 1 on a step, settling to 0 over ON_BEAT_MS: the hero's bob and the torches' flare (neither under reduced motion).
-    const onBeat = bv && !this.fx.reducedMotion ? clamp01(1 - ((1 - bv.phase) * bv.period) / ON_BEAT_MS) ** 2 : 0;
 
     ctx.drawImage(this.base, 0, 0);
     this.drawTiles(now);
     this.drawShadows(dt);
-    const feet = this.drawRing(now, dt);
-    // Under the monsters and the dark, so every threat drawn later stays on top of it.
-    if (feet) this.drawMiss(now, feet[0], feet[1]);
     const { above: monsAbove, lift } = this.drawMonsters(now, dt, beat, snap);
-    const heroLight = this.drawHero(now, dt, beat, snap, onBeat);
+    const heroLight = this.drawHero(now, dt, beat, snap);
     this.fx.draw(ctx, this.atlas, now, false, snap);
 
     // Light: hero torch, wall torches, fireballs, the open exit, a closed chest's glint.
@@ -316,7 +273,7 @@ export class Renderer {
     for (const [i, t] of this.torches.entries()) {
       const { x, y } = torchLight(t);
       const g = torchGlow(t);
-      lights.push({ x, y, r: g.r * flick(i + 1, TORCH_FLICKER) * (1 + 0.06 * onBeat), k: g.k, glow: 0.2 + 0.08 * onBeat });
+      lights.push({ x, y, r: g.r * flick(i + 1, TORCH_FLICKER), k: g.k, glow: 0.2 });
     }
     for (const p of this.projPositions(now)) {
       if (p.fire) lights.push({ x: p.x * TILE + 8, y: p.y * TILE + 8, r: 26, k: 0.7, tint: [255, 120, 40], glow: 0.18 });
@@ -341,10 +298,8 @@ export class Renderer {
     ctx.drawImage(this.light.mask, 0, 0);
 
     // Above the dark: flames, telegraphs, projectiles, sparks.
-    // In play the flames turn over on the step; otherwise on their own time.
     for (const [i, t] of this.torches.entries()) {
-      const f = bv && musicBeat >= 0 ? (musicBeat + i) % 3 : Math.floor(now / 110 + i * 1.7) % 3;
-      this.atlas.draw(ctx, `torch${f}`, t.x * TILE, t.y * TILE + 1);
+      this.atlas.draw(ctx, `torch${Math.floor(now / 110 + i * 1.7) % 3}`, t.x * TILE, t.y * TILE + 1);
     }
     // Monsters in the dark show through it, dimmer than in torchlight: a threat always reads.
     for (const l of lift) l((x, y) => darkLift(this.light.level(x, y)));
@@ -353,7 +308,6 @@ export class Renderer {
     this.drawGhost(now, dt);
     this.drawProjectiles(now, snap);
     this.fx.draw(ctx, this.atlas, now, true, snap);
-    if (feet) this.drawCountIn(feet[0], feet[1]);
     ctx.restore();
 
     // Board-wide washes.
@@ -496,7 +450,7 @@ export class Renderer {
   }
 
   /** Draws the hero; returns the torch light position in game px. */
-  private drawHero(now: number, dt: number, beat: number, snap: (v: number) => number, onBeat = 0): [number, number] {
+  private drawHero(now: number, dt: number, beat: number, snap: (v: number) => number): [number, number] {
     const { ctx, atlas, prev, cur, result } = this;
     const ev = result ? cur.ev : 0;
     const dash = !!(ev & EV.Dash);
@@ -533,7 +487,7 @@ export class Renderer {
     } else if (result && this.fixedP === null) {
       // Bumped or attacked in place: a nudge toward the action's direction.
       const a = result.taken.action;
-      const nudge = ev & (EV.Hit | EV.Kill) || ev & EV.Bump;
+      const nudge = ev & (EV.Hit | EV.Kill) || (ev & EV.Bump && !this.quietBump);
       if (a > 0 && nudge) {
         const [dx, dy] = FACING[(a - 1) & 3]!;
         const amp = ev & (EV.Hit | EV.Kill) ? 5 : 2.5;
@@ -543,11 +497,6 @@ export class Renderer {
         y += dy * n;
         if (ev & (EV.Hit | EV.Kill) && q < 1) frame = skinFrame('step1');
       }
-    }
-    if (!moved && onBeat > 0) {
-      // Standing on the beat: a small dip on the step, feet planted.
-      sy *= 1 - 0.08 * onBeat;
-      sx *= 1 + 0.04 * onBeat;
     }
 
     const hurtT = now - this.hurtAt;
@@ -582,85 +531,6 @@ export class Renderer {
     atlas.draw(ctx, frame, cx, cy, { flipX: this.heroFlip, sx, sy, alpha, white, anchor: cur.dead && cur.ev & EV.Fall ? 'center' : 'feet' });
     // The torch flame sits at (13, 2) of the frame, mirrored when facing left.
     return [x + (this.heroFlip ? 3 : 13), y + 3];
-  }
-
-  /**
-   * The beat ring at the hero's feet, under the hero: a faint closed ring, and
-   * a gold one that closes onto it from RING_OPEN wider as the step nears. A
-   * hit flashes it bright and lets it spread for HIT_MS. Returns the ring's
-   * centre (game px) for the count-in and the miss mark, or null when the beat
-   * is hidden.
-   */
-  private drawRing(now: number, dt: number): [number, number] | null {
-    const bv = this.beatView;
-    if (!bv) return null;
-    const { ctx, prev, cur } = this;
-    const e = easeOut(this.progress(dt, STEP_MS));
-    const cx = Math.round(lerp(prev.hx, cur.hx, e) * TILE + 8);
-    const cy = Math.round(lerp(prev.hy, cur.hy, e) * TILE + 14);
-    if (bv.locking) return [cx, cy];
-    // Each ring sits on a dark line a pixel below it, so it reads on any floor.
-    const plot = (rx: number, ry: number, color: string, alpha: number) => {
-      if (alpha <= 0.01) return;
-      const pts = ringPoints(rx, ry);
-      ctx.globalAlpha = alpha * 0.55;
-      ctx.fillStyle = '#0a0705';
-      for (const [x, y] of pts) ctx.fillRect(cx + x, cy + y + 1, 1, 1);
-      ctx.globalAlpha = alpha;
-      ctx.fillStyle = color;
-      for (const [x, y] of pts) ctx.fillRect(cx + x, cy + y, 1, 1);
-    };
-    plot(RING_RX, RING_RY, GOLD, 0.35);
-    const p = bv.phase;
-    const open = RING_OPEN * p;
-    plot(RING_RX * (1 + open), RING_RY * (1 + open), GOLD, 0.5 + 0.5 * (1 - p) ** 2);
-    // A hit: the closed ring flashes white over the ring and spreads a pixel or two as it fades.
-    const hitT = now - this.hitAt;
-    if (hitT >= 0 && hitT < HIT_MS) {
-      const f = hitT / HIT_MS;
-      plot(RING_RX, RING_RY, '#fff8e8', 1 - f * f);
-      plot(RING_RX + 1 + Math.round(3 * f), RING_RY + 1 + Math.round(1.5 * f), GOLD, 0.8 * (1 - f));
-    }
-    ctx.globalAlpha = 1;
-    return [cx, cy];
-  }
-
-  /** A small label in the game's font on a dark drop line, in game px. */
-  private beatLabel(text: string, x: number, y: number, size: number, color: string, align: CanvasTextAlign, alpha = 1): void {
-    const { ctx } = this;
-    ctx.globalAlpha = alpha;
-    ctx.font = `${size}px ${FONT}`;
-    ctx.textAlign = align;
-    ctx.textBaseline = 'middle';
-    ctx.fillStyle = 'rgba(10, 7, 5, 0.85)';
-    ctx.fillText(text, x, y + 1);
-    ctx.fillStyle = color;
-    ctx.fillText(text, x, y);
-    ctx.globalAlpha = 1;
-  }
-
-  /**
-   * Above the dark, beside the hero (on the side with more room, never over
-   * it): the count-in beats left, or "Ready" while the music locks the grid.
-   */
-  private drawCountIn(cx: number, cy: number): void {
-    const bv = this.beatView;
-    if (!bv || (!bv.locking && bv.countIn <= 0)) return;
-    const right = cx < (this.w * TILE) / 2;
-    const align: CanvasTextAlign = right ? 'left' : 'right';
-    if (bv.locking) this.beatLabel('Ready', right ? cx + 10 : cx - 10, cy - 7, 7, INK, align);
-    else this.beatLabel(String(bv.countIn), right ? cx + 11 : cx - 11, cy - 7, 11, INK, align);
-  }
-
-  /** A stumble's "miss" over the hero's head for at most a beat, drawn under the monsters, the dark and every threat. */
-  private drawMiss(now: number, cx: number, cy: number): void {
-    const bv = this.beatView;
-    if (!bv) return;
-    const missT = now - this.missAt;
-    const missMs = Math.min(MISS_MS, bv.period);
-    if (missT < 0 || missT >= missMs) return;
-    const f = missT / missMs;
-    this.beatLabel('miss', cx, cy - 19 - Math.round(2 * f), 7, RED, 'center', f < 0.6 ? 1 : 1 - (f - 0.6) / 0.4);
   }
 
   /**
@@ -967,7 +837,7 @@ export class Renderer {
       }
       this.fx.puff(['dust0', 'dust1', 'dust2'], cur.hx * TILE, cur.hy * TILE + 1, now + 60, 260, { flipX: !this.heroFlip, vy: -3 });
     }
-    if (ev & EV.Bump && !(ev & (EV.Hit | EV.Kill)) && a > 0) {
+    if (ev & EV.Bump && !(ev & (EV.Hit | EV.Kill)) && a > 0 && !this.quietBump) {
       const [dx, dy] = FACING[(a - 1) & 3]!;
       this.fx.burst(cur.hx * TILE + 8 + dx * 7, cur.hy * TILE + 9 + dy * 7, now, 3, ['#7a6957', '#4a3f36'], { speed: 18, up: 8, dur: 220, above: false });
     }

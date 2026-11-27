@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BeatHold, holdReason, startsFromTitle } from './hold';
+import { BeatHold, holdReason } from './hold';
 
 const el = (tagName: string, extra: Record<string, unknown> = {}) => ({ tagName, type: '', isContentEditable: false, ...extra });
 
@@ -84,29 +84,5 @@ describe('BeatHold', () => {
     expect(h.step('typing', playing)).toBe('pause'); // resumed elsewhere while still typing: pause again
     expect(h.step(null, playing)).toBeNull(); // not paused: nothing to resume
     expect(h.holding).toBe(false);
-  });
-});
-
-describe('startsFromTitle', () => {
-  it('any key starts the game from the title card', () => {
-    for (const code of ['ArrowRight', 'KeyZ', 'Space', 'Enter', 'ShiftLeft', 'KeyQ']) expect(startsFromTitle(code, false)).toBe(true);
-  });
-
-  it('Tab moves the focus to the card buttons instead', () => {
-    expect(startsFromTitle('Tab', false)).toBe(false);
-    expect(startsFromTitle('Tab', true)).toBe(false);
-  });
-
-  it('Enter and Space operate a focused card button (Earlier, Later) instead of starting', () => {
-    expect(startsFromTitle('Enter', true)).toBe(false);
-    expect(startsFromTitle('NumpadEnter', true)).toBe(false);
-    expect(startsFromTitle('Space', true)).toBe(false);
-    expect(startsFromTitle('ArrowRight', true)).toBe(true); // any other key still starts
-  });
-
-  it('Shift on a focused card button is the start of Shift+Tab, not a start', () => {
-    expect(startsFromTitle('ShiftLeft', true)).toBe(false);
-    expect(startsFromTitle('ShiftRight', true)).toBe(false);
-    expect(startsFromTitle('ShiftLeft', false)).toBe(true);
   });
 });

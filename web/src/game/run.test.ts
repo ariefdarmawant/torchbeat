@@ -1,15 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { Run, RunLog, MAX_BEATS, type BeatResult } from './run';
+import { Run, RunLog, MAX_BEATS, bumpAudible, type BeatResult } from './run';
 import { ROOMS } from './rooms';
 import { EV } from './simbridge';
-import { BeatJudge, type Grid, type Judged } from './judge';
+import { InputBuffer, type Taken } from './input';
 import { loadNodeSim } from '../test/nodesim';
 
 const cellar = ROOMS[0]!;
 const leap = ROOMS.find((r) => r.slug === 'leap')!;
-const press = (action: number): Judged => ({ action, verdict: 'hit' });
-const none: Judged = { action: 0, verdict: 'none' };
-const miss: Judged = { action: 0, verdict: 'miss' };
+const press = (action: number): Taken => ({ action, source: 'press' });
+const held = (action: number): Taken => ({ action, source: 'held' });
+const none: Taken = { action: 0, source: 'none' };
 
 describe('RunLog', () => {
   it('records one char per beat', () => {
@@ -19,7 +19,7 @@ describe('RunLog', () => {
     expect(log.length).toBe(4);
   });
 
-  it('fixes the last char for a late in-window press', () => {
+  it('fixes the last char for late grace', () => {
     const log = new RunLog();
     log.push(2);
     log.push(0);
@@ -77,7 +77,7 @@ describe('Run', () => {
     const r = run.beat(press(0))!;
     expect(r.snap.beat).toBe(1);
     expect(run.state).toBe('playing');
-    run.beat(press(0));
+    run.beat(held(0));
     expect(run.log.text).toBe('00');
     run.free();
   });
@@ -87,25 +87,6 @@ describe('Run', () => {
     run.beat(none);
     expect(run.late(press(0))?.late).toBe(true);
     expect(run.log.text).toBe('0');
-    run.free();
-  });
-
-  it('a stumble keeps an armed run armed: only a hit starts it', async () => {
-    const run = new Run(await loadNodeSim(), cellar, 0);
-    expect(run.beat(miss)).toBeNull();
-    expect(run.state).toBe('armed');
-    expect(run.log.text).toBe('');
-    expect(run.beat(press(2))).not.toBeNull();
-    expect(run.log.text).toBe('2');
-    run.free();
-  });
-
-  it('a stumble while playing logs 0 on that beat', async () => {
-    const run = new Run(await loadNodeSim(), cellar, 0);
-    run.beat(press(2));
-    const r = run.beat(miss)!;
-    expect(r.taken).toEqual(miss);
-    expect(run.log.text).toBe('20');
     run.free();
   });
 
@@ -132,34 +113,39 @@ describe('Run', () => {
     run.free();
   });
 
-  it('drives the proof through the BeatJudge, one press per beat, some late in the window', async () => {
+  it('drives the proof through the InputBuffer with taps, holds and late keys', async () => {
     const run = new Run(await loadNodeSim(), cellar, 0);
-    const grid: Grid = { beatTime: (n) => 1000 + n * 320, period: 320 };
-    const judge = new BeatJudge(grid);
-    let facing: 1 | 2 | 3 | 4 = 2;
-    let replays = 0;
-    for (const [n, c] of [...cellar.proof].entries()) {
-      const a = Number(c) as 1 | 2 | 3 | 4;
-      if (n % 3 === 1) {
-        // Late in the window: the beat steps as a wait, then the press replays it.
-        expect(run.beat(judge.take(n, facing))?.taken.verdict ?? 'none').toBe('none');
-        const late = judge.down(a, grid.beatTime(n) + 70, n)!;
-        expect(late.beat).toBe(n);
-        expect(run.late(late.judged)?.late).toBe(true);
-        replays++;
+    const input = new InputBuffer();
+    const P = 160;
+    // Group the proof into runs of one direction and hold each run's key.
+    const groups = cellar.proof.match(/(.)\1*/g)!;
+    let beat = 0;
+    let facing = 2;
+    for (const [gi, g] of groups.entries()) {
+      const dir = Number(g[0]) as 1 | 2 | 3 | 4;
+      if (gi % 2 === 1) {
+        // Odd groups: the key comes 30 ms late, after a beat that waited.
+        const t = beat * P;
+        const r = run.beat(input.take(t, facing as 1 | 2 | 3 | 4));
+        expect(r?.taken.source ?? 'none').toBe('none');
+        const late = input.down(dir, t + 30)!;
+        expect(late).not.toBeNull();
+        run.late(late);
       } else {
-        judge.down(a, grid.beatTime(n) - 60, n - 1);
-        run.beat(judge.take(n, facing));
+        input.down(dir, beat * P - 80);
+        run.beat(input.take(beat * P, facing as 1 | 2 | 3 | 4));
       }
-      facing = a;
+      beat++;
+      for (let i = 1; i < g.length; i++, beat++) run.beat(input.take(beat * P, dir));
+      input.up(dir);
+      facing = dir;
     }
-    expect(replays).toBeGreaterThan(3);
     expect(run.log.text).toBe(cellar.proof);
     expect(run.state).toBe('won');
     run.free();
   });
 
-  it('a late in-window press replaces a wait: same state as if the key had been on time', async () => {
+  it('late grace replaces a wait: same state as if the key had been on time', async () => {
     const sim = await loadNodeSim();
     const a = new Run(sim, cellar, 0);
     const b = new Run(sim, cellar, 0);
@@ -173,12 +159,12 @@ describe('Run', () => {
     expect(fixed.snap).toEqual(direct.snap);
     expect(fixed.prev).toEqual(direct.prev);
     expect(a.history).toHaveLength(3);
-    expect(a.late(press(3))).toBeNull(); // a step is never turned into another step
+    expect(a.late(press(3))).toBeNull(); // once per beat
     a.free();
     b.free();
   });
 
-  it('a late press on an armed beat starts the run on that beat', async () => {
+  it('late grace on an armed beat starts the run on that beat', async () => {
     const run = new Run(await loadNodeSim(), cellar, 0);
     run.beat(none);
     const r = run.late(press(2))!;
@@ -188,76 +174,11 @@ describe('Run', () => {
     run.free();
   });
 
-  it('refuses a late press that would turn a step into another step', async () => {
+  it('refuses late grace after a beat that acted', async () => {
     const run = new Run(await loadNodeSim(), cellar, 0);
     run.beat(press(2));
     expect(run.late(press(3))).toBeNull();
-    expect(run.late(press(6 + 1))).toBeNull(); // a dash another way
     expect(run.log.text).toBe('2');
-    run.free();
-  });
-
-  it('refuses to replay a stumble or an explicit wait', async () => {
-    const run = new Run(await loadNodeSim(), cellar, 0);
-    run.beat(press(2));
-    run.beat(miss);
-    expect(run.late(press(2))).toBeNull();
-    run.beat(press(0));
-    expect(run.late(press(2))).toBeNull();
-    expect(run.log.text).toBe('200');
-    run.free();
-  });
-
-  it('late replaces a facing dash with a directional dash', async () => {
-    const sim = await loadNodeSim();
-    const a = new Run(sim, cellar, 0);
-    const b = new Run(sim, cellar, 0);
-    a.beat(press(2));
-    b.beat(press(2));
-    a.beat(press(6)); // Shift alone: a dash the facing way (east)
-    const fixed = a.late(press(7))!; // then a direction arrived in the window: dash south
-    const direct = b.beat(press(7))!;
-    expect(fixed.late).toBe(true);
-    expect(a.log.text).toBe('27');
-    expect(fixed.snap).toEqual(direct.snap);
-    a.free();
-    b.free();
-  });
-
-  it('late turns a step into a dash the same way (Shift arriving after the direction)', async () => {
-    const sim = await loadNodeSim();
-    const a = new Run(sim, cellar, 0);
-    const b = new Run(sim, cellar, 0);
-    a.beat(press(2));
-    b.beat(press(6));
-    expect(a.late(press(6))?.snap).toEqual(b.snap);
-    expect(a.log.text).toBe('6');
-    a.free();
-    b.free();
-  });
-
-  it('replays a wait twice in one window: a direction, then Shift turning it into a dash', async () => {
-    const sim = await loadNodeSim();
-    const a = new Run(sim, cellar, 0);
-    const b = new Run(sim, cellar, 0);
-    a.beat(press(2));
-    b.beat(press(2));
-    a.beat(none);
-    a.late(press(2));
-    const r = a.late(press(6))!;
-    expect(r.snap).toEqual(b.beat(press(6))!.snap);
-    expect(a.log.text).toBe('26');
-    expect(a.history).toHaveLength(3);
-    a.free();
-    b.free();
-  });
-
-  it('refuses a late press once the run is won', async () => {
-    const run = new Run(await loadNodeSim(), cellar, 0);
-    for (const c of cellar.proof) run.beat(press(Number(c)));
-    expect(run.state).toBe('won');
-    expect(run.late(press(3))).toBeNull();
-    expect(run.log.text).toBe(cellar.proof);
     run.free();
   });
 
@@ -302,5 +223,25 @@ describe('Run', () => {
     for (let i = 1; i < 20; i++) run.beat(press(i % 2 ? 4 : 2));
     expect(run.endReason).toBe('time');
     run.free();
+  });
+});
+
+describe('bumpAudible', () => {
+  const res = (taken: Taken, ev: number): BeatResult =>
+    ({ taken, late: false, prev: {} as BeatResult['prev'], snap: { ev } as BeatResult['snap'] });
+
+  it('plays the first bump and mutes repeats from a held key', () => {
+    const first = res(press(1), EV.Bump);
+    expect(bumpAudible(null, first)).toBe(true);
+    const again = res(held(1), EV.Bump);
+    expect(bumpAudible(first, again)).toBe(false);
+    expect(bumpAudible(again, res(held(1), EV.Bump))).toBe(false);
+  });
+
+  it('plays again for a fresh press or a different direction', () => {
+    const first = res(held(1), EV.Bump);
+    expect(bumpAudible(first, res(press(1), EV.Bump))).toBe(true);
+    expect(bumpAudible(first, res(held(2), EV.Bump))).toBe(true);
+    expect(bumpAudible(res(held(1), EV.Move), res(held(1), EV.Bump))).toBe(true);
   });
 });

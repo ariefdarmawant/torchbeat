@@ -2,12 +2,10 @@
 // current time source's domain. Before the music runs the source is
 // performance.now(); once it runs, the clock locks to the audio output time so
 // beats stay on the music. poll() is called every frame. A long frame that
-// leaves up to MAX_CATCH_UP beats due returns them all, to be judged and stepped
-// in order like any beat; more than that is a stall, which pauses
+// leaves up to MAX_CATCH_UP beats due returns them all, to be stepped in order
+// (the caller feeds held input only); more than that is a stall, which pauses
 // the clock and drops the backlog like a hidden tab does. A paused clock emits
-// nothing and drops what fell due while paused. leadMs (the manual timing
-// offset) moves when beats step without moving the grid: beat n steps once
-// now + leadMs reaches its grid time, as the judge's window does.
+// nothing and drops what fell due while paused.
 
 export interface TimeSource {
   /** Current time in ms. */
@@ -26,8 +24,6 @@ export class Clock {
   private started = false;
   private hidden = false;
   private held = false; // paused until resume(), set when hidden
-  /** Beats step when now + leadMs reaches their grid time (the judge adds the same offset to presses). */
-  leadMs = 0;
 
   constructor(
     readonly period: number,
@@ -65,9 +61,9 @@ export class Clock {
     return this.anchorT + (n - this.anchorBeat) * this.period;
   }
 
-  /** Milliseconds since the last emitted beat stepped (its grid time, moved by leadMs). */
+  /** Milliseconds since the last emitted beat's grid time. */
   sinceBeat(): number {
-    return this.src.now() + this.leadMs - this.beatTime(this.last);
+    return this.src.now() - this.beatTime(this.last);
   }
 
   /** Beats that fell due since the last poll, oldest first, or 'stall' (now paused) when too many did. */
@@ -96,19 +92,6 @@ export class Clock {
     this.anchorBeat = beat;
   }
 
-  /**
-   * Hands the grid over to another time source (the audio stalled: back to
-   * perf time), keeping the step times continuous: the next beat steps when it
-   * would have, at most a period from now, and the steps after it keep their
-   * spacing. With a lead the step falls leadMs before the grid time, so the
-   * remaining time is measured to the step, not to the grid time.
-   */
-  handOver(src: TimeSource): void {
-    const next = this.last + 1;
-    const toStep = Math.min(Math.max(0, this.beatTime(next) - this.leadMs - this.src.now()), this.period);
-    this.lockTo(src, src.now() + toStep + this.leadMs, next);
-  }
-
   /** Hiding pauses; showing again does not resume (the player's next key does). */
   setHidden(hidden: boolean): void {
     this.hidden = hidden;
@@ -128,6 +111,6 @@ export class Clock {
   }
 
   private dueIndex(): number {
-    return this.anchorBeat + Math.floor((this.src.now() + this.leadMs - this.anchorT) / this.period);
+    return this.anchorBeat + Math.floor((this.src.now() - this.anchorT) / this.period);
   }
 }

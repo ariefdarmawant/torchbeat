@@ -28,7 +28,6 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { driveLog, installBeat, pressOnBeat } from './beat.mjs';
 import puppeteer from 'puppeteer-core';
 import { Bip39, Random } from '@cosmjs/crypto';
 import { Wallet, generateKeyPair } from '@gnolang/tm2-js-client';
@@ -85,6 +84,39 @@ function run(cmd, args, opts = {}) {
   const r = spawnSync(cmd, args, { env: ENV, encoding: 'utf8', ...opts });
   if (r.status !== 0) throw new Error(`${cmd} ${args.slice(0, 3).join(' ')} failed:\n${r.stdout}\n${r.stderr}`);
   return r.stdout;
+}
+
+/** Plays a log from inside the page, synced to the beat clock (as in smoke.mjs). */
+function drive(page, log, { stopAfter = log.length } = {}) {
+  return page.evaluate(
+    async (log, stopAfter) => {
+      const tb = window.tb;
+      const KEY = { 1: 'ArrowUp', 2: 'ArrowRight', 3: 'ArrowDown', 4: 'ArrowLeft' };
+      const send = (code, type) => window.dispatchEvent(new KeyboardEvent(type, { code }));
+      const tap = (c) => {
+        const a = Number(c);
+        if (a === 0) {
+          send('KeyZ', 'keydown');
+          send('KeyZ', 'keyup');
+          return;
+        }
+        const k = KEY[((a - 1) & 3) + 1];
+        send(k, 'keydown');
+        send(k, 'keyup');
+        if (a >= 5) {
+          send('ShiftLeft', 'keydown');
+          send('ShiftLeft', 'keyup');
+        }
+      };
+      tap(log[0]);
+      for (let k = 1; k < Math.min(log.length, stopAfter); k++) {
+        while (!(tb.run.log.length >= k && tb.clock.sinceBeat() > 60)) await new Promise((r) => setTimeout(r, 4));
+        tap(log[k]);
+      }
+    },
+    log,
+    stopAfter,
+  );
 }
 
 async function main() {
@@ -173,7 +205,6 @@ async function main() {
     });
     await browser.defaultBrowserContext().overridePermissions(base.slice(0, -1), ['clipboard-read', 'clipboard-write', 'clipboard-sanitized-write']);
     const page = await browser.newPage();
-    await installBeat(page);
     const errors = [];
     let expectNetErrors = false;
     page.on('console', (m) => m.type() === 'error' && !(expectNetErrors && /Failed to load resource|ERR_FAILED|fetch/i.test(m.text())) && errors.push(`console: ${m.text()}`));
@@ -208,7 +239,7 @@ async function main() {
     await page.waitForSelector('#world', { hidden: true, timeout: 2000 });
 
     // 2. Play Cellar Door as a guest, then save it with the dev key.
-    await driveLog(page, PROOF);
+    await drive(page, PROOF);
     await page.waitForSelector('body[data-state="clear"]', { timeout: 5000 });
     const log = await page.$eval('#clear', (e) => e.dataset.log);
     check(log === PROOF, `Cellar Door cleared as a guest (log ${log})`);
@@ -261,7 +292,7 @@ async function main() {
     const head = await page.$eval('#race .head', (e) => e.textContent);
     check(/^Race the best: 22 beats by /.test(head), `race header: "${head}"`);
     // Wait two beats at the start, then follow the route: the ghost leads by 2.
-    await driveLog(page, '00' + PROOF, { stopAfter: 10 });
+    await drive(page, '00' + PROOF, { stopAfter: 10 });
     await sleep(120);
     const split = await page.$eval('#race .split', (e) => e.textContent);
     check(split === 'Ghost ahead by 2 beats', `live split: "${split}"`);
@@ -294,7 +325,7 @@ async function main() {
     // A run in play (R, then a wait to start it): while the chat box has the keyboard it holds the beats.
     await page.keyboard.press('KeyR');
     await page.waitForFunction(() => window.tb.mode === 'play' && window.tb.run.log.length === 0, { timeout: 3000 }).catch(() => {});
-    await pressOnBeat(page, 'KeyZ');
+    await page.keyboard.press('KeyZ');
     await page.waitForFunction(() => window.tb.run.log.length >= 1, { timeout: 3000 }).catch(() => {});
     await page.click('.chat-input');
     await sleep(50);
@@ -328,14 +359,14 @@ async function main() {
     await sleep(300);
     await page.screenshot({ path: OUT + 'tavern-chat.png' });
     await page.keyboard.press('Escape'); // leaves the chat input
-    await page.waitForFunction((n) => window.tb.run.log.length > n, { timeout: 5000, polling: 'raf' }, typing0).catch(() => {}); // after the two-beat count-in
+    await page.waitForFunction((n) => window.tb.run.log.length > n, { timeout: 3000, polling: 'raf' }, typing0).catch(() => {});
     const after = await page.evaluate(() => [window.tb.run.log.length, document.body.dataset.paused ?? '', window.tb.mode]);
     check(after[0] === typing0 + 1 && after[1] === '', `leaving the chat box goes on from the same beat (log ${typing0} -> ${after[0]}, mode ${after[2]})`);
     await page.setViewport({ width: 1280, height: 800, deviceScaleFactor: 1 });
 
     // 5. Dare link round trip.
     await page.keyboard.press('KeyR');
-    await driveLog(page, PROOF);
+    await drive(page, PROOF);
     await page.waitForSelector('body[data-state="clear"]', { timeout: 5000 });
     const verdict = await page.$eval('#clear .race-result', (e) => e.textContent);
     check(/Dead heat|beat the ghost|ghost wins/.test(verdict), `race verdict on the clear card: "${verdict}"`);
@@ -349,9 +380,8 @@ async function main() {
     await page.waitForFunction(() => document.body.dataset.dare, { timeout: 10_000 });
     const d1 = await page.evaluate(() => [document.body.dataset.dare, document.querySelector('#race .head').textContent]);
     check(d1[0] === 'verified' && d1[1] === 'Beat this run: 22 beats', `dare checked with Verify, header "${d1[1]}" (${d1[0]})`);
-    // Two waits first, so the ghost leads by two tiles and both heroes show. The first key on the title card only starts the game.
-    await page.keyboard.press('KeyZ');
-    await driveLog(page, '00' + PROOF, { stopAfter: 10 });
+    // Two waits first, so the ghost leads by two tiles and both heroes show.
+    await drive(page, '00' + PROOF, { stopAfter: 10 });
     await sleep(100);
     const dsplit = await page.$eval('#race .split', (e) => e.textContent);
     check(dsplit === 'Ghost ahead by 2 beats', `dare race split: "${dsplit}"`);
@@ -375,22 +405,19 @@ async function main() {
     await page.waitForFunction(() => document.body.dataset.world_source, { timeout: 8000 });
     const off = await page.evaluate(() => [document.body.dataset.world_source, document.querySelector('#banner').hidden, document.querySelector('#banner').textContent]);
     check(off[0] === 'offline' && !off[1] && off[2] === 'Offline. The launch rooms and the daily descent play here.', `chain unreachable: "${off[2]}"`);
-    await page.keyboard.press('KeyZ'); // starts the game, not judged
-    await driveLog(page, PROOF);
+    await drive(page, PROOF);
     await page.waitForSelector('body[data-state="clear"]', { timeout: 5000 });
     check(true, 'Cellar Door still plays and clears offline');
     await page.keyboard.press('KeyM');
     await page.waitForSelector('#world:not([hidden])', { timeout: 3000 });
     await sleep(300);
     await page.screenshot({ path: OUT + 'world-offline.png' });
-    // The chain comes back: the page upgrades by itself on its next retry, no reload. The retries back off
-    // (5, 10, 20, 40 s apart, from page load), and a run on the beat takes longer than it did, so the next
-    // retry can be up to 40 s away: wait for it.
+    // The chain comes back: the page upgrades by itself on its next retry (5 s), no reload.
     await page.keyboard.press('Escape');
     blockRpc = false;
     const back = Date.now();
     const upgraded = await page
-      .waitForFunction(() => document.body.dataset.world_source === 'chain' && document.querySelector('#banner').hidden, { timeout: 45_000 })
+      .waitForFunction(() => document.body.dataset.world_source === 'chain' && document.querySelector('#banner').hidden, { timeout: 15_000 })
       .then(() => true)
       .catch(() => false);
     const rooms = await page.evaluate(() => window.tbShell.loaded.rooms.length);
