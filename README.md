@@ -358,9 +358,9 @@ Not checked yet:
 
 ## FAQ
 
-**How does the chain check a clear?** A Torchbeat clear is a real-time run
-that the chain replays beat by beat with the same deterministic engine the
-browser plays, every room is its own realm, and all rooms share one world map.
+**How does the chain check a clear?** The client sends a hash of the run,
+then the inputs in a later block. The hub replays them beat by beat with the
+same deterministic engine the browser plays, and only a replayed clear counts.
 
 **Is it cheat-proof?** No. It proves that each counted clear clears the room.
 It cannot tell a person from a bot, and it cannot stop someone replaying a route
