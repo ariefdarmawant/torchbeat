@@ -384,12 +384,16 @@ Deployed on Onyx on 2026-11-28 with `tools/deploy.sh`: all 12 packages were
 enabled by the approver and the six rooms published, for 50.48 GNOT in all
 (deposits and fees, against the 50.5 estimated). The hub's, the descent's and
 the tavern's pages render on gnoweb with the play link, and the hosted client
-reads the hub, the board and the Tavern.
+reads the hub, the board and the Tavern. A real Adena account then played five
+descent floors from the hosted client, and all five were replayed and counted
+on the day's board. The Tavern's first version gated on rooms only, so
+`tavern/v2`, which also admits descent clearers, was deployed the same day
+(about 4.2 GNOT).
 
 Not checked yet:
 
-- signing in with Adena on the hosted client and saving a clear and a descent
-  to the deployed game;
+- a Tavern post on `tavern/v2` from the hosted client with a real Adena
+  account;
 - the play key revoke at sign-out, and the Forge's `Publish`, with a real
   Adena wallet.
 
