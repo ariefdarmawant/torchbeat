@@ -36,6 +36,8 @@ export interface ChatFacts {
   canSign: boolean;
   /** Rooms the account has cleared on chain; null until its record loads. */
   cleared: number | null;
+  /** The account's deepest Daily Descent floor on chain; null until it loads. */
+  floors: number | null;
   /** The record could not be read (the hub is unreachable): the realm decides at the post. */
   recordFailed: boolean;
 }
@@ -45,8 +47,9 @@ export function chatGate(f: ChatFacts): ChatGate {
   if (!f.online) return 'offline';
   if (!f.signedIn) return 'guest';
   if (!f.canSign) return 'renew';
-  if (f.cleared === null) return f.recordFailed ? 'unchecked' : 'checking';
-  return f.cleared < 1 ? 'not-clearer' : 'ready';
+  if ((f.cleared ?? 0) >= 1 || (f.floors ?? 0) >= 1) return 'ready';
+  if (f.cleared === null || f.floors === null) return f.recordFailed ? 'unchecked' : 'checking';
+  return 'not-clearer';
 }
 
 export interface ChatHooks {
@@ -324,7 +327,7 @@ export class ChatPanel {
     this.wait.textContent = '';
     switch (gate) {
       case 'guest':
-        this.say.replaceChildren('Players who cleared a room on the world map post here. ', this.action('Sign in to post', () => this.hooks.signin()));
+        this.say.replaceChildren('Players who cleared a descent floor or a room post here. ', this.action('Sign in to post', () => this.hooks.signin()));
         break;
       case 'renew':
         this.say.replaceChildren(this.action(RENEW_LINE, () => this.hooks.renew()));

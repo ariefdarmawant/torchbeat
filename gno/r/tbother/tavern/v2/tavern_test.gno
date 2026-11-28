@@ -4,22 +4,67 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"gno.land/p/nt/avl/v0"
 	"gno.land/p/nt/testutils/v0"
 	"gno.land/p/nt/uassert/v0"
+	"gno.land/p/tbdev/torchbeat/commit"
+	"gno.land/p/tbdev/torchbeat/gen"
+	"gno.land/r/tbdev/torchbeat/descent"
 )
 
 var alice = testutils.TestAddress("alice")
 
 func TestPostRefusesNonClearer(cur realm, t *testing.T) {
+	reset()
 	testing.SetRealm(testing.NewUserRealm(alice))
 	uassert.AbortsWithMessage(t, cur, "explore first", func() { Post(cross(cur), "Hello, torchbearers!") })
 	uassert.Equal(t, 0, newest)
 }
 
+func TestDeepestOf(t *testing.T) {
+	uassert.Equal(t, 5, deepestOf(`{"deepest":5,"streak":1,"longest":1,"total":5,"played":1,"days":[]}`))
+	uassert.Equal(t, 10, deepestOf(`{"deepest":10,"streak":0}`))
+	uassert.Equal(t, 0, deepestOf(`{"deepest":0,"streak":0}`))
+	uassert.Equal(t, 0, deepestOf(`null`))
+	uassert.Equal(t, 0, deepestOf(`{"deepest":`))
+}
+
+// dayD's floor 1 witness (2026-11-26), from the descent realm's test vectors.
+const (
+	dayD = uint32(20783)
+	wD1  = "344841144444333344"
+	salt = "0123456789abcdef0123456789abcdef"
+)
+
+// A player who has cleared only a Daily Descent floor, and no room, may post.
+func TestPostAcceptsDescentClearer(cur realm, t *testing.T) {
+	reset()
+	bob := testutils.TestAddress("bob-descent")
+	ctx := testing.GetContext()
+	ctx.Time = time.Unix(int64(dayD)*86400+43200, 0)
+	testing.SetContext(ctx)
+
+	testing.SetRealm(testing.NewUserRealm(bob))
+	descent.Start(cross(cur))
+	h := commit.Hash(bob.String(), gen.RoomID("descent", dayD, 1, 1), 0, wD1, salt)
+	testing.SetRealm(testing.NewUserRealm(bob))
+	descent.Commit(cross(cur), h)
+	testing.SkipHeights(1)
+	testing.SetRealm(testing.NewUserRealm(bob))
+	descent.Reveal(cross(cur), wD1, salt)
+	uassert.Equal(t, 1, deepestOf(descent.Player(bob.String())))
+
+	testing.SetRealm(testing.NewUserRealm(bob))
+	Post(cross(cur), "Floor one down.")
+	uassert.Equal(t, 1, newest)
+	uassert.Equal(t, bob, ring[1].author)
+}
+
 // The message is checked before the caller, so these refusals need no clear.
 func TestPostRefusesBadMessage(cur realm, t *testing.T) {
+	reset()
 	testing.SetRealm(testing.NewUserRealm(alice))
 	bad := []string{"", strings.Repeat("a", 141), "<b>hi</b>", "two\nlines", "*bold*", "[x](y)", "café", "tab\there", "a_b"}
 	for _, m := range bad {

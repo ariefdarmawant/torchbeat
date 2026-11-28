@@ -51,7 +51,7 @@ describe('descent and tavern paths', () => {
   it('puts the descent beside the hub and the tavern at its local default on the local preset', () => {
     const c = chainConfig({ network: 'local' });
     expect(c.descentPath).toBe('gno.land/r/tbdev/torchbeat/descent');
-    expect(c.tavernPath).toBe('gno.land/r/tbother/tavern');
+    expect(c.tavernPath).toBe('gno.land/r/tbother/tavern/v2');
   });
 
   it('has neither on Onyx without a hub or VITE_TB_TAVERN', () => {
@@ -71,7 +71,7 @@ describe('descent and tavern paths', () => {
 
   it('lets VITE_TB_TAVERN replace the local default, treating empty as unset', () => {
     expect(chainConfig({ network: 'local', tavern: 'gno.land/r/abc/tavern' }).tavernPath).toBe('gno.land/r/abc/tavern');
-    expect(chainConfig({ network: 'local', tavern: '' }).tavernPath).toBe('gno.land/r/tbother/tavern');
+    expect(chainConfig({ network: 'local', tavern: '' }).tavernPath).toBe('gno.land/r/tbother/tavern/v2');
   });
 
   it('refuses a tavern that is not a realm path', () => {

@@ -49,7 +49,7 @@ export type PostResult = { ok: true } | { ok: false; reason: PostReason; text: s
 export const TAVERN_TEXT: Record<PostReason, string> = {
   message: "Messages are 1 to 140 characters: letters, digits, spaces and . , ! ? ' -",
   'slow-down': 'One message every 5 blocks. Try again in a few seconds.',
-  'explore-first': 'Clear a room on the world map to join the conversation. Descent floors do not count.',
+  'explore-first': 'Clear a descent floor or a room to join the conversation.',
   session: 'Sign once more to enable the descent and chat.',
   network: 'Could not reach gno.land. Try again in a moment.',
   'no-signer': 'Sign in to post.',

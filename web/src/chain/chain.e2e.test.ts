@@ -82,7 +82,7 @@ const cfg: ChainConfig = {
   roomPrefix: 'gno.land/r/tbdev/torchbeat/rooms/',
   gnowebUrl: 'http://127.0.0.1:8888',
   descentPath: 'gno.land/r/tbdev/torchbeat/descent',
-  tavernPath: 'gno.land/r/tbother/tavern',
+  tavernPath: 'gno.land/r/tbother/tavern/v2',
 };
 const rpc = new Rpc(cfg.rpcUrl);
 const room = (slug: string) => ROOMS.find((r) => r.slug === slug)!;

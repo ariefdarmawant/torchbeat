@@ -27,7 +27,7 @@ ROOM_ORDER="cellar leap waltz gallery gate bridge"
 pkg_order() { # the deploy order, as paths under gno.land/
   PKG_ORDER="p/$NS/torchbeat/sim p/$NS/torchbeat/commit p/$NS/torchbeat/gen r/$NS/torchbeat/v1"
   for r in $ROOM_ORDER; do PKG_ORDER="$PKG_ORDER r/$NS/torchbeat/rooms/$r"; done
-  PKG_ORDER="$PKG_ORDER r/$NS/torchbeat/descent r/$TNS/tavern"
+  PKG_ORDER="$PKG_ORDER r/$NS/torchbeat/descent r/$TNS/tavern/v2"
 }
 NPKG=12   # sim, commit, gen, hub, six rooms, descent, tavern
 NSEND=18  # one addpkg each, then six Publish
@@ -91,7 +91,7 @@ grep -Eq "^[[:space:]]*playURL[[:space:]]*=[[:space:]]*\"$PLAY\"" "$BUILD/r/$NS/
 grep -Eq "^[[:space:]]*selfPath[[:space:]]*=[[:space:]]*\"/r/$NS/torchbeat/descent\"" "$BUILD/r/$NS/torchbeat/descent/render.gno" || fail "descent page does not name its own path"
 grep -Eq "^[[:space:]]*hubPath[[:space:]]*=[[:space:]]*\"/r/$NS/torchbeat/v1\"" "$BUILD/r/$NS/torchbeat/descent/render.gno" || fail "descent page does not link the deployed hub"
 grep -q "\"gno.land/p/$NS/torchbeat/gen\"" "$BUILD/r/$NS/torchbeat/descent/descent.gno" || fail "descent does not import the deployed gen"
-grep -q "hubPage  = \"/r/$NS/torchbeat/v1\"" "$BUILD/r/$TNS/tavern/tavern.gno" || fail "tavern does not point at the deployed hub"
+grep -q "hubPage  = \"/r/$NS/torchbeat/v1\"" "$BUILD/r/$TNS/tavern/v2/tavern.gno" || fail "tavern does not point at the deployed hub"
 [ -f "$BUILD/p/$NS/torchbeat/commit/README.md" ] || fail "commit README left out"
 LINT="$(cd "$BUILD" && gno lint ./... 2>&1)" || { echo "$LINT" >&2; fail "gno lint on the build"; }
 ok "build: $NPKG packages (gen and descent included) under $NS and $TNS, no placeholders, no tests, gno lint clean"
@@ -109,7 +109,7 @@ SW_OUT="$(GNOKEY="$TMP/bin/gnokey-forbidden" "$COPY/tools/deploy.sh" --dry-run -
   { echo "$SW_OUT" >&2; fail "dry run with swapped namespaces failed"; }
 grep -qx 'module = "gno.land/r/tbother/torchbeat/v1"' "$SWAP/r/tbother/torchbeat/v1/gnomod.toml" || fail "swap: hub module"
 grep -q '"gno.land/p/tbother/torchbeat/sim"' "$SWAP/r/tbother/torchbeat/v1/hub.gno" || fail "swap: hub imports sim from tbother"
-grep -q 'torchbeat "gno.land/r/tbother/torchbeat/v1"' "$SWAP/r/tbdev/tavern/tavern.gno" || fail "swap: tavern imports the tbother hub"
+grep -q 'torchbeat "gno.land/r/tbother/torchbeat/v1"' "$SWAP/r/tbdev/tavern/v2/tavern.gno" || fail "swap: tavern imports the tbother hub"
 [ ! -e "$SWAP/p/tbother/torchbeat/sim/.DS_Store" ] || fail "stray file copied into the build"
 ok "swapped namespaces map one to one; only .gno, gnomod.toml and README.md are copied"
 
@@ -181,7 +181,7 @@ PUBS="$(grep 'maketx call' <<<"$SENDS" | grep -- '-func Publish' | sed -n 's/.*-
 WANT=""; for r in $ROOM_ORDER; do WANT="$WANT""gno.land/r/$NS/torchbeat/rooms/$r "; done
 [ "$PUBS" = "$WANT" ] || { echo "$DRY" >&2; fail "Publish order: got '$PUBS' want '$WANT'"; }
 [ "$(grep -c 'qpkgmeta_json' <<<"$DRY")" -ge "$NPKG" ] || { echo "$DRY" >&2; fail "no status poll printed per package"; }
-grep -q "^# \[$NPKG/$NPKG\] gno.land/r/$TNS/tavern$" <<<"$DRY" || { echo "$DRY" >&2; fail "package count in the progress lines"; }
+grep -q "^# \[$NPKG/$NPKG\] gno.land/r/$TNS/tavern/v2$" <<<"$DRY" || { echo "$DRY" >&2; fail "package count in the progress lines"; }
 while IFS= read -r line; do
   fee="$(sed -n 's/.*-gas-fee \([0-9]*\)ugnot.*/\1/p' <<<"$line")"
   wanted="$(sed -n 's/.*-gas-wanted \([0-9]*\).*/\1/p' <<<"$line")"
@@ -189,7 +189,7 @@ while IFS= read -r line; do
   grep -q -- '-chainid onyx-1 ' <<<"$line" || fail "default chain id not onyx-1: $line"
   grep -q -- '-remote https://rpc.onyx.testnets.gno.land:443 ' <<<"$line" || fail "default remote not Onyx: $line"
   case "$line" in
-    *"-pkgpath gno.land/r/$TNS/tavern "*) grep -q ' tav$' <<<"$line" || fail "tavern not sent with --tavern-key: $line" ;;
+    *"-pkgpath gno.land/r/$TNS/tavern/v2 "*) grep -q ' tav$' <<<"$line" || fail "tavern not sent with --tavern-key: $line" ;;
     *) grep -q ' deployer$' <<<"$line" || fail "not sent with --key: $line" ;;
   esac
 done < <(grep 'maketx' <<<"$DRY")
@@ -215,11 +215,11 @@ fallback() { grep -- "-pkgpath $1 " <<<"$SENDS" | head -1 | sed -n 's/.*-gas-wan
 [ "$(fallback "gno.land/p/$NS/torchbeat/commit")" = 15000000 ] || fail "commit fallback not 15M"
 [ "$(fallback "gno.land/r/$NS/torchbeat/v1")" = 220000000 ] || fail "hub fallback not 220M"
 [ "$(fallback "gno.land/r/$NS/torchbeat/rooms/cellar")" = 40000000 ] || fail "room fallback not 40M"
-[ "$(fallback "gno.land/r/$TNS/tavern")" = 55000000 ] || fail "tavern fallback not 55M"
+[ "$(fallback "gno.land/r/$TNS/tavern/v2")" = 55000000 ] || fail "tavern fallback not 55M"
 [ "$(fallback "gno.land/p/$NS/torchbeat/gen")" = "$GEN_FALLBACK" ] || fail "gen fallback not $GEN_FALLBACK"
 [ "$(fallback "gno.land/r/$NS/torchbeat/descent")" = "$DESCENT_FALLBACK" ] || fail "descent fallback not $DESCENT_FALLBACK"
 grep -qx "VITE_TB_HUB=gno.land/r/$NS/torchbeat/v1" <<<"$DRY" || { echo "$DRY" >&2; fail "web env VITE_TB_HUB not printed"; }
-grep -qx "VITE_TB_TAVERN=gno.land/r/$TNS/tavern" <<<"$DRY" || { echo "$DRY" >&2; fail "web env VITE_TB_TAVERN not printed"; }
+grep -qx "VITE_TB_TAVERN=gno.land/r/$TNS/tavern/v2" <<<"$DRY" || { echo "$DRY" >&2; fail "web env VITE_TB_TAVERN not printed"; }
 grep -qx "VITE_TB_NETWORK=onyx" <<<"$DRY" || { echo "$DRY" >&2; fail "web env VITE_TB_NETWORK not printed"; }
 ok "dry run prints $NPKG addpkg (gen after commit, descent after the rooms), 6 Publish in order, fee = gas/1000, Onyx defaults, web env"
 
@@ -281,7 +281,7 @@ O="$(q qeval "$HUB.owner.Owner().String()")"
 grep -qF "$NS" <<<"$O" || { echo "$O" >&2; fail "hub admin is not the deployer"; }
 H="$(q qrender "$HUB:")"
 grep -qF "]($PLAY)" <<<"$H" || fail "hub home does not link the play URL"
-T="$(q qrender "gno.land/r/$TNS/tavern:")"
+T="$(q qrender "gno.land/r/$TNS/tavern/v2:")"
 grep -qF "(/r/$NS/torchbeat/v1)" <<<"$T" || { echo "$T" >&2; fail "tavern page does not link the deployed hub"; }
 DESCENT="gno.land/r/$NS/torchbeat/descent"
 DT="$(q qeval "$DESCENT.Today()")"

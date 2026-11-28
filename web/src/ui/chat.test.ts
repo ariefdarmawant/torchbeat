@@ -46,7 +46,7 @@ afterEach(() => {
 });
 
 describe('chatGate', () => {
-  const base = { tavern: true, online: true, signedIn: true, canSign: true, cleared: 1 as number | null, recordFailed: false };
+  const base = { tavern: true, online: true, signedIn: true, canSign: true, cleared: 1 as number | null, floors: 0 as number | null, recordFailed: false };
   it('picks the one state the panel shows, most blocking first', () => {
     expect(chatGate({ ...base, tavern: false })).toBe('no-tavern');
     expect(chatGate({ ...base, online: false })).toBe('offline');
@@ -57,6 +57,13 @@ describe('chatGate', () => {
     expect(chatGate({ ...base, cleared: null, recordFailed: true })).toBe('unchecked');
     expect(chatGate({ ...base, cleared: 0 })).toBe('not-clearer');
     expect(chatGate(base)).toBe('ready');
+  });
+
+  it('lets a descent floor stand in for a room', () => {
+    expect(chatGate({ ...base, cleared: 0, floors: 1 })).toBe('ready');
+    expect(chatGate({ ...base, cleared: null, floors: 3 })).toBe('ready');
+    expect(chatGate({ ...base, cleared: 0, floors: null })).toBe('checking');
+    expect(chatGate({ ...base, cleared: 0, floors: null, recordFailed: true })).toBe('unchecked');
   });
 });
 
@@ -218,12 +225,12 @@ describe('ChatPanel', () => {
     expect(q('chat-list').hidden).toBe(false);
 
     chat.update({ gate: 'guest' });
-    expect(state()).toContain('Players who cleared a room on the world map post here.');
+    expect(state()).toContain('Players who cleared a descent floor or a room post here.');
     act()!.click();
     expect(hooks.signin).toHaveBeenCalled();
 
     chat.update({ gate: 'not-clearer' });
-    expect(state()).toBe('Clear a room on the world map to join the conversation. Descent floors do not count.');
+    expect(state()).toBe('Clear a descent floor or a room to join the conversation.');
     expect(form.hidden).toBe(true);
 
     chat.update({ gate: 'renew' });

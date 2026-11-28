@@ -3,7 +3,7 @@ import type { HubCall, HubSigner } from './queue';
 import { NetError, SessionError, TxError } from './rpc';
 import { TAVERN_TEXT, TavernFeed, socketUrl, validPost, type TavernBatch, type TavernPost } from './tavern';
 
-const TAVERN = 'gno.land/r/tbother/tavern';
+const TAVERN = 'gno.land/r/tbother/tavern/v2';
 const ME = 'g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5';
 
 const post = (seq: number): TavernPost => ({ seq, author: ME, name: seq % 2 ? 'nym-arief123' : '', msg: `hello ${seq}`, height: 100 + seq });

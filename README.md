@@ -7,7 +7,7 @@ build. Only a replayed clear counts.
 
 ![Daily Descent floor 3: the hero by a spike trap, the side panel counting beat 8 of 240 and the all-time total](docs/media/play.png)
 
-**[Play it at torchbeat.vercel.app](https://torchbeat.vercel.app)** · live on the Onyx testnet: [hub](https://onyx.testnets.gno.land/r/g1tesdl67tx9xv8856gmtsh8mrj26kfjky8jwgcl/torchbeat/v1) · [Daily Descent](https://onyx.testnets.gno.land/r/g1tesdl67tx9xv8856gmtsh8mrj26kfjky8jwgcl/torchbeat/descent) · [Tavern](https://onyx.testnets.gno.land/r/g1tesdl67tx9xv8856gmtsh8mrj26kfjky8jwgcl/tavern)
+**[Play it at torchbeat.vercel.app](https://torchbeat.vercel.app)** · live on the Onyx testnet: [hub](https://onyx.testnets.gno.land/r/g1tesdl67tx9xv8856gmtsh8mrj26kfjky8jwgcl/torchbeat/v1) · [Daily Descent](https://onyx.testnets.gno.land/r/g1tesdl67tx9xv8856gmtsh8mrj26kfjky8jwgcl/torchbeat/descent) · [Tavern](https://onyx.testnets.gno.land/r/g1tesdl67tx9xv8856gmtsh8mrj26kfjky8jwgcl/tavern/v2)
 
 [Play it](#play-it) · [How it works](#how-it-works) · [Daily Descent](#daily-descent) · [Build a room](#build-a-room) · [Build on it](#build-on-it) · [Deploy](#deploy-your-own) · [Costs](#costs) · [Limits](#limits)
 
@@ -50,7 +50,8 @@ plays back as an animation drawn by the chain on the room's gno.land page.
 - **One signature to sign in.** After that, a session key signs every clear in
   the background, with no popups.
 - **The Tavern.** The game's chat is a realm in another namespace that only
-  dungeon clearers can post to, built on the hub's public read API.
+  players who cleared a room or a descent floor can post to, built on the hub's
+  and the descent's public read APIs.
 
 <p>
   <img src="docs/media/map-descent.png" alt="The map's first view: today's ten floors as small plans, marked cleared, next or locked" width="49%">
@@ -66,7 +67,7 @@ Open **https://torchbeat.vercel.app**. Guest play needs nothing; sign in with
 |---|---|
 | hub (world map, rooms, clears) | `gno.land/r/g1tesdl67tx9xv8856gmtsh8mrj26kfjky8jwgcl/torchbeat/v1` |
 | Daily Descent | `gno.land/r/g1tesdl67tx9xv8856gmtsh8mrj26kfjky8jwgcl/torchbeat/descent` |
-| Tavern | `gno.land/r/g1tesdl67tx9xv8856gmtsh8mrj26kfjky8jwgcl/tavern` |
+| Tavern | `gno.land/r/g1tesdl67tx9xv8856gmtsh8mrj26kfjky8jwgcl/tavern/v2` |
 | engine, floor generator, commit helper | `gno.land/p/g1tesdl67tx9xv8856gmtsh8mrj26kfjky8jwgcl/torchbeat/{sim,gen,commit}` |
 
 To run the client locally instead, you need Go (for the engine's WebAssembly
@@ -132,7 +133,7 @@ for the `local` preset and plays a clear through to VERIFIED.
                                                           ^ Publish (once)     | HasCleared,
                                                           |                    | RoomCounts, ...
                                          +----------------+---+     +----------v-----------+
-                                         | room realms        |     | r/<other>/tavern     |
+                                         | room realms        |     | r/<other>/tavern/v2  |
                                          | r/<author>/<room>  |     | only clearers post   |
                                          +--------------------+     +----------------------+
 ```
@@ -145,7 +146,7 @@ for the `local` preset and plays a clear through to VERIFIED.
 | `r/<ns>/torchbeat/v1` | the hub: room registry, world map, commit-reveal, rewards, boards, `Render`, read API |
 | `r/<ns>/torchbeat/rooms/*` | the six launch rooms, published through the same `Publish` as anyone's |
 | `r/<ns>/torchbeat/descent` | the Daily Descent: attempts, floor-by-floor commit-reveal, the day's board, streaks; no admin |
-| `r/<other>/tavern` | the game's chat, in another namespace: only dungeon clearers can post |
+| `r/<other>/tavern/v2` | the game's chat, in another namespace: only players who cleared a room or a descent floor can post |
 | `web/` | Vite, TypeScript and Canvas2D client, Adena and session signing, the Forge |
 
 **One engine, two builds.** The engine's `.gno` files are valid Go.
@@ -226,8 +227,9 @@ in [docs/costs.md](docs/costs.md#daily-descent).
 
 ## Tavern chat
 
-The Tavern (`r/<other>/tavern`) is the chat panel at the top of the right
-column. Anyone can read it. A player who has cleared at least one room posts by
+The Tavern (`r/<other>/tavern/v2`) is the chat panel at the top of the right
+column. Anyone can read it. A player who has cleared at least one room or one
+Daily Descent floor posts by
 typing and pressing Enter: up to 140 characters of letters, digits, spaces and
 `. , ! ? ' -`, at most one post every 5 blocks per player. The realm keeps the
 newest 50 posts. Posts are signed by the play key, so posting opens no popup.
@@ -275,7 +277,7 @@ world, boards and players as JSON through `vm/qeval`. The hub emits
 `RoomOpened`, `Clear` and `RoomHidden`. The descent realm answers `Today()`,
 `Board(day)`, `Attempt(addr)`, `Player(addr)` and `FloorBest(day, floor)` and
 emits `DescentFloor` and `DescentEnd`; the tavern answers `Since(seq)`. The
-tavern (`gno/r/tbother/tavern`) is a worked example from another namespace.
+tavern (`gno/r/tbother/tavern/v2`) is a worked example from another namespace.
 
 The read APIs, events, reason codes and a step-by-step tavern walkthrough are in
 [docs/build-on-torchbeat.md](docs/build-on-torchbeat.md). The commit-reveal

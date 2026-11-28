@@ -32,7 +32,7 @@ export interface ChainConfig {
 const HUB = 'gno.land/r/tbdev/torchbeat/v1';
 const ROOMS = 'gno.land/r/tbdev/torchbeat/rooms/';
 const HUB_PATH = /^gno\.land\/r\/([a-z][a-z0-9_]*)\/torchbeat\/v1$/;
-const TAVERN = 'gno.land/r/tbother/tavern';
+const TAVERN = 'gno.land/r/tbother/tavern/v2';
 const REALM_PATH = /^gno\.land\/r\/[a-z][a-z0-9_]*(\/[a-z][a-z0-9_]*)+$/;
 
 /** The descent realm beside a hub. */

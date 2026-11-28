@@ -353,7 +353,7 @@ async function main() {
     await say(second);
     const shown = await page.$$eval('.chat-list .post', (li) => li.map((l) => [l.querySelector('.who').textContent, l.querySelector('.msg').textContent]));
     check(shown.length === 2 && shown[0][1] === first && shown[1][1] === second, `the Tavern panel shows both posts, oldest first (${shown.map((x) => x.join(': ')).join(' | ')})`);
-    const since = run('gnokey', ['query', 'vm/qeval', '-remote', rpc, '-data', 'gno.land/r/tbother/tavern.Since(0)']);
+    const since = run('gnokey', ['query', 'vm/qeval', '-remote', rpc, '-data', 'gno.land/r/tbother/tavern/v2.Since(0)']);
     check(since.includes(first) && since.includes(player), 'the tavern realm holds the posts, by the player');
     await page.waitForFunction(() => document.querySelector('.chat-state').textContent !== 'Sending...', { timeout: 5000, polling: 50 });
     await sleep(300);

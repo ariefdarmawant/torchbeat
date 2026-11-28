@@ -37,7 +37,7 @@ ONYX_CHAIN=onyx-1
 ROOM_SLUGS="cellar leap waltz gallery gate bridge" # also the Publish order: each cell touches an earlier one
 SRC_PKGS="p/tbdev/torchbeat/sim p/tbdev/torchbeat/commit p/tbdev/torchbeat/gen r/tbdev/torchbeat/v1"
 for r in $ROOM_SLUGS; do SRC_PKGS="$SRC_PKGS r/tbdev/torchbeat/rooms/$r"; done
-SRC_PKGS="$SRC_PKGS r/tbdev/torchbeat/descent r/tbother/tavern"
+SRC_PKGS="$SRC_PKGS r/tbdev/torchbeat/descent r/tbother/tavern/v2"
 NPKG=$(wc -w <<<"$SRC_PKGS" | tr -d ' ')
 
 # gas_wanted per transaction; the fee is gas_wanted/1000 ugnot (Onyx's minimum
@@ -61,7 +61,7 @@ gas_for() {
     */torchbeat/v1) echo 220000000 ;;
     */torchbeat/rooms/*) echo 40000000 ;;
     */torchbeat/descent) echo 140000000 ;;
-    */tavern) echo 55000000 ;;
+    */tavern/v2) echo 55000000 ;;
     publish) echo 50000000 ;;
     *) echo "deploy: no gas figure for $1" >&2; exit 1 ;;
   esac
@@ -379,7 +379,7 @@ echo
 if [ "$DRY" = 1 ]; then echo "# dry run: nothing was sent"; else echo "# deployed"; fi
 echo "# hub:     $HUB"
 echo "# descent: gno.land/r/$NS/torchbeat/descent (the client finds it beside the hub)"
-echo "# tavern:  gno.land/r/$TNS/tavern"
+echo "# tavern:  gno.land/r/$TNS/tavern/v2"
 echo "# Build the web client (web/.env.local or the shell) with:"
 case "$CHAIN" in
   "$ONYX_CHAIN") preset=onyx preset_rpc="$ONYX_REMOTE" ;;
@@ -395,4 +395,4 @@ else
   echo "# chain $CHAIN has no web preset: the client knows onyx-1 (onyx) and dev (local) only" >&2
 fi
 echo "VITE_TB_HUB=$HUB"
-echo "VITE_TB_TAVERN=gno.land/r/$TNS/tavern"
+echo "VITE_TB_TAVERN=gno.land/r/$TNS/tavern/v2"

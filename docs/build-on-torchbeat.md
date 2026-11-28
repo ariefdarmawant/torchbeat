@@ -16,7 +16,7 @@ rooms:   gno.land/r/tbdev/torchbeat/rooms/<name>   (launch rooms)
          gno.land/r/<author>/<name>               (Forge rooms)
 descent: gno.land/r/tbdev/torchbeat/descent       (the Daily Descent)
 gen:     gno.land/p/tbdev/torchbeat/gen           (its floor generator)
-tavern:  gno.land/r/tbother/tavern
+tavern:  gno.land/r/tbother/tavern/v2
 ```
 
 A room's ID is its realm's package path, for example
@@ -83,19 +83,23 @@ Each is emitted by the hub with `chain.Emit`. Read them from transaction results
 
 ## The tavern, step by step
 
-`gno/r/tbother/tavern/tavern.gno` is a short message board in a different
+`gno/r/tbother/tavern/v2/tavern.gno` is a short message board in a different
 namespace from the hub, deployed from a second key. It shows the two things a
 consumer realm usually needs: a gate on a Torchbeat record, and live stats in
 its own page.
 
-1. Import the hub like any package:
+1. Import the hub (and the descent, for its records) like any package:
 
    ```go
-   import torchbeat "gno.land/r/tbdev/torchbeat/v1"
+   import (
+   	"gno.land/r/tbdev/torchbeat/descent"
+   	torchbeat "gno.land/r/tbdev/torchbeat/v1"
+   )
    ```
 
-2. Gate an action on the record. `Post` refuses anyone who has not cleared a
-   room. The caller comes from `cur.Previous()`, never from an argument:
+2. Gate an action on the record. `Post` refuses anyone who has cleared neither
+   a room nor a Daily Descent floor. The caller comes from `cur.Previous()`,
+   never from an argument:
 
    ```go
    func Post(cur realm, msg string) {
@@ -103,7 +107,7 @@ its own page.
    		panic("message")
    	}
    	caller := cur.Previous().Address()
-   	if torchbeat.RoomsCleared(caller) < 1 {
+   	if torchbeat.RoomsCleared(caller) < 1 && deepestOf(descent.Player(caller.String())) < 1 {
    		panic("explore first")
    	}
    	submit(caller, msg) // the 5-block cooldown, then the ring of 50
@@ -111,7 +115,10 @@ its own page.
    ```
 
    Validate your own input before the hub call, as above: it is cheaper to
-   refuse a bad message than to read state first.
+   refuse a bad message than to read state first. `deepestOf` reads the
+   `"deepest"` field that always opens the descent's `Player` JSON. The first
+   tavern (`r/<ns>/tavern`, still on Onyx) gated on rooms only; packages cannot
+   change, so the descent-aware gate shipped as `tavern/v2`.
 
 3. Read stats at render time, so they stay current without your realm storing
    copies:

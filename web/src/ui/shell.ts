@@ -144,6 +144,9 @@ export class Shell {
   private claimedName: string | null = null;
   /** The account's record could not be read (hub unreachable or failing): the chat lets the realm decide. */
   private recordFailed = false;
+  /** The account's deepest descent floor on chain (lets it post in the Tavern); null until read. */
+  private descentDeepest: number | null = null;
+  private deepestFailed = false;
   private needsSignin = false;
   private trayTimer = 0;
   private lastClear: GuestRun | null = null;
@@ -522,7 +525,8 @@ export class Shell {
         signedIn,
         canSign: !!a?.chatSigner(),
         cleared: this.player ? this.player.cleared : null,
-        recordFailed: this.recordFailed,
+        floors: this.descentReader ? this.descentDeepest : 0,
+        recordFailed: this.recordFailed || this.deepestFailed,
       }),
       loaded: this.tavern?.loaded ?? false,
       me: signedIn ? a!.master : null,
@@ -598,6 +602,7 @@ export class Shell {
       this.recordFailed = true;
       return this.syncChat();
     }
+    void this.refreshDeepest(a);
     try {
       const info = await this.hub.playerData(a.master);
       if (this.account !== a) return;
@@ -615,6 +620,22 @@ export class Shell {
     this.app.setSkin(this.skinFor());
     this.updateChips();
     this.refreshWorldView();
+  }
+
+  /** Reads the account's deepest descent floor for the Tavern gate; a failed read leaves it to the realm. */
+  private async refreshDeepest(a: Account): Promise<void> {
+    if (!this.descentReader) return;
+    try {
+      const n = await this.descentReader.deepest(a.master);
+      if (this.account !== a) return;
+      this.descentDeepest = Math.max(n, this.descentDeepest ?? 0);
+      this.deepestFailed = false;
+    } catch (e) {
+      console.warn('torchbeat: descent Player', e);
+      if (this.account !== a) return;
+      this.deepestFailed = true;
+    }
+    this.syncChat();
   }
 
   /** The header name; "no name" only when r/sys/users said so (a lookup that failed is asked again next refresh). */
@@ -639,6 +660,8 @@ export class Shell {
     this.nameKnown = false;
     this.claimedName = null;
     this.recordFailed = false;
+    this.descentDeepest = null;
+    this.deepestFailed = false;
     this.nym = { value: '', error: null, href: null, price: this.nym.price };
     this.desk.setAccount(a);
   }
@@ -1129,7 +1152,12 @@ export class Shell {
     const prev = this.boardSubmit;
     const landed = st.onChain > 0 && (prev?.id !== st.id || prev.onChain !== st.onChain);
     this.boardSubmit = st;
-    if (landed) this.boardRefresh?.landed();
+    if (landed) {
+      this.boardRefresh?.landed();
+      // A landed floor is a verified descent clear: the Tavern opens without another read.
+      this.descentDeepest = Math.max(this.descentDeepest ?? 0, st.onChain);
+      this.syncChat();
+    }
     this.syncBoard();
     const run = this.descent?.run;
     if (!run || st.day !== run.day || st.id !== run.id) return;

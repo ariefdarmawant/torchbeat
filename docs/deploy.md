@@ -67,7 +67,7 @@ What it does:
    ```
    VITE_TB_NETWORK=onyx
    VITE_TB_HUB=gno.land/r/g1youraddress.../torchbeat/v1
-   VITE_TB_TAVERN=gno.land/r/g1youraddress.../tavern
+   VITE_TB_TAVERN=gno.land/r/g1youraddress.../tavern/v2
    ```
 
    The client finds the descent beside the hub

@@ -18,7 +18,7 @@ CHAIN=dev
 
 HUB=gno.land/r/tbdev/torchbeat/v1
 ROOMS=gno.land/r/tbdev/torchbeat/rooms
-TAVERN=gno.land/r/tbother/tavern
+TAVERN=gno.land/r/tbother/tavern/v2
 DESCENT=gno.land/r/tbdev/torchbeat/descent
 GEN=gno.land/p/tbdev/torchbeat/gen
 OUT_DIR="$ROOT/tools/e2e-out"

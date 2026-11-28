@@ -13,7 +13,7 @@ export const DESCENT = 'gno.land/r/tbdev/torchbeat/descent';
 export const DAY = 20784;
 export const WINDOW = 600;
 /** The allowed paths a play key needs on the local preset. */
-export const ALL_PATHS = ['vm/exec:gno.land/r/tbdev/torchbeat/v1', `vm/exec:${DESCENT}`, 'vm/exec:gno.land/r/tbother/tavern'];
+export const ALL_PATHS = ['vm/exec:gno.land/r/tbdev/torchbeat/v1', `vm/exec:${DESCENT}`, 'vm/exec:gno.land/r/tbother/tavern/v2'];
 
 export function memStorage() {
   const m = new Map<string, string>();

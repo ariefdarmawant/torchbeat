@@ -133,6 +133,13 @@ export class DescentReader {
     return readAttempt(await this.read(`Attempt(${q(addr)})`));
   }
 
+  /** The player's deepest floor on any day (Player().deepest), 0 if none. Never cached. */
+  async deepest(addr: string): Promise<number> {
+    const v = (await this.read(`Player(${q(addr)})`)) as { deepest?: unknown };
+    if (!isNat(v?.deepest)) bad('Player().deepest');
+    return v.deepest as number;
+  }
+
   /** The player's best attempt of `day` on chain, or null. Never cached. */
   async dayBest(addr: string, day: number): Promise<ChainDayBest | null> {
     const v = (await this.read(`Player(${q(addr)})`)) as { days?: unknown };

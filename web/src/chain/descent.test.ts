@@ -44,6 +44,16 @@ describe('DescentReader', () => {
     expect(await r.dayBest(ME, 20782)).toBeNull();
   });
 
+  it("reads the player's deepest floor from Player(), 0 for a stranger", async () => {
+    const q = fakeQuery({
+      [`${D}.Player("${ME}")`]: '{"deepest":5,"streak":1,"longest":1,"total":7,"played":2,"days":[]}',
+      [`${D}.Player("g1other")`]: '{"deepest":0,"streak":0,"longest":0,"total":0,"played":0,"days":[]}',
+    });
+    const r = new DescentReader(q, cfg);
+    expect(await r.deepest(ME)).toBe(5);
+    expect(await r.deepest('g1other')).toBe(0);
+  });
+
   it('prefetches a floor best, keeps it per day and floor, and serves it synchronously', async () => {
     let calls = 0;
     const fb = '{"owner":"' + ME + '","beats":18,"damage":0,"height":44,"log":"344841144444333344","relic":0,"hp":3}';

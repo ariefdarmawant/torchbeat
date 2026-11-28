@@ -321,7 +321,7 @@ describe('KeyHubSigner in session mode', () => {
     // A tavern post while a descent commit is on its way: both sign with the one session account.
     await Promise.all([
       signer.send({ pkg: cfg.descentPath!, func: 'Commit', args: ['ab'.repeat(32)] }),
-      signer.send({ pkg: 'gno.land/r/tbother/tavern', func: 'Post', args: ['hi'] }),
+      signer.send({ pkg: 'gno.land/r/tbother/tavern/v2', func: 'Post', args: ['hi'] }),
     ]);
     expect(n.broadcasts).toHaveLength(2);
     const first = await sigAt(sess.privateKey, n.broadcasts[0]!, '5');
@@ -469,7 +469,7 @@ describe('KeyHubSigner in session mode', () => {
 
 describe('allowed paths', () => {
   const local = chainConfig({ network: 'local' });
-  const all = ['vm/exec:gno.land/r/tbdev/torchbeat/v1', 'vm/exec:gno.land/r/tbdev/torchbeat/descent', 'vm/exec:gno.land/r/tbother/tavern'];
+  const all = ['vm/exec:gno.land/r/tbdev/torchbeat/v1', 'vm/exec:gno.land/r/tbdev/torchbeat/descent', 'vm/exec:gno.land/r/tbother/tavern/v2'];
 
   it('allows the hub, the descent and the tavern, leaving out what the build has not set', () => {
     expect(sessionTerms(local).allowPaths).toEqual(all);

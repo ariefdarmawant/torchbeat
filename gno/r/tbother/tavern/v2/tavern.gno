@@ -1,6 +1,6 @@
 // Package tavern is a short message board built on Torchbeat from another
-// namespace: only players the hub records as having cleared at least one room
-// may post, and every post is shown with its author's live stats read from
+// namespace: only players who have cleared at least one room of the hub or one
+// floor of the Daily Descent may post, and every post is shown with its author's live stats read from
 // the hub. An author may post once every 5 blocks, the board keeps the newest
 // 50, and Since lets a polling client read what it has not seen yet.
 package tavern
@@ -13,6 +13,7 @@ import (
 	"gno.land/p/nt/avl/v0"
 	"gno.land/p/nt/markdown/sanitize/v0"
 	"gno.land/r/sys/users"
+	"gno.land/r/tbdev/torchbeat/descent"
 	torchbeat "gno.land/r/tbdev/torchbeat/v1"
 )
 
@@ -42,17 +43,31 @@ var lastPost avl.Tree
 
 // Post puts msg on the board for the caller, at most once every 5 blocks
 // ("slow down"): 1 to 140 characters of letters, digits, spaces and . , ! ? ' -
-// ("message"), from a player who has cleared at least one Torchbeat room
-// ("explore first").
+// ("message"), from a player who has cleared at least one Torchbeat room or
+// one Daily Descent floor ("explore first").
 func Post(cur realm, msg string) {
 	if !validMessage(msg) {
 		panic("message")
 	}
 	caller := cur.Previous().Address()
-	if torchbeat.RoomsCleared(caller) < 1 {
+	if torchbeat.RoomsCleared(caller) < 1 && deepestOf(descent.Player(caller.String())) < 1 {
 		panic("explore first")
 	}
 	submit(caller, msg)
+}
+
+// deepestOf reads "deepest" from the descent's Player JSON, which always opens
+// with that field; anything else reads as 0.
+func deepestOf(js string) int {
+	const head = `{"deepest":`
+	if !strings.HasPrefix(js, head) {
+		return 0
+	}
+	n := 0
+	for i := len(head); i < len(js) && js[i] >= '0' && js[i] <= '9'; i++ {
+		n = n*10 + int(js[i]-'0')
+	}
+	return n
 }
 
 func validMessage(s string) bool {
@@ -162,7 +177,7 @@ func userName(a address) string {
 func Render(path string) string {
 	var b strings.Builder
 	b.WriteString("# The Tavern\n\n")
-	b.WriteString("*Smoke, low beams and the smell of torch pitch. Only those who have cleared a room of the [Torchbeat](" +
+	b.WriteString("*Smoke, low beams and the smell of torch pitch. Only those who have cleared a room or a Daily Descent floor of the [Torchbeat](" +
 		hubPage + ") dungeon may speak here. Call `Post` with up to 140 characters.*\n\n")
 	if newest == 0 {
 		b.WriteString("No one has spoken yet.\n")

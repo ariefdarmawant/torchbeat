@@ -2,7 +2,7 @@
 
 What Torchbeat's on-chain code promises, what it does not, and what nobody has
 checked yet. Paths are in the source tree's placeholder namespaces
-(`gno.land/p/tbdev/...`, `gno.land/r/tbdev/...`, `gno.land/r/tbother/tavern`);
+(`gno.land/p/tbdev/...`, `gno.land/r/tbdev/...`, `gno.land/r/tbother/tavern/v2`);
 `tools/deploy.sh` rewrites them to yours. The Daily Descent has its own
 paragraph under [What the chain enforces](#what-the-chain-enforces) and a
 section under [What it does not promise](#the-daily-descent).
