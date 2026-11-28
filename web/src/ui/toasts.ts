@@ -101,7 +101,7 @@ export function descentTrayRow(st: SubmitState | null, href: string): TrayRow | 
       return { ...row, label: `Saving floor ${st.onChain + 1}`, detail: `${st.onChain} of ${floorsText(st.floors)} verified` };
     case 'caught-up':
     case 'done':
-      return { ...row, id: `descent:${st.id}:${st.onChain}`, tone: 'ok', label: 'VERIFIED', detail: `${floorsText(st.onChain)} on gno.land`, link: true, href };
+      return { ...row, id: `descent:${st.id}:${st.onChain}`, tone: 'ok', label: 'VERIFIED', detail: `${floorsText(st.onChain)} verified`, link: true, href };
     case 'busy':
       return { ...row, tone: 'pending', label: 'Another tab is sending' };
     case 'waiting-day':

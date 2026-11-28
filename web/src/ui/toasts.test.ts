@@ -81,7 +81,7 @@ describe('descent tray row', () => {
   it('says which floor is being saved, then VERIFIED per landed floor with the descent page', () => {
     expect(descentTrayRow(st({ onChain: 2, floors: 4 }), href)).toMatchObject({ id: 'descent:at1', room: 'Daily Descent', tone: 'busy', label: 'Saving floor 3', detail: '2 of 4 floors verified' });
     const ok = descentTrayRow(st({ status: 'caught-up', onChain: 3, floors: 3 }), href)!;
-    expect(ok).toMatchObject({ id: 'descent:at1:3', tone: 'ok', label: 'VERIFIED', detail: '3 floors on gno.land', link: true, href });
+    expect(ok).toMatchObject({ id: 'descent:at1:3', tone: 'ok', label: 'VERIFIED', detail: '3 floors verified', link: true, href });
     expect(descentTrayRow(st({ status: 'done', onChain: 10, floors: 10 }), href)).toMatchObject({ id: 'descent:at1:10', label: 'VERIFIED' });
   });
 
