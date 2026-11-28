@@ -137,4 +137,17 @@ describe('Tray', () => {
     tray.render([], null, descentTrayRow({ status: 'caught-up', day: 1, attempt: 1, id: 'z', onChain: 1, floors: 1 }, 'https://gno.example/descent'));
     expect((root.find((e) => e.tagName === 'A') as unknown as { href: string }).href).toBe('https://gno.example/descent');
   });
+
+  it('leaves the cards alone when a redraw changes nothing, and fades in only new cards', () => {
+    const root = mk();
+    const tray = new Tray(root as unknown as HTMLElement, hooks);
+    tray.render([item({ id: 'a', state: 'committing' })], 'Play key');
+    const first = root.byClass('row')[0]!;
+    tray.render([item({ id: 'a', state: 'committing' })], 'Play key');
+    expect(root.byClass('row')[0]).toBe(first);
+    tray.render([item({ id: 'a', state: 'committed' }), item({ id: 'b', state: 'queued' })], 'Play key');
+    const [a, b] = root.byClass('row');
+    expect(a!.classList.contains('kept')).toBe(true);
+    expect(b!.classList.contains('kept')).toBe(false);
+  });
 });

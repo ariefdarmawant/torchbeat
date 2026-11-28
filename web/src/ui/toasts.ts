@@ -142,6 +142,9 @@ export class Tray {
   private okSince = new Map<string, number>();
   private last: [QueueItem[], string | null, TrayRow | null | undefined] = [[], null, null];
   private fade: ReturnType<typeof setTimeout> | undefined;
+  /** What is on screen: redrawing the same rows would replay their fade-in on every poll. */
+  private drawn = '';
+  private drawnIds = new Set<string>();
 
   constructor(
     private readonly root: HTMLElement,
@@ -166,11 +169,15 @@ export class Tray {
     const rows = all.filter((r) => r.tone !== 'ok' || now - this.okSince.get(r.id)! < OK_MS).slice(-MAX_ROWS);
     this.scheduleFade(rows, now);
     this.root.hidden = rows.length === 0;
-    if (rows.length === 0) return;
+    const sig = JSON.stringify([modeLabel, rows]);
+    if (sig === this.drawn) return;
+    this.drawn = sig;
+    if (rows.length === 0) return void (this.drawnIds = new Set());
     const head = document.createElement('header');
     head.append(Object.assign(document.createElement('span'), { textContent: 'Saves to gno.land' }));
     if (modeLabel) head.append(Object.assign(document.createElement('span'), { className: 'mode', textContent: modeLabel }));
     const list = rows.map((r) => this.row(r));
+    this.drawnIds = new Set(rows.map((r) => r.id));
     this.root.replaceChildren(head, ...list);
   }
 
@@ -183,7 +190,8 @@ export class Tray {
 
   private row(r: TrayRow): HTMLElement {
     const el = document.createElement('div');
-    el.className = `row tone-${r.tone}`;
+    // A card already on screen keeps still; only a new one fades in.
+    el.className = `row tone-${r.tone}${this.drawnIds.has(r.id) ? ' kept' : ''}`;
     el.dataset.id = r.id;
     el.dataset.state = r.label;
     const main = document.createElement('div');

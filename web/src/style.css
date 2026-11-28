@@ -1187,6 +1187,10 @@ body[data-world] #tray {
   animation: fade 200ms both;
 }
 
+#tray .row.kept {
+  animation: none;
+}
+
 #tray .row-main {
   display: flex;
   justify-content: space-between;
