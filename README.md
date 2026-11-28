@@ -7,11 +7,13 @@ build. Only a replayed clear counts.
 
 ![Daily Descent floor 3: the hero by a spike trap, the side panel counting beat 8 of 240 and the all-time total](docs/media/play.png)
 
+**[Play it at torchbeat.vercel.app](https://torchbeat.vercel.app)** · live on the Onyx testnet: [hub](https://onyx.testnets.gno.land/r/g1tesdl67tx9xv8856gmtsh8mrj26kfjky8jwgcl/torchbeat/v1) · [Daily Descent](https://onyx.testnets.gno.land/r/g1tesdl67tx9xv8856gmtsh8mrj26kfjky8jwgcl/torchbeat/descent) · [Tavern](https://onyx.testnets.gno.land/r/g1tesdl67tx9xv8856gmtsh8mrj26kfjky8jwgcl/tavern)
+
 [Play it](#play-it) · [How it works](#how-it-works) · [Daily Descent](#daily-descent) · [Build a room](#build-a-room) · [Build on it](#build-on-it) · [Deploy](#deploy-your-own) · [Costs](#costs) · [Limits](#limits)
 
 An entry for the gno.land Gnome Tavern hackathon, built and tested on gno
-v1.8.0-rc.1, the version the Onyx testnet runs. The game is not deployed on
-Onyx yet (see [What has been checked](#what-has-been-checked)).
+v1.8.0-rc.1, the version the Onyx testnet runs, and deployed there on
+2026-11-28.
 
 ## What it is
 
@@ -57,7 +59,18 @@ plays back as an animation drawn by the chain on the room's gno.land page.
 
 ## Play it
 
-Run the client locally. It needs Go (for the engine's WebAssembly build) and
+Open **https://torchbeat.vercel.app**. Guest play needs nothing; sign in with
+[Adena](https://adena.app) on the Onyx testnet to save clears on chain.
+
+| | Onyx package path |
+|---|---|
+| hub (world map, rooms, clears) | `gno.land/r/g1tesdl67tx9xv8856gmtsh8mrj26kfjky8jwgcl/torchbeat/v1` |
+| Daily Descent | `gno.land/r/g1tesdl67tx9xv8856gmtsh8mrj26kfjky8jwgcl/torchbeat/descent` |
+| Tavern | `gno.land/r/g1tesdl67tx9xv8856gmtsh8mrj26kfjky8jwgcl/tavern` |
+| engine, floor generator, commit helper | `gno.land/p/g1tesdl67tx9xv8856gmtsh8mrj26kfjky8jwgcl/torchbeat/{sim,gen,commit}` |
+
+To run the client locally instead, you need Go (for the engine's WebAssembly
+build) and Node. It needs Go (for the engine's WebAssembly build) and
 Node.
 
 ```sh
@@ -365,10 +378,16 @@ client now sets gas and fee itself from a simulation at the live gas price; and
 Adena can report a transaction as rejected after broadcasting it, so the client
 checks the chain before it trusts the wallet's answer.
 
+Deployed on Onyx on 2026-11-28 with `tools/deploy.sh`: all 12 packages were
+enabled by the approver and the six rooms published, for 50.48 GNOT in all
+(deposits and fees, against the 50.5 estimated). The hub's, the descent's and
+the tavern's pages render on gnoweb with the play link, and the hosted client
+reads the hub, the board and the Tavern.
+
 Not checked yet:
 
-- the game deployed on Onyx, including the approver enabling its packages (the
-  enable gas in [docs/costs.md](docs/costs.md) was measured locally);
+- signing in with Adena on the hosted client and saving a clear and a descent
+  to the deployed game;
 - the play key revoke at sign-out, and the Forge's `Publish`, with a real
   Adena wallet.
 
