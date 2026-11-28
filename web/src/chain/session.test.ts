@@ -76,9 +76,12 @@ function fakeNode(
     simError?: (tx: Tx) => { error: unknown; log: string } | null;
     /** ugnot each simulation locks as a storage deposit (a StorageDepositEvent). */
     deposit?: number;
+    /** The first this many single-session lookups answer "not found" (a node a block behind). */
+    lagLookups?: number;
   } = {},
 ) {
   let height = 100;
+  let lag = opts.lagLookups ?? 0;
   const broadcasts: string[] = [];
   const simulated: Tx[] = [];
   const calls: string[] = [];
@@ -103,7 +106,7 @@ function fakeNode(
       });
       const m = /^auth\/accounts\/(\w+)\/session\/(\w+)$/.exec(path);
       if (m) {
-        const s = opts.sessions?.find((x) => x.address === m[2]);
+        const s = lag-- > 0 ? undefined : opts.sessions?.find((x) => x.address === m[2]);
         if (!s) return abci(b.id, null, { '@type': '/std.SessionNotFoundError' }, 'session not found');
         return abci(b.id, JSON.stringify(render(m[1]!, s)));
       }
@@ -304,6 +307,23 @@ describe('KeyHubSigner in session mode', () => {
     const resigned = await w.signTransaction({ ...tx, signatures: [] }, signDocMessages, { accountNumber: '47', sequence });
     return { mine: tx.signatures[0]!.signature, at: resigned.signatures[0]!.signature };
   }
+
+  it('waits out a node a block behind that does not show a new play key yet', async () => {
+    const sess = await newSessionKey();
+    const n = fakeNode({ sessions: [{ address: sess.address }], lagLookups: 2 });
+    const signer = new KeyHubSigner({ rpc: n.rpc, cfg, master: MASTER, privateKey: sess.privateKey, session: true, sleep: async () => {} });
+    await signer.send({ pkg: cfg.descentPath!, func: 'Start', args: [] });
+    expect(n.broadcasts).toHaveLength(1);
+  });
+
+  it('still calls a key the chain never shows unknown, after a few looks', async () => {
+    const sess = await newSessionKey();
+    const n = fakeNode({ sessions: [] });
+    const signer = new KeyHubSigner({ rpc: n.rpc, cfg, master: MASTER, privateKey: sess.privateKey, session: true, sleep: async () => {} });
+    await expect(signer.send({ pkg: cfg.descentPath!, func: 'Start', args: [] })).rejects.toThrow('unknown session');
+    expect(n.calls.filter((c) => /\/session\//.test(c)).length).toBeGreaterThan(1);
+    expect(n.broadcasts).toHaveLength(0);
+  });
 
   it('calls the realm a call names (the descent, the tavern), else the hub', async () => {
     const sess = await newSessionKey();

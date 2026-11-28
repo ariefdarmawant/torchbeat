@@ -155,7 +155,18 @@ export interface KeySignerOptions {
   now?: () => number;
   /** The session's allowed paths as the chain holds them (session mode). */
   allowPaths?: string[];
+  /** Tests: the wait between lookups of a session a node does not show yet. */
+  sleep?: (ms: number) => Promise<void>;
 }
+
+/**
+ * Looks at a session the node does not show this many times, LOOKUP_GAP_MS
+ * apart, before calling it unknown: Onyx's public RPC spreads requests over
+ * nodes that can be a block apart, so a play key just made can be missing on
+ * the next read (seen 2026-11-28: the first renewed key was marked dead).
+ */
+const LOOKUPS = 4;
+const LOOKUP_GAP_MS = 1000;
 
 /** The chain refused a signature: the account's sequence moved under us (another tab, a tx we did not see). */
 const WRONG_SEQUENCE = /verify correct account, sequence/;
@@ -193,7 +204,11 @@ export class KeyHubSigner implements HubSigner {
       return { acct };
     }
     const sessionAddr = await this.address();
-    const s = await rpc.session(master, sessionAddr);
+    let s = await rpc.session(master, sessionAddr);
+    for (let i = 1; !s && i < LOOKUPS; i++) {
+      await (this.o.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms))))(LOOKUP_GAP_MS);
+      s = await rpc.session(master, sessionAddr);
+    }
     if (!s) throw new SessionError('unknown session');
     if (s.expiresAt && s.expiresAt <= this.now() + 30) throw new SessionError(`session expired at ${s.expiresAt}`);
     return { acct: s, sessionAddr, session: s };
