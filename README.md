@@ -34,8 +34,17 @@ plays back as an animation drawn by the chain on the room's gno.land page.
 - **Rooms are realms.** Anyone can paint a room in the Forge and publish it
   from their own namespace onto the map. Rooms are data: no room code runs
   while anyone plays.
-- **A new descent every day.** Ten floors a UTC day with a board the chain
-  keeps by replaying every counted floor, plus your streak and all-time totals.
+- **A new descent every day, with no admin.** The descent realm draws each
+  day's ten floors itself from the chain's date, so nobody uploads a map and
+  nobody can change one. Its board, your streak and all-time totals all come
+  from replayed floors.
+- **Every floor is proven clearable.** Each floor is laid around a route the
+  generator walks first. All 14,970 floors through 2030-12-31 were replayed
+  with that route and clear with zero damage (see
+  [Every floor can be cleared](#daily-descent)).
+- **Routes can't be stolen in flight.** A clear is committed first and its
+  inputs revealed in a later block, so nobody can copy a new route out of the
+  mempool. On a tie, the earlier clear ranks first.
 - **One signature to sign in.** After that, a session key signs every clear in
   the background, with no popups.
 - **The Tavern.** The game's chat is a realm in another namespace that only
