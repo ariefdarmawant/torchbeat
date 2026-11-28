@@ -51,7 +51,7 @@ import {
 import type { Atlas } from '../render/atlas';
 import type { Forge } from '../forge/editor';
 import { WorldScreen, type PickCell, type RoomDetails, type WorldModel } from './world';
-import { Notices, Tray, reasonText } from './toasts';
+import { descentTrayRow, Notices, Tray, reasonText } from './toasts';
 import { NYM_INPUT_ID, canClaimName, renderSignin, signOutNotice, signinStep, type SigninAction, type SigninView } from './signin';
 import { ChatPanel, chatGate } from './chat';
 import { dareUrl, descentDareUrl, parseDare, parseDescentDare, type Dare, type DescentDare, type DescentDareLimits } from './dare';
@@ -147,6 +147,8 @@ export class Shell {
   /** The account's deepest descent floor on chain (lets it post in the Tavern); null until read. */
   private descentDeepest: number | null = null;
   private deepestFailed = false;
+  /** Descent attempts this page sent floors of: only their VERIFIED shows in the tray, not a reload's. */
+  private descentSent = new Set<string>();
   private needsSignin = false;
   private trayTimer = 0;
   private lastClear: GuestRun | null = null;
@@ -1152,6 +1154,8 @@ export class Shell {
     const prev = this.boardSubmit;
     const landed = st.onChain > 0 && (prev?.id !== st.id || prev.onChain !== st.onChain);
     this.boardSubmit = st;
+    if (st.status === 'submitting' && st.id) this.descentSent.add(st.id);
+    this.renderTray();
     if (landed) {
       this.boardRefresh?.landed();
       // A landed floor is a verified descent clear: the Tavern opens without another read.
@@ -1413,7 +1417,10 @@ export class Shell {
     const acct = this.account;
     const items = acct?.items() ?? [];
     const label = acct?.mode === 'session' ? 'Play key' : acct?.mode === 'wallet' ? 'Each save asks Adena.' : acct?.mode === 'direct' ? 'Dev key' : null;
-    this.tray.render(items, label);
+    const bs = acct && this.cfg.descentPath ? this.boardSubmit : null;
+    const st = bs && (bs.status === 'caught-up' || bs.status === 'done') && !this.descentSent.has(bs.id ?? '') ? null : bs;
+    const page = `${this.cfg.gnowebUrl}${(this.cfg.descentPath ?? '').replace(/^gno\.land/, '')}:player/${acct?.master ?? ''}`;
+    this.tray.render(items, label, descentTrayRow(st, page));
     // The queue announces only some steps: poll while anything is in flight.
     const active = items.some((i) => ['queued', 'committing', 'committed', 'revealing'].includes(i.state));
     clearTimeout(this.trayTimer);

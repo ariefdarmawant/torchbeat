@@ -4,6 +4,8 @@
 
 import { holdsCommit } from '../chain/hold';
 import type { QueueItem } from '../chain/queue';
+import type { SubmitState } from '../chain/descentq';
+import { RENEW_LINE } from './descentnote';
 
 export type TrayTone = 'pending' | 'busy' | 'ok' | 'bad' | 'parked';
 
@@ -20,6 +22,8 @@ export interface TrayRow {
   blocks: boolean;
   /** Link to the room page on gnoweb. */
   link: boolean;
+  /** Where the link goes instead of the room page (the descent's). */
+  href?: string;
 }
 
 const REASONS: Record<string, string> = {
@@ -82,6 +86,37 @@ export function trayRow(item: QueueItem, roomName: (id: string) => string): Tray
   }
 }
 
+const floorsText = (n: number) => `${n} ${n === 1 ? 'floor' : 'floors'}`;
+
+/**
+ * The tray row for the descent attempt being sent, or null when nothing is
+ * being sent. A VERIFIED row's id carries the count on chain, so each floor
+ * that lands stamps (and later fades) on its own.
+ */
+export function descentTrayRow(st: SubmitState | null, href: string): TrayRow | null {
+  if (!st?.id) return null;
+  const row: TrayRow = { id: `descent:${st.id}`, roomID: '', room: 'Daily Descent', tone: 'busy', label: '', retry: false, blocks: false, link: false };
+  switch (st.status) {
+    case 'submitting':
+      return { ...row, label: `Saving floor ${st.onChain + 1}`, detail: `${st.onChain} of ${floorsText(st.floors)} verified` };
+    case 'caught-up':
+    case 'done':
+      return { ...row, id: `descent:${st.id}:${st.onChain}`, tone: 'ok', label: 'VERIFIED', detail: `${floorsText(st.onChain)} on gno.land`, link: true, href };
+    case 'busy':
+      return { ...row, tone: 'pending', label: 'Another tab is sending' };
+    case 'waiting-day':
+      return { ...row, tone: 'pending', label: "Waiting for gno.land's day" };
+    case 'needs-session':
+      return { ...row, tone: 'parked', label: 'Paused', detail: RENEW_LINE };
+    case 'paused':
+      return { ...row, tone: 'parked', label: 'Paused', detail: 'It tries again after your next floor or a reload.' };
+    case 'stopped':
+      return { ...row, tone: 'bad', label: 'Not saved', detail: reasonText(st.reason) };
+    default:
+      return null;
+  }
+}
+
 // ----- DOM -----
 
 export interface TrayHooks {
@@ -93,11 +128,20 @@ export interface TrayHooks {
 }
 
 const MAX_ROWS = 5;
+/** How long a VERIFIED row stays after it turned verified. */
+export const OK_MS = 6000;
 
-/** The corner tray: this page's saves, newest last. Rows verified before the page loaded stay hidden. */
+/**
+ * The corner tray: this page's saves, newest last. Rows verified before the
+ * page loaded stay hidden, and a row leaves OK_MS after it turned VERIFIED.
+ */
 export class Tray {
   private old: Set<string> | null = null;
   private stampedIds = new Set<string>();
+  /** When each VERIFIED row was first drawn. */
+  private okSince = new Map<string, number>();
+  private last: [QueueItem[], string | null, TrayRow | null | undefined] = [[], null, null];
+  private fade: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
     private readonly root: HTMLElement,
@@ -109,12 +153,18 @@ export class Tray {
     });
   }
 
-  render(items: QueueItem[], modeLabel: string | null): void {
+  render(items: QueueItem[], modeLabel: string | null, descent?: TrayRow | null): void {
+    this.last = [items, modeLabel, descent];
     if (!this.old) {
       this.old = new Set(items.filter((i) => i.state === 'verified').map((i) => i.id));
       for (const id of this.old) this.stampedIds.add(id);
     }
-    const rows = items.filter((i) => !this.old!.has(i.id)).slice(-MAX_ROWS).map((i) => trayRow(i, this.hooks.roomName));
+    const now = Date.now();
+    const all = items.filter((i) => !this.old!.has(i.id)).map((i) => trayRow(i, this.hooks.roomName));
+    if (descent) all.push(descent);
+    for (const r of all) if (r.tone === 'ok' && !this.okSince.has(r.id)) this.okSince.set(r.id, now);
+    const rows = all.filter((r) => r.tone !== 'ok' || now - this.okSince.get(r.id)! < OK_MS).slice(-MAX_ROWS);
+    this.scheduleFade(rows, now);
     this.root.hidden = rows.length === 0;
     if (rows.length === 0) return;
     const head = document.createElement('header');
@@ -122,6 +172,13 @@ export class Tray {
     if (modeLabel) head.append(Object.assign(document.createElement('span'), { className: 'mode', textContent: modeLabel }));
     const list = rows.map((r) => this.row(r));
     this.root.replaceChildren(head, ...list);
+  }
+
+  /** Draws again when the next VERIFIED row on screen is due to leave. */
+  private scheduleFade(rows: TrayRow[], now: number): void {
+    clearTimeout(this.fade);
+    const due = rows.filter((r) => r.tone === 'ok').map((r) => this.okSince.get(r.id)! + OK_MS - now);
+    if (due.length) this.fade = setTimeout(() => this.render(...this.last), Math.max(0, Math.min(...due)));
   }
 
   private row(r: TrayRow): HTMLElement {
@@ -147,7 +204,7 @@ export class Tray {
       if (r.detail) d.append(r.detail);
       if (r.link) {
         if (r.detail) d.append(', ');
-        const a = Object.assign(document.createElement('a'), { href: this.hooks.roomUrl(r.roomID), target: '_blank', rel: 'noopener', textContent: 'on gno.land' });
+        const a = Object.assign(document.createElement('a'), { href: r.href ?? this.hooks.roomUrl(r.roomID), target: '_blank', rel: 'noopener', textContent: 'on gno.land' });
         d.append(a);
       }
       el.append(d);

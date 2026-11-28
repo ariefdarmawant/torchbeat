@@ -1,6 +1,8 @@
-import { describe, expect, it } from 'vitest';
-import { reasonText, trayRow } from './toasts';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { FakeDoc, type FakeEl } from '../test/fakedom';
+import { descentTrayRow, OK_MS, reasonText, Tray, trayRow } from './toasts';
 import type { QueueItem } from '../chain/queue';
+import type { SubmitState } from '../chain/descentq';
 
 const base: QueueItem = {
   roomID: 'gno.land/r/tbdev/torchbeat/rooms/cellar',
@@ -69,5 +71,70 @@ describe('queue tray state mapping', () => {
       const r = trayRow(item({ state: s, reason: 'locked', parkedFrom: 'committed', verified: { height: 1 } }), name);
       expect(`${r.label} ${r.detail ?? ''}`).not.toMatch(/—/);
     }
+  });
+});
+
+describe('descent tray row', () => {
+  const st = (o: Partial<SubmitState>): SubmitState => ({ status: 'submitting', day: 20785, attempt: 1, id: 'at1', onChain: 0, floors: 1, ...o });
+  const href = 'https://gno.example/descent';
+
+  it('says which floor is being saved, then VERIFIED per landed floor with the descent page', () => {
+    expect(descentTrayRow(st({ onChain: 2, floors: 4 }), href)).toMatchObject({ id: 'descent:at1', room: 'Daily Descent', tone: 'busy', label: 'Saving floor 3', detail: '2 of 4 floors verified' });
+    const ok = descentTrayRow(st({ status: 'caught-up', onChain: 3, floors: 3 }), href)!;
+    expect(ok).toMatchObject({ id: 'descent:at1:3', tone: 'ok', label: 'VERIFIED', detail: '3 floors on gno.land', link: true, href });
+    expect(descentTrayRow(st({ status: 'done', onChain: 10, floors: 10 }), href)).toMatchObject({ id: 'descent:at1:10', label: 'VERIFIED' });
+  });
+
+  it('shows pauses and refusals, and nothing when there is nothing to send', () => {
+    expect(descentTrayRow(st({ status: 'paused' }), href)).toMatchObject({ tone: 'parked', label: 'Paused' });
+    expect(descentTrayRow(st({ status: 'stopped', reason: 'run:dead' }), href)).toMatchObject({ tone: 'bad', label: 'Not saved', detail: reasonText('run:dead') });
+    for (const status of ['idle', 'not-better', 'old-day'] as const) expect(descentTrayRow(st({ status }), href)).toBeNull();
+    expect(descentTrayRow(null, href)).toBeNull();
+  });
+});
+
+describe('Tray', () => {
+  let doc: FakeDoc;
+  beforeEach(() => {
+    doc = new FakeDoc();
+    vi.stubGlobal('document', doc);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+  const mk = () => doc.createElement('div');
+  const ids = (root: FakeEl) => root.byClass('row').map((r) => r.dataset.id);
+  const hooks = { retry: () => {}, roomName: () => 'Cellar Door', roomUrl: () => 'https://gno.example/room', stamped: () => {} };
+
+  it('drops a VERIFIED row a few seconds after it turned verified, and keeps rows still in flight', () => {
+    vi.useFakeTimers();
+    const root = mk();
+    const tray = new Tray(root as unknown as HTMLElement, hooks);
+    tray.render([item({ id: 'a', state: 'committing' }), item({ id: 'b', state: 'revealing' })], null);
+    tray.render([item({ id: 'a', state: 'verified', verified: { height: 9, txHash: 'x' } }), item({ id: 'b', state: 'revealing' })], null);
+    expect(ids(root)).toEqual(['a', 'b']);
+    vi.advanceTimersByTime(OK_MS + 50);
+    expect(ids(root)).toEqual(['b']);
+  });
+
+  it('hides the tray once its last row is gone', () => {
+    vi.useFakeTimers();
+    const root = mk();
+    const tray = new Tray(root as unknown as HTMLElement, hooks);
+    tray.render([item({ id: 'a', state: 'revealing' })], null);
+    tray.render([item({ id: 'a', state: 'verified', verified: { height: 9, txHash: 'x' } })], null);
+    expect(root.hidden).toBe(false);
+    vi.advanceTimersByTime(OK_MS + 50);
+    expect(root.hidden).toBe(true);
+  });
+
+  it('shows the descent row with a link to the descent page', () => {
+    const root = mk();
+    const tray = new Tray(root as unknown as HTMLElement, hooks);
+    tray.render([], null, descentTrayRow({ status: 'submitting', day: 1, attempt: 1, id: 'z', onChain: 0, floors: 1 }, 'https://gno.example/descent'));
+    expect(root.byClass('room')[0]!.textContent).toBe('Daily Descent');
+    tray.render([], null, descentTrayRow({ status: 'caught-up', day: 1, attempt: 1, id: 'z', onChain: 1, floors: 1 }, 'https://gno.example/descent'));
+    expect((root.find((e) => e.tagName === 'A') as unknown as { href: string }).href).toBe('https://gno.example/descent');
   });
 });
