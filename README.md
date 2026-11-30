@@ -426,3 +426,9 @@ saves clears on chain.
 - Built on gno.land's `p/nt/avl`, `p/nt/ownable`, `p/nt/markdown/sanitize`,
   `r/sys/names` and `r/sys/users`, and on `@gnolang/gno-js-client` and
   `@gnolang/tm2-js-client`.
+
+## License
+
+The code is MIT licensed (see [LICENSE](LICENSE)). The generated audio in
+`web/public/audio` is not covered by it, and the Pixelify Sans font keeps its
+own SIL Open Font License 1.1.
