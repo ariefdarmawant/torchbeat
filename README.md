@@ -7,7 +7,7 @@ build. Only a replayed clear counts.
 
 ![Daily Descent floor 3: the hero by a spike trap, the side panel counting beat 8 of 240 and the all-time total](docs/media/play.png)
 
-**[Play it at torchbeat.vercel.app](https://torchbeat.vercel.app)** · live on the Onyx testnet: [hub](https://onyx.testnets.gno.land/r/g1tesdl67tx9xv8856gmtsh8mrj26kfjky8jwgcl/torchbeat/v1) · [Daily Descent](https://onyx.testnets.gno.land/r/g1tesdl67tx9xv8856gmtsh8mrj26kfjky8jwgcl/torchbeat/descent) · [Tavern](https://onyx.testnets.gno.land/r/g1tesdl67tx9xv8856gmtsh8mrj26kfjky8jwgcl/tavern/v2)
+**[Play it at torchbeat.vercel.app](https://torchbeat.vercel.app)** · **[Watch the 90 s demo](https://youtu.be/Wumw5X7sD4I)** · live on the Onyx testnet: [hub](https://onyx.testnets.gno.land/r/g1tesdl67tx9xv8856gmtsh8mrj26kfjky8jwgcl/torchbeat/v1) · [Daily Descent](https://onyx.testnets.gno.land/r/g1tesdl67tx9xv8856gmtsh8mrj26kfjky8jwgcl/torchbeat/descent) · [Tavern](https://onyx.testnets.gno.land/r/g1tesdl67tx9xv8856gmtsh8mrj26kfjky8jwgcl/tavern/v2)
 
 [Play it](#play-it) · [How it works](#how-it-works) · [Daily Descent](#daily-descent) · [Build a room](#build-a-room) · [Build on it](#build-on-it) · [Deploy](#deploy-your-own) · [Costs](#costs) · [Limits](#limits)
 
