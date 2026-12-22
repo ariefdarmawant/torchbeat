@@ -384,6 +384,7 @@ echo "# Build the web client (web/.env.local or the shell) with:"
 case "$CHAIN" in
   "$ONYX_CHAIN") preset=onyx preset_rpc="$ONYX_REMOTE" ;;
   dev) preset=local preset_rpc=http://127.0.0.1:26657 ;;
+  gnoland-1) preset=mainnet preset_rpc=https://rpc.gno.land:443 ;;
   *) preset="" preset_rpc="" ;;
 esac
 if [ -n "$preset" ]; then
@@ -392,7 +393,7 @@ if [ -n "$preset" ]; then
   case "$rpc" in http://* | https://*) ;; *) rpc="http://$rpc" ;; esac
   [ "$rpc" = "$preset_rpc" ] || echo "VITE_TB_RPC=$rpc"
 else
-  echo "# chain $CHAIN has no web preset: the client knows onyx-1 (onyx) and dev (local) only" >&2
+  echo "# chain $CHAIN has no web preset: the client knows onyx-1 (onyx), gnoland-1 (mainnet) and dev (local) only" >&2
 fi
 echo "VITE_TB_HUB=$HUB"
 echo "VITE_TB_TAVERN=gno.land/r/$TNS/tavern/v2"

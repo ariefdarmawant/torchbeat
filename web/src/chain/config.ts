@@ -1,4 +1,4 @@
-// Network presets. The build variable VITE_TB_NETWORK picks one (default onyx);
+// Network presets. The build variable VITE_TB_NETWORK picks one (local, onyx or mainnet; default onyx);
 // VITE_TB_RPC overrides the RPC URL (handy for a gnodev on another port);
 // VITE_TB_HUB is the hub the client reads and signs for (tools/deploy.sh prints
 // it), and the launch rooms are looked for beside it. The descent realm sits
@@ -10,7 +10,7 @@
 // VITE_TB_HUB has no hub: it reads nothing from the chain, signs nothing and
 // plays the embedded launch rooms offline.
 
-export type NetworkName = 'local' | 'onyx';
+export type NetworkName = 'local' | 'onyx' | 'mainnet';
 
 export interface ChainConfig {
   network: NetworkName;
@@ -27,6 +27,8 @@ export interface ChainConfig {
   descentPath: string | null;
   /** The Tavern (chat) realm. null: none was configured. */
   tavernPath: string | null;
+  /** Where to get GNOT for a new account; null on mainnet, which has no faucet. */
+  faucetUrl: string | null;
 }
 
 const HUB = 'gno.land/r/tbdev/torchbeat/v1';
@@ -49,6 +51,7 @@ export const NETWORKS: Record<NetworkName, ChainConfig> = {
     gnowebUrl: 'http://127.0.0.1:8888',
     descentPath: descentOf(HUB),
     tavernPath: TAVERN,
+    faucetUrl: 'https://faucet.gno.land',
   },
   onyx: {
     network: 'onyx',
@@ -60,6 +63,19 @@ export const NETWORKS: Record<NetworkName, ChainConfig> = {
     gnowebUrl: 'https://onyx.testnets.gno.land',
     descentPath: null,
     tavernPath: null,
+    faucetUrl: 'https://faucet.gno.land',
+  },
+  mainnet: {
+    network: 'mainnet',
+    chainId: 'gnoland-1',
+    chainName: 'gno.land',
+    rpcUrl: 'https://rpc.gno.land:443',
+    hubPath: null,
+    roomPrefix: ROOMS,
+    gnowebUrl: 'https://gno.land',
+    descentPath: null,
+    tavernPath: null,
+    faucetUrl: null,
   },
 };
 
@@ -93,7 +109,7 @@ export function requireHub(cfg: ChainConfig): string {
 
 export function chainConfig(b: BuildChoice = BUILD): ChainConfig {
   const name = b.network ?? 'onyx';
-  if (name !== 'local' && name !== 'onyx') throw new Error(`the network preset must be local or onyx, not ${name}`);
+  if (name !== 'local' && name !== 'onyx' && name !== 'mainnet') throw new Error(`the network preset must be local, onyx or mainnet, not ${name}`);
   let cfg = NETWORKS[name];
   if (b.rpc) cfg = { ...cfg, rpcUrl: b.rpc };
   if (b.hub) {

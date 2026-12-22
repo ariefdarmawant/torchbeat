@@ -83,6 +83,7 @@ const cfg: ChainConfig = {
   gnowebUrl: 'http://127.0.0.1:8888',
   descentPath: 'gno.land/r/tbdev/torchbeat/descent',
   tavernPath: 'gno.land/r/tbother/tavern/v2',
+  faucetUrl: null,
 };
 const rpc = new Rpc(cfg.rpcUrl);
 const room = (slug: string) => ROOMS.find((r) => r.slug === slug)!;

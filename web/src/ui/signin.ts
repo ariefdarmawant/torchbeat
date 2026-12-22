@@ -51,7 +51,12 @@ export function canClaimName(o: { signedIn: boolean; name: string | null; nameKn
 }
 
 export const ADENA_URL = 'https://adena.app';
-export const FAUCET_URL = 'https://faucet.gno.land';
+/** The fund step's line: a test network points at its faucet, mainnet (no faucet) asks for a transfer. */
+export function fundLine(chainId: string, faucetUrl: string | null): string {
+  return faucetUrl
+    ? `This account has no test GNOT on ${chainId} yet. Get some from the faucet, then check again.`
+    : `This account has no GNOT on ${chainId} yet. Send some to it, then check again.`;
+}
 
 export function signinStep(f: WalletFacts, chainId: string): SigninStep {
   if (!f.hasAdena) return 'install';
@@ -75,6 +80,8 @@ export interface SigninView {
   walletChain: string | null;
   chainId: string;
   chainName: string;
+  /** The chain's faucet; null hides the faucet link (mainnet). */
+  faucetUrl: string | null;
   mode: SignMode | null;
   busy: string | null;
   error: string | null;
@@ -187,9 +194,11 @@ export function renderSignin(root: HTMLElement, v: SigninView): void {
       break;
     case 'fund':
       step.append(
-        h('p', { textContent: `This account has no test GNOT on ${v.chainId} yet. Get some from the faucet, then check again.` }),
+        h('p', { textContent: fundLine(v.chainId, v.faucetUrl) }),
         h('div', { className: 'addr' }, h('code', { textContent: v.address ?? '' }), act('copy', 'Copy address')),
-        h('div', { className: 'row' }, ext(FAUCET_URL, 'Open the faucet', true), act('recheck', 'Check again', false, busy)),
+        v.faucetUrl
+          ? h('div', { className: 'row' }, ext(v.faucetUrl, 'Open the faucet', true), act('recheck', 'Check again', false, busy))
+          : h('div', { className: 'row' }, act('recheck', 'Check again', true, busy)),
       );
       break;
     case 'session':

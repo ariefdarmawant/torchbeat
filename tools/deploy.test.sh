@@ -222,6 +222,10 @@ grep -qx "VITE_TB_HUB=gno.land/r/$NS/torchbeat/v1" <<<"$DRY" || { echo "$DRY" >&
 grep -qx "VITE_TB_TAVERN=gno.land/r/$TNS/tavern/v2" <<<"$DRY" || { echo "$DRY" >&2; fail "web env VITE_TB_TAVERN not printed"; }
 grep -qx "VITE_TB_NETWORK=onyx" <<<"$DRY" || { echo "$DRY" >&2; fail "web env VITE_TB_NETWORK not printed"; }
 ok "dry run prints $NPKG addpkg (gen after commit, descent after the rooms), 6 Publish in order, fee = gas/1000, Onyx defaults, web env"
+MAIN="$("$DEPLOY" --dry-run --ns "$NS" --play-url https://example.test/tb --remote https://rpc.gno.land:443 --chain-id gnoland-1 2>&1)" || { echo "$MAIN" >&2; fail "mainnet dry run failed"; }
+grep -qx "VITE_TB_NETWORK=mainnet" <<<"$MAIN" || { echo "$MAIN" >&2; fail "mainnet web env VITE_TB_NETWORK=mainnet not printed"; }
+grep -q '^VITE_TB_RPC=' <<<"$MAIN" && { echo "$MAIN" >&2; fail "mainnet's own RPC printed as an override"; }
+ok "a gnoland-1 dry run prints the mainnet web preset"
 
 if [ "$LIVE" = 0 ]; then
   echo; echo "DEPLOY DRY-RUN CHECKS PASSED (run with --gnodev for the live deploy)"

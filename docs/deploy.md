@@ -82,6 +82,16 @@ run the same command again: live packages (checked file by file against the
 build) and rooms already on the map are skipped. A package that is live with
 different files stops the run, since packages cannot change; pick a new `--ns`.
 
+To deploy to gno.land mainnet instead, add `--remote https://rpc.gno.land:443
+--chain-id gnoland-1`. Mainnet has the same prices as Onyx (1 ugnot per 1000
+gas, 100 ugnot per stored byte) and no faucet, so the key needs real GNOT
+(about 55 for the whole deploy). New packages are enabled by GPAS, the
+automatic package check (https://gpas.gno.land), usually within minutes; a
+package marked "not enough gnot for storage" there needs more GNOT on the
+deploying key. Mainnet runs gno v1.9.0, which refuses a package that names a
+parameter or variable after a builtin (`len`, `cur`, ...): lint with a v1.9.0
+`gno` before you upload. Build the web client with `VITE_TB_NETWORK=mainnet`.
+
 To put the tavern in a second namespace, as the design intends, add
 `--tavern-ns <its namespace> --tavern-key <its key>`. `tools/deploy.sh --help`
 lists every option.

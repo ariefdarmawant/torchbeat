@@ -47,6 +47,35 @@ describe('chainConfig', () => {
   });
 });
 
+describe('the mainnet preset', () => {
+  it('points at gnoland-1 with no hub until VITE_TB_HUB is set, and has no faucet', () => {
+    const c = chainConfig({ network: 'mainnet' });
+    expect(c.network).toBe('mainnet');
+    expect(c.chainId).toBe('gnoland-1');
+    expect(c.rpcUrl).toBe('https://rpc.gno.land:443');
+    expect(c.gnowebUrl).toBe('https://gno.land');
+    expect(c.hubPath).toBeNull();
+    expect(c.tavernPath).toBeNull();
+    expect(c.faucetUrl).toBeNull();
+  });
+
+  it('takes the hub and tavern from the build like Onyx', () => {
+    const ns = 'g1tesdl67tx9xv8856gmtsh8mrj26kfjky8jwgcl';
+    const c = chainConfig({ network: 'mainnet', hub: `gno.land/r/${ns}/torchbeat/v1`, tavern: `gno.land/r/${ns}/tavern/v2` });
+    expect(c.descentPath).toBe(`gno.land/r/${ns}/torchbeat/descent`);
+    expect(c.roomPrefix).toBe(`gno.land/r/${ns}/torchbeat/rooms/`);
+    expect(c.tavernPath).toBe(`gno.land/r/${ns}/tavern/v2`);
+  });
+
+  it('keeps the faucet on the test networks only', () => {
+    expect(chainConfig({ network: 'onyx' }).faucetUrl).toBe('https://faucet.gno.land');
+  });
+
+  it('refuses an unknown preset', () => {
+    expect(() => chainConfig({ network: 'gnoland1' })).toThrow(/local, onyx or mainnet/);
+  });
+});
+
 describe('descent and tavern paths', () => {
   it('puts the descent beside the hub and the tavern at its local default on the local preset', () => {
     const c = chainConfig({ network: 'local' });

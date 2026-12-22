@@ -1537,6 +1537,7 @@ export class Shell {
       walletChain: this.si.walletChain,
       chainId: this.cfg.chainId,
       chainName: this.cfg.chainName,
+      faucetUrl: this.cfg.faucetUrl,
       mode: a?.mode ?? null,
       busy: this.si.busy,
       error: this.si.error,

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { NAME_LINE, SESSION_LINE, SIGNOUT_LINE, canClaimName, namePriceLine, nymForm, signOutNotice, signinStep } from './signin';
+import { NAME_LINE, SESSION_LINE, SIGNOUT_LINE, canClaimName, fundLine, namePriceLine, nymForm, signOutNotice, signinStep } from './signin';
 import { FakeDoc, type FakeEl } from '../test/fakedom';
 import { SESSION_SPEND_LIMIT, SESSION_TTL_S } from '../chain/session';
 
@@ -54,6 +54,13 @@ describe('Claim your @name', () => {
     expect(namePriceLine(1_500_000n)).toBe('Costs 1.5 GNOT, paid to the registry. One Adena approval.');
     expect(NAME_LINE).toBe('Your name shows on boards, races and in the Tavern. It is nym-, then 5 to 13 lowercase letters, then 3 digits.');
     for (const s of [NAME_LINE, namePriceLine(1n)]) expect(s).not.toMatch(/\u2014/);
+  });
+});
+
+describe('the fund step', () => {
+  it('sends a test network to its faucet and mainnet to a plain transfer', () => {
+    expect(fundLine('onyx-1', 'https://faucet.gno.land')).toBe('This account has no test GNOT on onyx-1 yet. Get some from the faucet, then check again.');
+    expect(fundLine('gnoland-1', null)).toBe('This account has no GNOT on gnoland-1 yet. Send some to it, then check again.');
   });
 });
 

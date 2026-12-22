@@ -1246,9 +1246,9 @@ export class Forge {
           h(
             'p',
             { cls: 'quiet' },
-            this.d.cfg.network === 'onyx'
-              ? 'Onyx enables a new package after a short automatic check, usually within a minute.'
-              : `${this.d.cfg.chainName} enables a new package at once. On Onyx it takes a short automatic check first.`,
+            this.d.cfg.network === 'local'
+              ? `${this.d.cfg.chainName} enables a new package at once. On Onyx and gno.land it takes a short automatic check first.`
+              : `${this.d.cfg.chainName} enables a new package after a short automatic check, usually within a minute.`,
           ),
         ),
         h('li', {}, h('p', {}, 'Wait for it to go live. This page checks every 5 seconds.'), h('p', { cls: 'pkg-status', data: { status: 'waiting' } }, 'Checking...')),
